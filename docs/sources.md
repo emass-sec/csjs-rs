@@ -32,6 +32,23 @@ Every source was read or run on **2026-11-28** unless stated. Local paths use `~
 - `~/code/csjs-wasm-server`, branch `wasm-server`, commit `98db383`: `docs/feasibility/{FEASIBILITY,components,syscalls,plan,sources}.md`.
   Inherited claims are tagged [inherited] in this repo's docs.
 
+## Read for question 7 (on-demand assets), 2026-11-28
+- `~/code/csjs/scripts/prepare-assets.py` (whole); `game/client/src/assets.ts` (whole), `persistence.ts` (whole), `download.ts`,
+  `client.ts:990-1000`, `:1385-1440`; `client/src/runtime/xash.d.ts:28`; `client/test/lifecycle.test.mjs:150-175`.
+- Engine: `engine/client/parse/cl_parse.c:20-77`, `:420-530`, `:2000-2010`; `engine/client/cl_custom.c:40-95`;
+  `engine/client/cl_tent.c:48-58`, `:119-145`; `engine/client/cl_main.c:45-47`; `engine/client/cl_scrn.c:383-398`;
+  `engine/client/dll_int/ref_common.c:33`, `:100-130`; `engine/server/sv_init.c:340-430`; `engine/server/sv_custom.c:540-560`;
+  `engine/server/sv_main.c:50-60`; `engine/server/sv_client.c:2049`, `:3078`; `engine/common/mod_bmodel.c:2380-2392`, `:3150-3165`;
+  `engine/common/http/net_http_xash.c:1171`; `common/wadfile.h:79-118`; `common/bspfile.h:94-109`.
+- ReGameDLL `regamedll/dlls/world.cpp:458`; cs16-client `cl_dll/hud_spectator.cpp:1052`.
+- `website/public/valve.zip` (size only) and `website/public/game-data/` (file names, sizes, BSP and WAD directories of
+  `de_dust2`, `cs_office` and the WADs they list; no content copied).
+- Cloudflare R2 docs (`https://developers.cloudflare.com/<path>/index.md`): `r2/pricing` (dateModified 2026-10-30),
+  `r2/platform/limits` (2026-10-30), `r2/buckets/cors` (2026-09-23), `r2/buckets/public-buckets` (2026-11-12),
+  `r2/reference/consistency` (2026-11-10, fetched, not cited).
+- Run: `experiments/map-deps` in `rust:1-bookworm` (`--rm`, `--network none`, as the host user); `trace-server.sh` in the
+  unmodified `csjs-public-server` image (`--rm`, `strace` installed inside the container) for `de_dust2` and `cs_office`.
+
 ## Public source clones (session scratchpad, outside the repo; not built, not executed)
 - `https://github.com/ludufre/metamod-p.git` branch `xash3d-fix`, HEAD `31758f38266bf6ba5e39c0860f914d1bb44a6108` (2026-01-23):
   `GPL.txt`, `metamod/metamod.cpp:1-36`, cloc of `metamod/`.

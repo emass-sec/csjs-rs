@@ -1,7 +1,7 @@
 # FEASIBILITY: rebuilding the CSJS CS 1.6 server stack in Rust
 
 Date: 2026-11-28 (session 2, after a crash; the interim verdict from session 1 was restored, re-checked and extended).
-Research only: no port was built. Companion docs: `components.md`, `interfaces.md`, `protocol.md`, `legacy-to-modern.md`,
+Research only: no port was built. Companion docs: `assets.md` (question 7), `components.md`, `interfaces.md`, `protocol.md`, `legacy-to-modern.md`,
 `rust-ecosystem.md`, `licensing.md`, `plan.md`, `sources.md`, `STATUS.md`; experiments in `../experiments/`.
 
 Claim tags: **[verified]** read in code, ran or measured this session; **[inherited]** from the wasm study
@@ -18,6 +18,8 @@ interrupted session was re-checked. All of them held, and they are now tagged [v
 | *Optional target:* **Cloudflare Durable Objects** (for C; not applicable to A) | **Conditionally feasible for C** with a small player count; **not** the best option, so it does not change the recommendation | Low-medium (docs only; jitter measured locally, not on the edge) | wasm without threads is fine for a single-threaded Rust core; 128 MB isolate memory shared by objects of the same class in one isolate; one alarm at a time; timers prevent hibernation; incoming WebSocket messages billed at 20:1; **soft limit 1,000 requests/s per object** (whether WebSocket messages count toward it is not stated) [verified, Cloudflare docs dated 2026-11-13 to 2026-11-25]. Approach A is impossible there (no `dlopen` of a native C engine) [inferred] |
 
 ### Recommended order (hybrid, unchanged from session 1, refined)
+0. **A0, on-demand assets** (added for question 7): independent of the Rust work, it works with the existing C server and the
+   unmodified engine wasm, so it can start first or run in parallel.
 1. **Thin A**: a Rust game library in the unmodified engine; client joins and walks. *Stepping stone:* compile the cs16-client's own
    `pm_shared.cpp` into the Rust library with the `cc` crate, so the first join test does not depend on pmove parity.
 2. **Rust pmove** with an offline parity harness against the C code.
@@ -100,6 +102,22 @@ structs and pmove carry Valve's free-only terms; ReGameDLL is the easiest source
 on MIT. **Recommendation: GPL-3.0-or-later for the repo (docs optionally CC-BY-4.0), NOTICE with the Valve SDK terms.** Not applied:
 it is your decision.
 
+### 7. On-demand asset delivery (details: `assets.md`, `experiments/map-deps`)
+- **Today:** one 421,881,826-byte `valve.zip` (5,095 files, 739 MB unpacked, 25 maps), fetched, unpacked into MEMFS `/rodir` and
+  persisted whole via IDBFS before the engine starts (`client/src/assets.ts`, `persistence.ts`) [verified].
+- **File set for a map:** the server's resource list (`server/sv_init.c:350-430`: generic files incl. `.res`, `reslist.txt` and the
+  WADs with usage > 0; sounds; models incl. the world BSP; events; decal names), plus client-only files (sky `gfx/env/<sky>{rt,bk,lf,ft,up,dn}`,
+  overviews, `_detail.txt`, client built-ins in `cl_tent.c:48-58`), plus a client base set that must be recorded in the browser [verified].
+- **Existing download paths:** a wasm-only sign-on hook `Module.onMapResources(map, resources)` (`client/parse/cl_parse.c:28-76`),
+  declared but **not implemented** in the TS client; classic `CL_CheckFile` -> HTTP (`sv_downloadurl`) or in-band `dlfile` [verified].
+- **Measured:** static Rust analysis is exact for WADs (29/29 and 113/113 textures resolved) and sky/overview, but misses most
+  game-library precaches (5 of 7 for de_dust2, 26 of 30 for cs_office). Global precaches are 499 files / 47.2 MB; map-specific sets are
+  43.5 MB (de_dust2) and 51.3 MB (cs_office) [verified].
+- **Design:** a content-addressed manifest (path, size, SHA-256) with `base`, `global` and per-map sets built by a Rust CLI
+  (`csjs-assets`: scan, deps, trace, sets, plan-upload); individual objects on R2 behind a custom domain; a TS loader with an
+  IndexedDB cache keyed by hash that implements the existing hook; fallbacks via the server-sent list, in-band `dlfile`, and
+  recorded misses. Staged as **A0** in `plan.md`.
+
 ## Optional target: Cloudflare Durable Objects (evaluated from current docs, 2026-11-28)
 | Dimension | What the docs say [verified, dates in `sources.md`] | Meaning for a Rust game server [inferred] |
 |---|---|---|
@@ -119,4 +137,5 @@ container for this project (no request-rate ceiling, no 128 MB cap, UDP availabl
 - No browser client joined anything in this session. Every "client joins" claim is a plan check, not a result.
 - The effect of today's pmove differences on prediction, and whether the client copes without the `Entity_Encode` family, are untested.
 - Durable Object behaviour on the real edge (only local workerd was run).
+- The client-only asset base set (needs a browser recording), the in-band `dlfile` fallback over WebSocket, and sign-on download timeouts.
 - The upstream ReGameDLL `git blame` for which files the MIT transition covers.

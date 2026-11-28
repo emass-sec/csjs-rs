@@ -76,6 +76,21 @@ Then write a staged plan from easiest to hardest. Each stage needs: what it teac
   Half-Life SDK license interacts with it, and which pieces (such as MIT ReGameDLL) are easier.
 - Recommend a license for this repo, and what attribution and NOTICE files are needed.
 
+### 7. On-demand asset delivery (a product requirement)
+The final client must download only the files the current map needs, not one large archive.
+- Determine from the source how to compute the file set for a map: BSP texture references,
+  entity-lump references (models, sounds, sprites), .res files, the server's precache list sent at
+  connect, and client-side files that no map names (HUD, gfx, fonts, UI, player and weapon models).
+  Cite the source files. Also find the existing download paths in the engine and in
+  game/client/src/assets.ts.
+- Design: a manifest (path, size, hash) plus per-map dependency sets, hosted as individual files
+  on R2, a client loader that fetches missing files and keeps them in IndexedDB validated by hash,
+  and a fallback fetch for any file the dependency analysis missed.
+- Propose this as an early, independent stage (it works with the existing C server) and a small
+  Rust CLI tool that builds the manifests. Include an experiment: parse a BSP in Rust and list
+  its dependencies, and compare with the files actually opened while loading de_dust2.
+- Public repo hygiene: manifests may list file names and hashes, but never the assets themselves.
+
 ## Rules
 
 - **Research only.** Allowed: reading source and docs, web research, `cloc` and `ripgrep`, and micro-experiments in
