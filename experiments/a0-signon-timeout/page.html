@@ -1,0 +1,38 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<meta charset="utf-8">
+<title>A0.0 sign-on hold probe</title>
+<script type="importmap">{ "imports": { "@zip.js/zip.js": "/zipjs/index.js" } }</script>
+<canvas id="canvas" width="800" height="600"></canvas>
+<script type="module">
+const params = new URLSearchParams(location.search);
+const holdSeconds = Number(params.get("hold") ?? "0");
+const t0 = performance.now();
+const log = (kind, data = {}) => console.log("PROBE " + JSON.stringify({ t: +((performance.now() - t0) / 1000).toFixed(2), kind, ...data }));
+let holdStart = 0;
+// The fake asset loader: report what the engine asked for, then hold the sign-on.
+globalThis.__probeOnMapResources = (map, resources) => {
+  holdStart = performance.now();
+  log("hook-called", { map, resources: resources.length, holdSeconds });
+  return new Promise(resolve => setTimeout(() => {
+    log("hook-resolved", { held: +((performance.now() - holdStart) / 1000).toFixed(2) });
+    resolve();
+  }, holdSeconds * 1000));
+};
+const { createCSClient } = await import("/client/index.js");
+try {
+  await createCSClient({
+    canvas: document.getElementById("canvas"),
+    persistence: false,
+    runtime: { assetArchiveUrl: "/valve.zip" },
+    server: { websocketUrl: params.get("ws") },
+    player: { name: "probe" },
+    onProgress: p => { if (p.phase !== "preparing-filesystem" && p.phase !== "loading-assets") log("phase", { phase: p.phase }); },
+    onConnectionChange: connected => log("connection", { connected }),
+    onPlayable: () => log("playable"),
+    onError: e => log("error", { message: e.message, code: e.code }),
+    onExit: () => log("exit"),
+    onConsole: (level, line) => log("console", { level, line }),
+  });
+} catch (e) { log("start-failed", { message: String(e?.message ?? e) }); }
+</script>
