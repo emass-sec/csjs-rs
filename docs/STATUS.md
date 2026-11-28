@@ -1,36 +1,42 @@
 # STATUS (resume point)
 
-Updated: 2026-11-28, session 2. **The study is complete, including question 7 (on-demand assets).** Committed on `main`: `1655192` (study), then the question 7 commit.
+Updated: 2026-11-28, session 3. **Current stage: A0 (on-demand assets), branch `stage/a0`.** A0.0 and A0.1 are done.
+**Stopped before A0.2, waiting for you.**
+The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your `362868d` (BUILD-PLAN.md).
 
-## Done
-- Recovery: no docs had survived; the three partial experiments were kept and finished; no stray containers.
-- `FEASIBILITY.md`: final verdict (A, B, C + optional Durable Objects row), risks, enablers, answers to all six question groups.
-  All interim numbers re-verified (159/50/5, protocol 49, map CRC, 66,069 engine lines, 86,539 rule lines).
-- `components.md`, `interfaces.md`, `protocol.md`, `legacy-to-modern.md`, `rust-ecosystem.md`, `licensing.md`, `plan.md`, `sources.md`.
-- Experiments, each with a README:
-  - `bsp-map-crc`: Rust = zlib = engine log, CRC 1159425449 for `de_dust2`.
-  - `abi-layout`: i386 == wasm32 for all 27 measured sizes and offsets.
-  - `rust-gamedll-stub`: a Rust cdylib loaded in the unmodified engine; 101/101 entities created via `SV_CreateEntity`.
-  - `do-tick-jitter` (optional): local workerd only; timers about 1 ms late at 100 Hz.
-  - `map-deps` (question 7): static BSP dependencies vs. files the server opens; de_dust2 needs 47 MB global + 43 MB map-specific.
-- `assets.md` (question 7), with question 7 also added to FEASIBILITY.md, plan.md (stage A0), legacy-to-modern.md (row 15) and sources.md.
-- Final claim re-check: line references spot-checked; 5 corrections made (KeyValue now verified, `server.h` extern count 78,
-  `net_websocket.c` confirmed absent upstream, two line ranges).
+## Stage A0 progress (`BUILD-PLAN.md` section 7, results in `docs/a0-results.md`)
+| Task | State | Commit |
+|---|---|---|
+| A0.0 sign-on timeout probe | done: the server's `sv_connect_timeout` (60 s) drops a held sign-on 61 s after the WebSocket opens; with 180 s, a 120 s hold works | probe commit on `stage/a0` |
+| A0.1 `csrs-assets scan` | done: 12 tests on synthetic data; real data gives 5,095 files and 761,972,562 B, identical to `valve.zip` | `c4cfb5b` |
+| A0.2 `deps <map>` | **not started, waiting for your go** | |
+| A0.3-A0.8 | not started | |
 
 ## Waiting on you
-1. Optional: deploy `experiments/do-tick-jitter` to your own Cloudflare account for an edge measurement (I may not).
+1. Go-ahead for A0.2 (promote `experiments/map-deps` into `csrs-assets deps`, evaluate `goldsrc-rs`).
+2. Decision from A0.0: raise `sv_connect_timeout` on the server (for example 180 in `server.cfg`), or rely on prefetch plus a
+   watchdog in the hook only. My recommendation is to do both: the design already prefetches, and the cvar is a cheap safety net.
+3. Optional, owner action: repeat the 60 s hold through the production Cloudflare tunnel (the probe was offline only).
+4. Optional, from the study: deploy `experiments/do-tick-jitter` to your own Cloudflare account.
 
-## Next (only when you ask)
-Plan stage 1 (thin A: the client joins and walks), see `plan.md`.
+## Tools added this stage
+- `scripts/cargo.sh`: cargo in `rust:1-bookworm` as your user, offline unless `NET=1`.
+- `scripts/hygiene.sh`: checks staged changes. Private patterns go in the gitignored `private/hygiene-patterns.txt`, created
+  locally with your hostname.
 
-## Decisions applied
-- License: GPL-3.0-or-later (`LICENSE`), `NOTICE`, `licenses/valve-hl1-sdk/LICENSE`, SPDX headers on experiment sources.
-- Cleanup: removed the images `aldanial/cloc` and `node:22-slim`, both `target/` folders and the scratchpad clones.
-- Initial commit made on `main` (`1655192`).
+## Machine state created by this study and stage
+- Docker images: `rust:1-bookworm` (2.24 GB, kept), **`mcr.microsoft.com/playwright:v1.65.1-noble` (3.67 GB, pulled for A0.0;
+  keep for A0.6-A0.8 browser checks, or remove with `docker rmi`)**. No containers, volumes or networks left
+  (`csrs-a0-probe` was removed after each run).
+- Gitignored folders:
+  - `target/`: build output and `target/.cargo-home` crate cache.
+  - `private/`: `manifest.scan.json` from real data (names, sizes and hashes) and `hygiene-patterns.txt`.
+  - `experiments/a0-signon-timeout/work/`: a client copy and the Playwright driver, about 37 MB.
+  - `experiments/a0-signon-timeout/out/`: probe logs.
+  - `experiments/map-deps/{out,target}/`.
+  - `experiments/rust-gamedll-stub/run.log`.
+- Not created by this work, left alone: `csjs-public-server`, `csjs-launcher` and all other images and containers.
+- `~/code/csjs` was only read (clean tree, `16f4dbc`).
 
-## Machine state created by this study
-- Docker image `rust:1-bookworm` (2.24 GB), kept for plan stage 1. No containers or volumes.
-- `experiments/rust-gamedll-stub/run.log` (gitignored engine log).
-- `experiments/map-deps/out/` and `experiments/map-deps/target/` (gitignored; file lists and build output, owned by you because the container ran as your user).
-- Session scratchpad (temporary, outside the repo): cloc lists and Cloudflare doc copies.
-- Not created by this study, left alone: `csjs-public-server`, `csjs-launcher` and all other images, containers and volumes.
+## Next (after your go)
+A0.2 `deps`, then A0.3 `trace`, `sets`, `plan-upload`, then A0.4 manifest v1 schema.
