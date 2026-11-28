@@ -1,0 +1,469 @@
+# Build plan: csjs-rs
+
+Written 2026-11-28 from the finished feasibility study (`docs/FEASIBILITY.md` and its companion docs). This is the **execution
+plan**: what to build, in what order, how each stage is proven, and when to stop and ask. It does not replace `docs/plan.md`
+(the study's staged table), it turns that table into work you can start.
+
+Tags used everywhere: **[verified]** came from the study (read, run or measured), **[inferred]** reasoning not yet tested,
+**[proposal]** something this plan adds that the study did not contain. Effort figures are the study's guesses for one person
+learning as they go, part-time, in focused working days.
+
+---
+
+## 1. Goal, non-goals, definition of success
+
+**Goal.** Learn Rust, WebAssembly and game-server internals by rebuilding the server side of the CSJS Counter-Strike 1.6 stack
+(Xash3D engine core, ReGameDLL game rules, Metamod-P and AMX Mod X hooks) as modern, WASM-friendly Rust, one proven slice at a time.
+
+**Product requirement (from you).** The browser client downloads only the files the current map needs, never one large archive.
+This is stage A0 and it does not depend on any Rust server work.
+
+**Non-goals.**
+- No bots. No `.amxx` plugin compatibility unless stage 7 decides otherwise. No native Steam client support (UDP is optional).
+- No changes to the browser client's engine or protocol: the **unmodified client is the oracle** for every server stage.
+- No game assets in the repo, ever (`valve.zip`, maps, models, sounds, delta.lst from the game folder, packet captures that may contain file bytes).
+- Cloudflare Durable Objects is a nice-to-have target (stage 6b), never a requirement.
+
+**Success, in order of ambition.**
+1. A0: first visit to a map downloads roughly a quarter of today's archive, later maps only their delta.
+2. S1: the unmodified browser client joins and walks on a Rust game library, no rubber-banding.
+3. S4: a Rust engine hosts the unmodified ReGameDLL and two browsers finish a round.
+4. S6: a Rust engine plus Rust rules runs as WebAssembly and the browser client plays on it.
+
+Anything past 2 is a bonus. Stop whenever the learning stops paying off.
+
+---
+
+## 2. Ground rules (carried from the study, binding on every session)
+
+1. **Stop-and-ask after every stage.** Finish, update `docs/STATUS.md`, commit, report numbers against this plan's guesses, wait.
+2. **Measure, don't assume.** Every "it works" line in this plan is a test or a measurement. A stage is not done on "it compiles".
+3. **Oracle first.** Before writing a Rust replacement, capture what the C original does (messages, pmove results, function calls) and
+   keep it as a golden file. Tests compare Rust output with the golden files.
+4. **Public-repo hygiene.** Names, sizes and hashes may be committed. Asset bytes, `valve.zip`, raw captures, R2 keys, tokens,
+   hostnames (listed in the gitignored `private/hygiene-patterns.txt`, never in the repo), project ids and server IPs may not. Test fixtures are **synthetic** (generated in the test).
+   Run a grep for those strings before every commit.
+5. **Licensing per file.** New files get `SPDX-License-Identifier: GPL-3.0-or-later`. Anything that mirrors HLSDK structs is listed in
+   `NOTICE`. Before porting code from ReGameDLL (stage 4 start) check `git blame` for which files the MIT transition really covers [verified need, `licensing.md`].
+6. **Read-only references.** `~/code/csjs` and `~/code/csjs-wasm-server` are never modified from this repo. A0's loader changes go on a
+   branch of your fork, not in references.
+7. **Small commits, one stage per branch** (`stage/a0`, `stage/1`, ...), merged to `main` when the stage's exit checks pass.
+8. **Quote nothing long from the references.** Cite file and line, paraphrase.
+
+---
+
+## 3. Fixed facts to build against (all [verified] in the study)
+
+| Fact | Value |
+|---|---|
+| Compatibility target | Unmodified browser client: same Xash3D FWGS tree compiled with Emscripten, plus cs16-client `cl_dll` |
+| Protocol | Xash3D protocol **49** only (not GoldSrc 48) |
+| Transport | WebSocket `/ws`, one binary message = one datagram, no extra framing, no split packets; `/healthz` returns 200; 60 s idle timer; 64 peers |
+| Game library contract | `GiveFnptrsToDll`, `GetEntityAPI2`, `GetNewDLLFunctions`; **159** `enginefuncs_t`, **50** `DLL_FUNCTIONS` (`INTERFACE_VERSION` 140), **5** `NEW_DLL_FUNCTIONS`; physics interface v6 |
+| Entity creation shortcut | `Server_GetPhysicsInterface` then `SV_CreateEntity` (no per-classname exports); proven by the stub, 101/101 entities on `de_dust2` |
+| ABI | i386 System V, cdecl. i386 and wasm32 layouts identical for all 27 measured sizes/offsets |
+| Map CRC | CRC-32 over BSP lumps 1-14, no final XOR; Rust reproduces it (`de_dust2` = 1159425449) |
+| Sign-on | `getchallenge` -> `connect` -> `new` -> `sendres` -> `spawn` -> `begin`; server sends delta tables and user-message registrations, so the client adapts |
+| Netchan | sequence/ack/reliable bits, qport, optional 64-bit cookie, fragments, LZSS (4096 window) |
+| Sizes | Engine dedicated core ~66k lines; ReGameDLL rules 86.5k (~72k without bots); server pmove 3.3k |
+| HUD contract | 73 user messages shared by ReGameDLL (83 registered) and the cs16 HUD (79 hooked); minimal slice needs `ResetHUD InitHUD Health CurWeapon WeaponList SetFOV TeamInfo ScoreInfo` |
+| Engine-side game encoders | `Entity_Encode`, `Player_Encode`, `Custom_Encode` named in `delta.lst`; register through `pfnDeltaAddEncoder` or prove the engine copes (untested) |
+| Today's assets | one 421,881,826-byte `valve.zip`, 5,095 files, 739 MB unpacked, 25 maps |
+| Engine hook for A0 | `Module.onMapResources(map, resources)` exists in the wasm engine; declared in `xash.d.ts:28`, **not implemented** in the TS client |
+| Measured map sets | global 499 files / 47.2 MB; map-specific 43.5 MB (`de_dust2`), 51.3 MB (`cs_office`) |
+
+Not yet measured (do not state as fact): effect of today's server/client pmove differences on prediction; whether the client copes
+without the game delta encoders; whether tens of MB downloaded during sign-on hit a timeout; the client-only base asset set;
+Durable Object behaviour on the real edge.
+
+---
+
+## 4. Environment and tools
+
+You do **not** need Ghidra or any disassembler: every component that runs code is open source, and the closed part is data, not code.
+
+| Need | Tool | Notes |
+|---|---|---|
+| Rust | stable via `rustup`, plus targets `i686-unknown-linux-gnu`, `wasm32-unknown-unknown`, `wasm32-wasip1` | Existing image `rust:1-bookworm` (kept from the study) with `gcc-multilib` for i686 |
+| 32-bit C build | `gcc-multilib`, `libc6-dev-i386` | needed to host i386 `cs_server.so` and to build the stepping-stone pmove with the `cc` crate |
+| Reference run | the unmodified `csjs-public-server` image, `--network none` for offline tests | oracle for server behaviour |
+| Fuzzing | `cargo-fuzz` (nightly) | stage 3 |
+| Wasm host | `wasmtime`, Node 22 | stage 6 |
+| Debug | `strace`, `gdb` (i386), `hexdump` | in the container, not on the host |
+| Edge (optional) | `wrangler` | 6b only |
+| Browser | any Chromium with DevTools | A0 and every "client joins" check |
+
+Rule of thumb [proposal]: do builds and runs in the container as your user, so no root-owned `target/` directories appear again.
+
+---
+
+## 5. Repo layout [proposal]
+
+```
+csjs-rs/
+  Cargo.toml                 workspace
+  crates/
+    csrs-assets/             A0 CLI: scan, deps, trace, sets, plan-upload
+    csrs-abi/                #[repr(C)] mirrors of the engine/game structs + layout assertions
+    csrs-spy/                S0.5 cdylib shim that wraps the real cs_server.so and logs
+    csrs-capture/            WebSocket capture proxy (bin)
+    csrs-game-thin/          S1 cdylib: thin Rust game library
+    csrs-pmove/              S2 Rust pmove + parity harness
+    csrs-bitio/ -lzss/ -netchan/ -delta/ -msg/ -signon/     S3 protocol crates
+    csrs-bsp/ csrs-world/    BSP hulls, clipnodes, traces (S4)
+    csrs-engine/             S4 host: loop, transport, clients, enginefuncs, hosts a C-ABI game DLL
+    csrs-rules/              S5 CS rules in Rust, behind a trait
+    csrs-host-wasm/          S6
+    csrs-host-do/            S6b (optional)
+    csrs-hooks/              S7
+  experiments/               existing (bsp-map-crc, abi-layout, rust-gamedll-stub, do-tick-jitter, map-deps)
+  docs/                      existing study + one doc per finished stage
+  testdata/                  synthetic fixtures only
+  private/                   gitignored: captures, game-data mounts, golden files derived from game data
+  LICENSE NOTICE licenses/
+```
+
+Golden files derived from running the real game (user-message payloads, pmove traces) contain behaviour, not assets, but treat them as
+private until you have looked at them; commit only small, reviewed excerpts.
+
+---
+
+## 6. Milestone map
+
+| ID | Stage | Depends on | Effort (guess) | Done when (short) |
+|---|---|---|---|---|
+| A0 | On-demand assets | nothing | 9-17 d | first visit ~base + 47 MB + 43 MB; 2nd visit manifest only; map change fetches delta only |
+| S0.5 | Spy shim *(proposal)* | nothing | 4-8 d [proposal guess] | logs engine-call census, user-message payloads, pmove traces from a real round |
+| S1 | Thin Rust game library | S0.5 helpful, not required | 10-20 d | unmodified client joins `de_dust2`, walks, jumps, ducks, HUD health, no rubber-banding |
+| S2 | Rust pmove + parity harness | S1 (captures from S0.5) | 10-15 d | bit-identical vs C on 10,000+ recorded usercmds |
+| S3 | Protocol crates | captures | 15-25 d | 100 % of captured packets parse and re-encode byte-identically |
+| S4 | Rust engine hosting unmodified ReGameDLL | S2, S3, S0.5 | 40-80 d | two browsers buy, shoot, finish a round; no prediction errors in 10 min |
+| S5 | Port the rules to Rust | S4 | 80-200+ d | per-feature identical message streams vs ReGameDLL |
+| S6 | WebAssembly build | S5 (or the early slice, see 6.1) | 10-20 d | wasm server plays like S4, memory measured |
+| S6b | Durable Object host *(optional)* | S6 | 5-10 d | one match per DO, <128 MB, tick deviation measured on the edge |
+| S7 | Rust hook API, optional wasm plugins | S4 | 10-20 d | Rust and wasm plugin both do "welcome" and "kick by name"; a trapping plugin is unloaded |
+
+Sum of guesses: about **185-400 focused days** (about 180-390 without S0.5 and 6b). The wide top end is almost all S5.
+
+### 6.1 Order I recommend
+1. **A0 first.** It is the only stage that serves a product requirement today, it is a small, self-contained first Rust program (a CLI),
+   and it needs no knowledge of the protocol. Do S0.5 alongside or right after.
+2. S1, then S2 (offline, with C as oracle), then S3 (offline, with captures as oracle), then S4.
+3. **Decision point after S4** (see section 12, D2): either grind through S5 for a pure-Rust server, or take an early WebAssembly
+   milestone **[proposal]**: put the S1 thin rules slice behind the S5 `GameRules` trait, host it in the Rust engine, and build *that*
+   to wasm. It plays only "walk around a map", but you learn the wasm hosting problems (tick loop, transport, preprocessed map blobs)
+   without waiting 80-200 days for full rules. The study's stage 6 assumes S5 is finished; this shortcut is not in the study.
+
+---
+
+## 7. Stage details
+
+Each stage lists tasks (in order), exit criteria, what to hand back, and the questions to ask you before continuing.
+
+### A0. On-demand assets  (`crates/csrs-assets`, plus loader changes on a branch of your CSJS fork)
+
+Design is in `docs/assets.md`. Summary: a content-addressed manifest (path, size, SHA-256) with `base`, `global` and per-map sets;
+individual objects on R2 behind a custom domain; a TypeScript loader with an IndexedDB cache keyed by hash that implements the
+existing `Module.onMapResources` hook.
+
+**Tasks**
+1. **A0.0 Timeout probe first (half a day).** In the existing client, hold the sign-on in a fake `onMapResources` for 30, 60 and 120 s
+   while the connection stays up. Record whether the engine, the Cloudflare tunnel or the server's 60 s WebSocket idle timer drops it.
+   This is the stage's riskiest assumption, so test it before building anything else. If it fails, the loader must prefetch by map name
+   before connecting (already the mitigation in the design).
+2. **A0.1 `scan`:** walk a game-data directory with the packer's filter rules (`scripts/prepare-assets.py`: directories
+   `detail events gfx maps media models overviews resource sound sprites`, lowercase paths, same path validation as `assets.ts:41-44`);
+   write `files` with size and SHA-256. Tests use a generated synthetic directory.
+3. **A0.2 `deps <map>`:** promote `experiments/map-deps` into the crate (used WADs, sky, entity paths, `.res`, side files). Evaluate
+   `goldsrc-rs` (MIT) for BSP/WAD parsing against the 29/29 and 113/113 texture results you already have.
+4. **A0.3 `trace <map>`, `sets`, `plan-upload`:** wrap `trace-server.sh`; global = intersection of all traces; map set = deps ∪ (trace − global);
+   `plan-upload` emits object keys `a/<sha256[0..2]>/<sha256>` and the gzip decision, with no network access.
+5. **A0.4 Freeze manifest v1:** write a JSON schema and a round-trip test; version the format field.
+6. **A0.5 Hosting (your actions):** custom domain on the bucket, CORS rule, `Cache-Control: public, max-age=31536000, immutable` on
+   content-addressed objects, upload with rclone from the plan. The agent writes the plan and the commands; you run them.
+7. **A0.6 Loader (fork branch):** IndexedDB `csjs-assets` store, SHA-256 verification with `crypto.subtle`, `navigator.storage.persist()`,
+   write into MEMFS `/rodir`, implement `onMapResources`, prefetch the server's map via an `info` query, LRU eviction that never evicts base/global.
+   Update the test in `client/test/lifecycle.test.mjs` that currently asserts the hook is undefined.
+8. **A0.7 Base set:** record the client-only files (menu, HUD, fonts, console) once from a scripted session (menu, join, HUD, scoreboard, buy menu),
+   by wrapping `FS.open` and logging `ENOENT` under `/rodir`; add them to `base`.
+9. **A0.8 Fallbacks:** server-named files missing from the manifest fall through to the engine's in-band `dlfile` (test it over WebSocket, untested today);
+   client-only misses are recorded and reported for the next manifest build.
+
+**Exit criteria (all measured, from `assets.md`)**
+- First visit to `de_dust2` transfers about base + 47 MB + 43 MB (uncompressed) and the client joins and plays.
+- Second visit transfers only the manifest.
+- `changelevel cs_office` transfers only its delta (about 13 MB).
+- A deliberately corrupted IndexedDB entry is detected by hash and refetched.
+- A file deliberately removed from a map set is recovered by a fallback.
+
+**Hand back:** transfer sizes for the three visits, the A0.0 timeout results, the base-set list (names and sizes only), `docs/a0-results.md`.
+
+**Ask before continuing:** whether to keep the `.zip` path as a fallback in the loader, and whether `stored: gzip` is worth the complexity versus
+relying on CDN compression.
+
+---
+
+### S0.5. Spy shim  *(proposal, optional, high leverage)*  (`crates/csrs-spy`)
+
+One small tool that feeds S1, S2 and S4. A Rust cdylib that the engine loads instead of `cs_server.so`; it loads the real ReGameDLL,
+forwards every call, and logs.
+
+**Why.** The study's riskiest assumptions for three different stages are all questions about what ReGameDLL does on the wire and at the
+function boundary: which of the 159 engine functions it uses in a round (S4), exactly what it sends in the eight HUD messages (S1), and
+what pmove inputs and outputs look like (S2). One interceptor answers all three from a real round.
+
+**Tasks**
+1. Export the contract symbols, `dlopen` the real `cs_server.so` (i686), forward the tables.
+2. Wrap all 159 `enginefuncs_t` entries with macro-generated trampolines that count calls per slot (the **function census**).
+3. Record `pfnMessageBegin` / `Write*` / `MessageEnd` payloads by message name (golden user messages), for the eight slice messages first.
+4. Record `PM_Move` inputs and outputs: raw bytes of `playermove_t` before and after, the `usercmd_t`, and the results of the trace callbacks
+   (so S2 can replay them without an engine). This is the hardest part; if it is too costly, record only `usercmd_t` plus origin/velocity before and after, and
+   build trace replay in S2.
+5. Play one scripted session (join, walk, buy, shoot, finish a round) and save the logs under `private/`.
+
+**Exit criteria**
+- Census table: calls per `enginefuncs_t` slot over a full round, with the count of slots used at least once.
+- Golden payloads for the eight slice messages, byte-listed in `docs/golden-messages.md` (field layout paraphrased, no copied text).
+- At least 10,000 `PM_Move` records, or a note on why not.
+
+**Ask before continuing:** whether the pmove record format should include trace results (bigger corpus, more work) or only inputs/outputs.
+
+---
+
+### S1. Thin A: a Rust game library, the client joins and walks  (`crates/csrs-abi`, `crates/csrs-game-thin`)
+
+**Builds on:** the stub in `experiments/rust-gamedll-stub` (already loads and creates entities).
+
+**Tasks**
+1. **Decide the FFI layer (D1):** depend on `numas13/xash3d-api` (MIT bindings, active) after a layout check against this tree, or own a small
+   `csrs-abi` with the structs the slice needs. Either way, add compile-time `size_of`/`offset_of` assertions and reuse `experiments/abi-layout`.
+2. Fill all 50 `DLL_FUNCTIONS` slots (defaults first, real ones as needed) and export `Server_GetPhysicsInterface`; classname -> constructor
+   map for the map's 101 entities; `KeyValue` marking `classname` handled.
+3. Player lifecycle: `ClientConnect`, `ClientPutInServer`, spawn at an `info_player_*`, `ClientDisconnect`, `PlayerPreThink/PostThink`.
+4. Register the eight slice user messages with payloads that match the golden messages from S0.5 (or from reading ReGameDLL, if S0.5 is skipped).
+5. Networked state: `AddToFullPack`, `CreateBaseline`, `UpdateClientData`, `GetHullBounds`, `SetupVisibility`, and the game-DLL delta encoders via
+   `RegisterEncoders` / `pfnDeltaAddEncoder`. Test first **without** the encoders to settle the open question "does the client cope?".
+6. **Stepping stone for pmove:** compile the cs16-client's own `pm_shared.cpp` into the cdylib with the `cc` crate so S1 does not depend on
+   Rust pmove parity. Reference it by path from a build-time environment variable instead of copying it into the repo (it is GPL-2.0-or-later
+   with an HL exception; keep the exception text if you ever vendor it).
+7. Use `cl_showerror 1` in the client as the rubber-banding readout.
+
+**Exit criteria**
+- With `-dll librust_game.so` in the unmodified engine image, the browser client joins `de_dust2`, spawns, walks, jumps and ducks.
+- The HUD shows health; `status` lists the player.
+- 5 minutes of walking with `cl_showerror 1` staying near zero.
+- Result recorded for "client copes without the game delta encoders: yes/no".
+
+**Ask before continuing:** whether to proceed to S2 or first extend S1 (weapons, a second player) to learn more about entity ownership.
+
+---
+
+### S2. Rust pmove with a parity harness  (`crates/csrs-pmove`)
+
+**Tasks**
+1. **First, check how the oracle's floats behave [proposal].** The browser client runs as wasm, where every `f32` operation is strict IEEE
+   binary32. The i386 server build may use x87 intermediates unless it is built with SSE flags. Read the Dockerfile and build flags of both,
+   and decide which one pmove must match. Rust `f32` is strict IEEE, so matching the *client* is the natural fit **[inferred]**; this also
+   explains part of today's server/client differences.
+2. **Trigonometry [proposal, inferred]:** C `sin`/`cos` results can differ between libc implementations. Emscripten uses a musl-derived libm;
+   the Rust `libm` crate is a musl port. Test whether `libm` reproduces the client's `AngleVectors` results bit for bit before relying on `std`'s `f32::sin`.
+3. Build the harness first: feed recorded `usercmd_t` sequences through C `pm_shared.cpp` (via `cc`) and through the Rust function, with identical
+   trace results, and diff `origin`, `velocity`, `flags`, `onground` every frame. Mismatch report names the first differing frame and field.
+4. Port in slices, each kept green: friction/accelerate/clip-velocity, ground detection, stairs, ducking, jumping, water, ladders, noclip.
+   Study `numas13/xash3d-sdk` `engine/player-move/lib.rs` (63 KB, Half-Life, LGPL-3.0) as design reference. Do not copy it; if you
+   derive from it, record that in NOTICE.
+5. Decide which pmove variant to match when ReGameDLL's `REGAMEDLL_*` blocks (32 of them, some gated on `m_MovementVersion`) and the client's
+   6 blocks disagree. Record the decision.
+
+**Exit criteria**
+- 10,000+ recorded `usercmd_t` sequences produce **bit-identical** results in C and Rust every frame.
+- Swapped into the S1 library, the same 5-minute walk shows no rubber-banding.
+
+**Ask before continuing:** which pmove variant to treat as canonical; whether FMA contraction needed any compiler flags.
+
+---
+
+### S3. Protocol crates checked against real traffic  (`csrs-capture`, `csrs-bitio/-lzss/-netchan/-delta/-msg/-signon`)
+
+**Tasks**
+1. **Capture proxy first:** a Rust WebSocket proxy between the browser and the native server that logs each binary frame with direction and
+   timestamp. Captures go to `private/`; they may contain file-transfer bytes, so they are never committed.
+2. `csrs-bitio` (bit reader/writer), then `csrs-lzss`. Check the `lzss` crate against the engine's format (4096 window, lookahead shift 4,
+   `"LZSS"` header, `common.c:182-`) before deciding to write ~200 lines yourself.
+3. `csrs-netchan`: sequence/ack bits, reliable flag and fragments, 2 streams, qport, optional cookie (`NET_EXT_NETCHAN_COOKIE`), out-of-band
+   `-1` packets. Decide: implement the cookie or decline it in `connect`.
+4. `csrs-delta`: parse `delta.lst` (from the game folder at runtime, never committed) and encode/decode `entity_state_t`, `clientdata_t`,
+   `weapon_data_t`, `usercmd_t`, `event_t`, `movevars_t`.
+5. `csrs-msg`: `svc_*` 0-59 and `clc_*` 0-10 parsing; user messages by registered name.
+6. `csrs-signon`: the `getchallenge` to `begin` sequence as a state machine, with the map CRC from `experiments/bsp-map-crc`.
+7. Fuzz each decoder with `cargo-fuzz`. Replay test: captured session in, parsed messages out, re-encode, compare bytes.
+
+**Exit criteria**
+- 100 % of packets of a captured multi-minute session parse in both directions.
+- Re-encoding every parsed message reproduces the captured bytes.
+- LZSS round-trips every captured fragment.
+- Every `svc_packetentities` decodes to the same entity states as a reference decode.
+- Fuzzers run 10 minutes per target with no panic.
+
+**Ask before continuing:** the cookie decision; whether GoldSrc protocol 48 is out of scope for good.
+
+---
+
+### S4. A Rust engine that hosts the unmodified ReGameDLL  (`csrs-bsp`, `csrs-world`, `csrs-engine`)
+
+Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 census answers that **before** you start; if S0.5 was skipped,
+instrument the C engine first as the study recommends.
+
+**Tasks (in order)**
+1. **Licensing check:** `git blame` upstream ReGameDLL for the MIT transition coverage (study says do this before relying on MIT).
+2. `Transport` trait (`recv`, `send`) with WebSocket (`tokio-tungstenite` or `axum`), UDP (optional) and in-memory (tests) backends.
+   Keep `/ws`, binary frames, `/healthz`, and the 60 s idle rule.
+3. Fixed-timestep scheduler: `tick(now, inbox)` with an accumulator; tick rate 100 (the engine's `sys_ticrate`) unless measurement says otherwise.
+   Simulation time = tick count × interval; the wall clock is only for scheduling [verified design, `legacy-to-modern.md` rows 5 and 12].
+4. `csrs-bsp`: BSP v29/v30 parsing (evaluate `goldsrc-rs`), hulls and clipnodes, entity lump, vis, map CRC. Server-only: skip lighting and pixel data.
+5. `csrs-world`: traces (`pfnTraceLine`, `TraceHull`, `TraceModel`, `PointContents`), PVS (`SetFatPVS`, `CheckVisibility`), edict/entity storage.
+6. Implement `enginefuncs_t` in census order: the used slots first, the rest as logging stubs that fail loudly. Report coverage as "N of 159 implemented".
+7. Host the C-ABI game DLL (the 32-bit build loads i386 `cs_server.so` with `libloading`), keeping the 159/50/5 tables.
+8. Sign-on, snapshots (`svc_packetentities` and deltas against acknowledged frames), user messages, `clc_move` to `PM_Move`, reliable messages.
+9. Single `Server` struct owning world, clients, precache and net state; no globals [verified design].
+10. Two real browsers join, buy, shoot, finish a round.
+
+**Exit criteria**
+- The Rust engine (32-bit build) loads the unmodified `cs_server.so`; map CRC accepted by the client.
+- Two browser clients over WebSocket buy, shoot each other and finish a round.
+- No prediction errors in 10 minutes (`cl_showerror 1`).
+- Coverage table of the 159 engine functions: implemented, stubbed, never called.
+
+**Ask before continuing:** whether the engine keeps its C ABI host only for ReGameDLL, or whether to start a native trait-based game interface now (stage C of the legacy-to-modern table).
+
+---
+
+### S5. Port the rules to Rust, gradually  (`csrs-rules`)
+
+**Approach.** A `GameRules` trait plus a thin C-ABI adapter that lets the unmodified ReGameDLL keep running for classnames and features not yet
+ported. Entities of Rust and C live in one world, sharing `edict_t`/`entvars_t` and private-data ownership. **Riskiest assumption:** that this mixing works; test it
+with one trivial entity (a pure-Rust `info_target`-class entity) before porting anything real.
+
+**Feature order [proposal, dependency order]:** player and team handling, spawns -> money and the buy menu -> weapon data, damage and spread
+-> round timer and win conditions -> bomb plant/defuse -> hostages -> map entities (doors, buttons, triggers) -> extras.
+
+**Per-feature loop**
+1. A scripted two-client scenario for the feature, run on pure ReGameDLL with the S0.5 spy: golden message stream.
+2. Port the feature to Rust behind the trait; run the same scenario; compare streams.
+3. Commit when identical; update the feature table in `docs/rules-status.md` (ported / mixed / C-only, lines ported out of 86.5k).
+
+**Exit criteria** (per feature): identical user-message streams in the scripted scenario; no regression in the 10-minute two-client test.
+S5 is "done" only when ReGameDLL is no longer loaded and a full round plays on pure Rust rules.
+
+**Ask before continuing:** after each feature, whether to continue, reorder, or declare the pure-Rust server out of reach and stop at a hybrid.
+
+---
+
+### S6. WebAssembly build  (`csrs-host-wasm`)
+
+**Tasks:** `wasm32-unknown-unknown` (or WASI) build of engine plus Rust rules; the host calls `tick()` from its timer; `Transport` over a host-provided
+WebSocket; preprocessed server-only map blobs (collision hulls, entity lump, hitboxes, precache names; a few MB instead of 236 MB opened files),
+stored with the original map CRC; Node or `wasmtime` as the host. Measure memory and tick jitter.
+
+**Exit criteria:** the browser client joins and plays as in S4, served by the wasm build; peak memory recorded; tick deviation at 100 Hz recorded.
+
+**Note:** if you take the early-slice shortcut (6.1), run this stage on the S1 thin rules inside the S4 engine and call the result "S6-early".
+
+---
+
+### S6b. Cloudflare Durable Object host  *(optional)*
+
+Only after S6. One DO per match, WebSocket from the browser to the DO, ticking via `setInterval` (hibernation is off while timers run).
+Check the unmeasured assumption: whether incoming WebSocket messages count toward the **1,000 requests/s soft limit** per object. 16 players
+× 60-100 `clc_move` per second is 960-1,600 messages/s [inferred], so test with 10 players and a lowered `cl_cmdrate`.
+
+**Exit criteria:** one match runs on the edge, memory under 128 MB, tick deviation at 100 Hz measured there (`experiments/do-tick-jitter` is the local baseline: timers about 1 ms late).
+Cost estimate to confirm: about $11.5/month for 10 players, $18.5 for 16 [arithmetic from docs, not measured].
+
+---
+
+### S7. Rust hook API, then optional wasm plugins  (`csrs-hooks`)
+
+**Tasks:** typed hooks `Hooks<Pre, Post>` with priorities and `Continue`/`Supercede`; explicit engine events (for example `on_client_drop(slot, reason)`)
+instead of offset-patching; a Rust plugin and a `wasmtime` plugin both implement "welcome message on join" and "kick by name"; a plugin that panics or traps
+is unloaded while clients stay connected. Study `goldsrc-runtime` (alpha, MIT OR Apache-2.0) for the ABI design.
+Decide here whether any stock AMXX plugin behaviour (admin, map vote, chat) is worth rebuilding, and only then whether a Pawn interpreter is.
+
+**Exit criteria:** the three checks above, measured.
+
+---
+
+## 8. Cross-cutting
+
+**Testing layers.** (1) unit tests with synthetic fixtures, (2) golden-file comparisons against S0.5 logs, (3) replay tests on captures (S3), (4) fuzzing, (5) the
+two-browser end-to-end checks. Each stage's exit criteria name which layer proves them.
+
+**Documentation per stage.** Each stage ends with `docs/<stage>-results.md`: what was built, what was measured against the guesses here, what surprised you,
+and updated risk tags. Keep claims tagged.
+
+**Licensing bookkeeping.** After each stage: SPDX headers present, NOTICE lists any file mirroring HLSDK structs or derived from LGPL/GPL references, the Valve SDK
+license text stays at `licenses/valve-hl1-sdk/LICENSE`. Nothing distributed here may be sold ("free only" from the SDK terms).
+
+**Dependencies.** Prefer small, well-known crates (`sha2`, `flate2`, `serde_json`, `tokio`, `tokio-tungstenite`, `libloading`, `libm`, `cc`). Record the license of each new
+dependency in a table in `docs/dependencies.md`. LGPL crates (`xash3d-protocol`, `dem`, `xash3d-sdk`) are references, not dependencies, unless you decide otherwise (D1).
+
+---
+
+## 9. Risk register, ranked, with the cheapest early test
+
+| # | Risk | Stage | Cheapest early test |
+|---|---|---|---|
+| 1 | pmove and prediction parity (f32, libm, x87 vs wasm) | S2 | Section S2 tasks 1-2 can run during S1: compare float flags and a few `AngleVectors` results |
+| 2 | Size of the rules (86.5k lines) | S5 | Count lines already covered per feature; the plan allows stopping at a hybrid |
+| 3 | Licensing (derivative work, HLSDK terms, per-file ReGameDLL headers) | all | `git blame` check before S4; NOTICE maintained per stage |
+| 4 | Sign-on download timeout | A0 | A0.0 probe, half a day |
+| 5 | HUD payload mismatch confuses or crashes the client | S1 | Golden payloads from S0.5 |
+| 6 | Engine-function subset too big | S4 | S0.5 census |
+| 7 | Rust and C entities cannot share one world | S5 | One trivial Rust entity next to ReGameDLL, at the start of S5 |
+| 8 | Decoding protocol from captures alone is incomplete | S3 | Capture proxy plus the first 20 packets of a session decoded by hand |
+| 9 | Durable Object message rate | S6b | Local `workerd` flood test before deploying |
+| 10 | A small hook API cannot replace stock plugins | S7 | List what the stock plugins actually do before designing |
+
+---
+
+## 10. Status tracking
+
+Keep `docs/STATUS.md` as the resume point: current stage, last commit, what is waiting on you, machine state created (images, folders), and the next action.
+Update it at every stop. A session that crashes must be resumable from this file alone, as session 2 was not.
+
+---
+
+## 11. Working rules for the coding agent (copy into CLAUDE.md for the build phase)
+
+- Work on one stage at a time. Read this plan's stage section first, then `STATUS.md`.
+- Create the stage branch, write tests before the implementation where an oracle exists, commit small.
+- Never run containers as root and never leave root-owned files in the repo; remove temporary images and containers you created and list them in STATUS.md.
+- Never put asset bytes, captures, hostnames, project ids or credentials in the repo. Run the hygiene grep before each commit.
+- Do not modify `~/code/csjs` or `~/code/csjs-wasm-server`. Loader work (A0.6) goes on a branch of the fork, and you hand the diff to the owner.
+- Uploads to R2, DNS and Cloudflare changes, and GitHub pushes are **owner actions**: prepare commands, do not run them.
+- Report measured numbers against the plan's guesses. If a guess is off by 2x, say so and propose a re-plan.
+- At the end of a stage: update STATUS.md and the stage results doc, commit, then **stop and ask**.
+
+---
+
+## 12. Decisions for you
+
+| ID | Decision | My recommendation |
+|---|---|---|
+| D1 | FFI layer for the engine/game structs: depend on `numas13/xash3d-api` or own `csrs-abi` | Start with your own small `csrs-abi` for S1 (you learn the layouts, and your abi-layout experiment already checks them); compare with `xash3d-api` afterwards |
+| D2 | After S4: pure-Rust rules (S5) or the early WebAssembly slice | Early slice first; it gives the WASM learning without the 80-200 day wait [proposal] |
+| D3 | Include S0.5 spy shim | Yes: it removes three of the study's riskiest unknowns |
+| D4 | Where the A0 loader lives | A branch of your CSJS fork; this repo keeps the CLI and docs |
+| D5 | Order | A0, then S0.5, then S1 |
+| D6 | Keep the `valve.zip` path as an A0 fallback | Yes for at least one release |
+| D7 | License review point for ReGameDLL-derived code | Before S4 starts, with `git blame` |
+
+---
+
+## 13. First session
+
+Start with A0.0 and A0.1. A prompt you can paste into Claude Code:
+
+> Read `BUILD-PLAN.md` section 2, section 7 "A0" and `docs/assets.md`. Create branch `stage/a0`. Do task A0.0 first (describe the probe, run it, record the result in
+> `docs/a0-results.md`), then A0.1 (`csrs-assets scan`) with synthetic test fixtures only. Commit as you go, run the hygiene grep, update `docs/STATUS.md`,
+> and stop and ask before A0.2. Do not touch `~/code/csjs`; for the probe, work in a copy of the client or a branch I can review.
