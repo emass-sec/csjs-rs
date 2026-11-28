@@ -1,0 +1,77 @@
+# Sources
+
+Every source was read or run on **2026-11-28** unless stated. Local paths use `~`.
+
+## Local repositories (read-only, not modified)
+- `~/code/csjs`: single commit `16f4dbc` ("Initial commit", 2026-11-18). Clean working tree at the start and end of the session.
+  - `server/Dockerfile`, `server/amxx-xash.patch` (line 50), `Makefile`, `LICENSE`, `NOTICE`, `licenses/valve-hl1-sdk/LICENSE`
+  - `game/client/Dockerfile`, `game/client/src/client.ts:1030-1110`, `scripts/build-client.sh`
+  - Engine (`game/engine/`): `wscript:100-120`; `engine/wscript:178-278`; `engine/eiface.h` (whole), `engine/physint.h:15-135`,
+    `engine/progdefs.h`, `engine/edict.h`; `engine/server/sv_game.c:786-861`, `:1095-1115`, `:2523-2554`, `:5225-5330`;
+    `engine/server/sv_client.c:150-222`, `:330-520`, `:840-990`, `:1360-1600`, `:2905-2925`, `:3070-3100`, `:3197-3300`;
+    `engine/server/sv_phys.c:2100-2125`; `engine/server/sv_init.c:355`, `:511`, `:656`, `:1028`; `engine/server/sv_world.c:110-126`;
+    `engine/server/server.h:129`, `:300-310`, `:377-379`, `:630`; `engine/common/protocol.h` (whole);
+    `engine/common/netchan.h:25-180`; `engine/common/net_chan.c:160-300`, `:640-700`, `:1520-1990`;
+    `engine/common/net_ws.c:20-110`, `:240-250`, `:660-940`, `:1260-1300`, `:1495-1660`;
+    `engine/common/net_websocket.c` (whole, 307 lines); `engine/common/common.c:180-230`; `engine/common/net_encode.c:20-30`,
+    `:355-370`, `:610-905`; `engine/common/mod_bmodel.c:600-640`, `:2280-2370`, `:2620-2930`, `:3990-4070`;
+    `engine/common/mod_sprite.c:210-305`; `engine/common/mod_studio.c:1126`, `:1256`; `engine/common/model.c:340-352`;
+    `engine/common/host.c:150-200`, `:620-760`, `:1205-1220`, `:1450-1470`; `engine/platform/posix/sys_posix.c:105-130`;
+    `engine/platform/posix/lib_posix.c:20-140`; `engine/client/cl_main.c:66`, `:420-430`, `:1700-1760`;
+    `engine/client/parse/cl_parse.c:940-950`, `:1030-1045`, `:1800-1810`; `common/bspfile.h:25-165`; `common/xash3d_types.h:1-15`;
+    `common/q_client.h:30-53`; `common/pmove.h:26-45`; `public/crclib.c`, `public/crclib.h:25-40`; `pm_shared/pm_defs.h` (header);
+    `3rdparty/library_suffix/include/build.h` (location only).
+  - cs16-client (`game/cs16-client/`): `LICENSE`, `CMakeLists.txt:15-80`, `cl_dll/cdll_int.cpp:195-215`, `cl_dll/cl_util.h:30-40`,
+    all `HOOK_MESSAGE` uses in `cl_dll/`, `pm_shared/pm_shared.cpp` (diffed against ReGameDLL's copy; lines 40-45, 1940-1980).
+  - ReGameDLL (`game/cs16-client/3rdparty/ReGameDLL_CS/`): `LICENSE`, `LICENSE-TRANSITION.md`, `dist/delta.lst` (structure only),
+    `regamedll/CMakeLists.txt:170-200`, `:370-390`; `regamedll/pm_shared/pm_shared.cpp` (`REGAMEDLL_*` blocks at 1556, 1638, 1928,
+    2039, 2174, 2199, 3056); `regamedll/dlls/player.cpp:1-30`; all `REG_USER_MSG` uses in `regamedll/dlls/*.cpp`;
+    `regamedll/extra/cssdk/LICENSE` (first lines).
+  - `website/public/game-data/`: only file names, sizes, the BSP header and lump CRC of `cstrike/maps/de_dust2.bsp`, and the
+    structure of `cstrike/delta.lst` (section names, `DEFINE_DELTA` count, diff line count). No content copied.
+- `~/code/csjs-wasm-server`, branch `wasm-server`, commit `98db383`: `docs/feasibility/{FEASIBILITY,components,syscalls,plan,sources}.md`.
+  Inherited claims are tagged [inherited] in this repo's docs.
+
+## Public source clones (session scratchpad, outside the repo; not built, not executed)
+- `https://github.com/ludufre/metamod-p.git` branch `xash3d-fix`, HEAD `31758f38266bf6ba5e39c0860f914d1bb44a6108` (2026-01-23):
+  `GPL.txt`, `metamod/metamod.cpp:1-36`, cloc of `metamod/`.
+- `https://github.com/ludufre/amxmodx.git` tag `v1.9.0-git5302-xash-git2`, HEAD `165f205f42f87320d2a0f8137ef92b9d82b192d3`
+  (2026-01-19, equal to the Dockerfile assertion): `public/licenses/LICENSE.txt`, `amxmodx/amxmodx.cpp:1-25`, `amxmodx/amx.cpp`
+  header, directory listings; cloc of `amxmodx/`, `modules/`, `plugins/`, `public/`.
+
+## GitHub REST API (`gh api`, unauthenticated-equivalent public data)
+Repo metadata (license, created, pushed, size, default branch), commit counts, root and crate listings, README and Cargo.toml for:
+`FWGS/xash3d-fwgs`, `FWGS/cs16-client`, `s1lentq/ReGameDLL_CS` (redirects to `rehlds/ReGameDLL_CS`), `ludufre/metamod-p`,
+`ludufre/amxmodx`, `alliedmodders/amxmodx`, `yapb/yapb`, `ValveSoftware/halflife`, `lklacar/csjs-core`, `numas13/xash3d-sdk`
+(also `engine/player-move/lib.rs` first 30 lines, `engine/player-move/Cargo.toml`), `numas13/xash3d-api` (also `.gitmodules`),
+`FWGS/xash3d-master` (also `crates/xash3d-protocol/Cargo.toml` and `src/lib.rs` module list), `goldsrc-rs/goldsrc-runtime`,
+`goldsrc-rs/goldsrc-sdk-cstrike`, `goldhub-rs/goldhub`, `lucaswilliameufrasio/goldsrc-server`, `r4v3n6101/goldsrc-rs`,
+`khanghugo/dem`, `YaLTeR/bxt-rs`, `YaLTeR/hldemo-rs`, `QodotPlugin/ogre`, `eira-fransham/goeld`, `nullsystem/msq-rs`,
+`rumblefrog/a2s-rs`, `et-nik/lambda-bots`. GitHub repo searches (`gh search repos`) with the queries listed in `rust-ecosystem.md`.
+
+## crates.io API
+`https://crates.io/api/v1/crates?q=<term>` for `xash3d-protocol`, `xash3d-api`, `xash3d-api-server`, `goldsrc-rs`, `hldemo`, `dem`,
+`a2s`, `msq`, `bsp`, `lzss`, `goldsrc` (name, max version, updated date, downloads).
+
+## Cloudflare documentation (markdown versions, `https://developers.cloudflare.com/<path>/index.md`)
+| Page | dateModified (from the page) |
+|---|---|
+| `durable-objects/platform/limits` | 2026-11-13 |
+| `durable-objects/platform/pricing` | 2026-11-13 |
+| `durable-objects/api/alarms` | 2026-11-18 |
+| `durable-objects/best-practices/websockets` | 2026-11-18 |
+| `durable-objects/reference/in-memory-state` | 2026-06-29 |
+| `workers/platform/limits` | 2026-11-25 |
+| `workers/platform/pricing` | 2026-11-18 |
+| `workers/runtime-apis/webassembly` | 2026-04-23 |
+| `workers/runtime-apis/performance` | 2026-10-27 |
+| `workers/reference/security-model` | 2026-10-18 |
+
+## Run locally (all `docker run --rm`; game data mounted read-only)
+- `aldanial/cloc` on the read-only source mounts and scratchpad clones (all line counts).
+- `rust:1-bookworm`: `experiments/bsp-map-crc` build and run; `experiments/rust-gamedll-stub` i686 build (`gcc-multilib` and the
+  rustup target inside the container); `experiments/abi-layout` (clang 14, `libc6-dev-i386`, `wasi-libc` inside the container).
+- `csjs-public-server` (existing local image, unmodified, `--network none`, `timeout`): engine with ReGameDLL (map CRC log line,
+  baseline) and with the Rust stub.
+- `node:22-slim` (pulled this session): `experiments/do-tick-jitter` under `wrangler dev` (wrangler 4 and ca-certificates inside
+  the container). No Cloudflare account used.

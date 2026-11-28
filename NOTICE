@@ -1,0 +1,44 @@
+csjs-rs: notices and attributions
+=================================
+
+csjs-rs is a research and design study on rebuilding a Counter-Strike 1.6
+server stack in Rust. Unless a file says otherwise, everything in this
+repository is licensed under the GNU General Public License, version 3 or
+(at your option) any later version. See LICENSE.
+
+Projects studied and interoperated with
+---------------------------------------
+This repository contains no source code copied from the projects below. The
+documents describe their behaviour in our own words and cite file paths and
+line numbers. They are listed because the experiments load, link against or
+follow the interfaces of these projects, and future code in this repository is
+expected to be derived from some of them.
+
+- Xash3D FWGS engine: GPL-3.0-or-later. https://github.com/FWGS/xash3d-fwgs
+- ReGameDLL_CS: MIT (LICENSE file, since July 2025). Many of its source files
+  still carry GPL-2.0-or-later headers with a Half-Life linking exception, and
+  parts of it derive from the Half-Life SDK. https://github.com/rehlds/ReGameDLL_CS
+- CS16Client: GPL-2.0-or-later with a Half-Life linking exception.
+  https://github.com/FWGS/cs16-client
+- Metamod-P (Xash3D fork): GPL-2.0 with a Half-Life linking exception.
+  https://github.com/ludufre/metamod-p
+- AMX Mod X (Xash3D fork): GPL-3.0-or-later with additional exceptions. The
+  AMX virtual machine core is under the CompuPhase zlib-style license.
+  https://github.com/ludufre/amxmodx
+- CSJS (the stack this study is based on): "Based on CSJS by LK",
+  https://github.com/lklacar/csjs-core. No CSJS integration code is included.
+
+Half-Life 1 SDK
+---------------
+Code in this repository that mirrors Half-Life SDK interface structures, such
+as engine and game-library function tables, entity variables or player-movement
+code, is also subject to Valve's Half-Life 1 SDK license. That license allows
+copying, modification and distribution only free of charge, and requires its
+text to be included. It is provided at licenses/valve-hl1-sdk/LICENSE.
+Half Life 1 SDK Copyright (c) Valve Corp.
+
+Game files and trademarks
+-------------------------
+This repository contains no Half-Life or Counter-Strike game files. Obtain your
+own copy lawfully. Half-Life and Counter-Strike are trademarks of Valve
+Corporation. This project is not affiliated with or endorsed by Valve.

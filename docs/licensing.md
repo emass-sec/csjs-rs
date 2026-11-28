@@ -1,0 +1,81 @@
+# Licensing
+
+Checked 2026-11-28. **I am not a lawyer; this is an engineer's reading of the license texts, meant to choose a sensible default
+and to know when to ask someone qualified.** Tags: **[verified]** read in the file or API this session; **[inferred]** my
+reading; **[recalled]** general knowledge, not checked.
+
+## 1. What each component's license says
+
+| Component | License file / header (local) | Upstream (GitHub API, 2026-11-28) | Notes |
+|---|---|---|---|
+| Xash3D FWGS (`game/engine`) | No LICENSE file; per-file **GPL-3.0-or-later** headers (`engine/server/sv_main.c:4-7`; all 15 `server/*.c`). A few files are permissive: `common/whereami.c` WTFPL or MIT; `net_websocket.c` and `ipv6text.c` have no header | `FWGS/xash3d-fwgs`: API `license: none`; root listing has no LICENSE file | `net_websocket.c` (no header) is CSJS's own addition: the file does not exist in upstream `FWGS/xash3d-fwgs` (GitHub contents API 404, 2026-11-28) [verified] |
+| Interface headers inside the engine (`eiface.h`, `progdefs.h`, `edict.h`, `cdll_int.h`, `studio.h`, `custom.h`, ... 10 files in `engine/*.h`; 21 of 39 in `common/`; both `pm_shared/` headers) | **Valve 1996-2002 HLSDK header**: use limited to "non-commercial enhancements to products from Valve" (`engine/eiface.h:1-14`) | | This is the old SDK notice. Valve's newer SDK LICENSE (below) is more liberal but also free-only |
+| Valve Half-Life 1 SDK | `~/code/csjs/licenses/valve-hl1-sdk/LICENSE`: free of charge use, modification and distribution in source and object form, **"but only for free"**; any distribution must include the LICENSE file | `ValveSoftware/halflife`: `NOASSERTION`, last push 2024-10-02 | The CSJS NOTICE cites Valve's May 2019 license correction (commit `c76dd531`, not opened by me) |
+| cs16-client (`game/cs16-client`) | **GPL-2.0-or-later with the HL linking exception** (`LICENSE:1-28`), followed by an older copy of the Valve SDK license (`:31-49`) | `FWGS/cs16-client`: `NOASSERTION` | |
+| ReGameDLL_CS (`cs16-client/3rdparty/ReGameDLL_CS`) | `LICENSE`: **MIT**, "Copyright (c) 2015-2025 ReGameDLL_CS Contributors". `LICENSE-TRANSITION.md`: GPLv3 until July 2025, then MIT with the agreement of the major contributors, "unless otherwise noted" | `rehlds/ReGameDLL_CS` (the `s1lentq` URL redirects): **MIT**, pushed 2026-11-13 | **Caveats:** 159 of 256 files under `dlls`, `game_shared` and `pm_shared` still carry **GPL-2.0-or-later + HL exception** headers (e.g. `dlls/player.cpp:1-27`). 60 files mention a Valve copyright (mostly `extra/cssdk`), and `extra/cssdk/LICENSE` is GPLv3. ReGameDLL is a reimplementation of CS game logic that sits on HLSDK code, so "MIT" covers the contributors' code and not the Valve-derived parts [inferred] |
+| Metamod-P (`ludufre/metamod-p@31758f38`) | `GPL.txt` = **GPL-2.0**; source headers add the **HL linking exception** (`metamod/metamod.cpp:25-33`) | API `license: none` | |
+| AMX Mod X (`ludufre/amxmodx@165f205f`) | `public/licenses/LICENSE.txt`: **GPL-3.0-or-later** with an HL/MOD linking exception and a GPL-2-compatible exception for derivative plugins and modules. **The AMX VM `amx.cpp` carries the CompuPhase zlib-style header** ("Permission is granted to anyone to use this software for any purpose") | `ludufre/amxmodx`, `alliedmodders/amxmodx`: API `license: none` | A Rust Pawn VM could follow the permissive CompuPhase VM design, not AMXX's GPL host code [inferred] |
+| yapb (not built for the server) | `yapb/LICENSE`: MIT | `yapb/yapb`: `Unlicense` | Out of scope |
+| CSJS integration code (`~/code/csjs`) | Custom license: free of charge only, source must be shared, visible credit, CSJS branding reserved; upstream licenses take precedence (`LICENSE` sections 1-2) | `lklacar/csjs-core`: `NOASSERTION` | This repo should not copy CSJS code, so this license does not attach [inferred] |
+| Game data | Valve assets, closed. CSJS's LICENSE section 3 grants no rights | | Never in this repo |
+
+## 2. What translating to Rust means (plain terms, not legal advice)
+
+- **Rewriting C or C++ line by line in Rust is still a derivative work** of the original [inferred, general copyright
+  principle]. Changing the language does not change who owns the expression. A Rust port that follows `sv_main.c` function by
+  function, with the same structure and comments, is a derivative of GPL-3.0-or-later Xash3D and must be GPL-3.0-or-later.
+- **Independent implementation from a specification is not a derivative** of a particular implementation [inferred]. The
+  wire protocol, file formats (BSP, MDL, `delta.lst`) and the observable behaviour are facts and interfaces. Writing new Rust
+  code from *documentation* (this repo's `protocol.md`, `interfaces.md`) and from *packet captures and tests* is the cleaner path,
+  but the boundary is fuzzy: an engineer who has studied `net_chan.c` in detail and then writes `netchan.rs` is not doing
+  a formal clean-room implementation. This repo's docs paraphrase and cite line numbers instead of quoting, which helps.
+- **The interface headers are the sharpest edge.** A `#[repr(C)]` mirror of `enginefuncs_t` or `entvars_t` reproduces
+  Valve-copyrighted HLSDK headers (old notice: non-commercial use, enhancements to Valve products). Interfaces needed for
+  interoperability have some legal protection in many places, but I would not rely on that [inferred]. The practical
+  consequence: any Rust binding crate for these structs must be **free to obtain, non-commercial, and include Valve's SDK
+  LICENSE**, the same constraint every HLSDK mod already lives with.
+- **pmove is the hardest case.** Bit-for-bit parity pushes you towards translating `pm_shared.cpp`, which is Valve HLSDK code
+  (relicensed in the ReGameDLL and cs16-client copies under GPL-2+ with exceptions). A Rust pmove will almost certainly be a
+  derivative of Valve's pmove, so it carries the SDK terms whatever this repo's license says.
+- **ReGameDLL is the easiest source to port** because of its MIT LICENSE, *but* (a) many of its files still say GPL-2+ in the
+  header, (b) the transition notice says "unless otherwise noted", and (c) it rests on HLSDK. Treat a port of ReGameDLL logic
+  as "MIT for the ReGameDLL contributors' part + Valve SDK terms for the HLSDK-derived part". Before relying on MIT, check
+  `git blame` and upstream for which files the transition really covers. That is cheap, and worth doing before stage 4.
+- **GPL engine + MIT or permissive game library loaded via the C ABI** (approach A): the GPL engine loads the library through
+  a published plugin interface. The common view is that a separately distributed plugin is not automatically a derivative of the
+  host, but the FSF considers plugins that share data structures tightly to be part of a combined work [recalled]. For a free,
+  source-available, personal lab project, GPL-compatible licensing of the Rust library avoids the question entirely.
+- **Linking exceptions** (cs16-client, ReGameDLL headers, Metamod, AMXX) only allow linking with Valve's HL engine and MODs.
+  They do not let you relicense the code.
+
+## 3. Recommendation for this repo
+
+**Recommended: GPL-3.0-or-later for the repository as a whole, with documentation under CC-BY-4.0, and a NOTICE file that
+records the Valve SDK terms that bind any code touching HLSDK structures.**
+
+Why [inferred]:
+1. The plan's later stages (a Rust engine checked against Xash3D behaviour, pmove parity) will very likely be derivative of
+   GPL-3.0-or-later Xash3D and GPL-2.0-or-later HLSDK-derived pmove. GPL-3.0-or-later is compatible with both "or-later"
+   licenses and with MIT inputs (ReGameDLL), so one license covers all stages without relicensing later.
+2. Permissive licensing (MIT or Apache-2.0) would only be honest for crates written purely from specifications and captures,
+   and the pmove and ABI pieces will not meet that bar. If wanted later, individual spec-only crates (for example an LZSS or BSP
+   reader written from format docs) can be dual-licensed MIT OR Apache-2.0 *per crate*. That is a choice for you, not a default.
+3. "Free only" from the Valve SDK license still applies to anything distributed with HLSDK-derived structs. GPL does not conflict
+   with that for a free project, but it means nobody can sell builds, and the NOTICE must say so.
+
+**Applied 2026-11-28 at the owner's request:** `LICENSE` (GPL-3.0 text from gnu.org), `NOTICE`, `licenses/valve-hl1-sdk/LICENSE`,
+and SPDX headers on the experiment sources. The docs are covered by the repo-wide GPL-3.0-or-later; the optional CC-BY-4.0 split for
+`docs/` was not applied.
+
+### Files (as originally proposed)
+- `LICENSE`: the GPL-3.0 text.
+- `LICENSE-docs`: CC-BY-4.0, for `docs/` (optional; GPL for docs also works).
+- `NOTICE`: (1) "This project studies and interoperates with Xash3D FWGS (GPL-3.0-or-later), ReGameDLL_CS (MIT, with GPL-2.0+
+  file headers and HLSDK-derived parts), cs16-client (GPL-2.0+ with HL exception), Metamod-P (GPL-2.0 with HL exception) and
+  AMX Mod X (GPL-3.0+ with exceptions)." (2) Any file that mirrors HLSDK structures is subject to the Half-Life 1 SDK license,
+  free distribution only; include Valve's SDK LICENSE text at `licenses/valve-hl1-sdk/LICENSE`. (3) No game files are included,
+  and Half-Life and Counter-Strike are Valve trademarks.
+- Per-file SPDX headers (`// SPDX-License-Identifier: GPL-3.0-or-later`) on experiment sources.
+- Today the experiments contain only original code written from behaviour, plus slot indices and struct layouts taken from
+  the headers as facts. `rust-gamedll-stub/src/lib.rs` defines `KeyValueData` (4 fields) as `#[repr(C)]`. That is a tiny
+  interface fact, but it is the first HLSDK-shaped item in the repo, so the NOTICE should cover it.
