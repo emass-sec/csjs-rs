@@ -10,7 +10,7 @@ The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your 
 | A0.0 sign-on timeout probe | done: the server's `sv_connect_timeout` (60 s) drops a held sign-on 61 s after the WebSocket opens; with 180 s, a 120 s hold works | `3c65737` |
 | A0.1 `csrs-assets scan` | done: 12 tests on synthetic data; real data gives 5,095 files and 761,972,562 B, identical to `valve.zip` | `a85c247` |
 | A0.2 `deps <map>` | done: identical to the experiment on `de_dust2`/`cs_office`; all 150 maps parse with every texture resolved; `goldsrc-rs` evaluated (agrees on 150/150 maps, not adopted) | `4ed6528` |
-| `sv_connect_timeout 180` (your decision) | patch in `patches/csjs/`, applies cleanly to `16f4dbc`, verified by mounting it in the probe (120 s hold playable); **not applied to the fork** | `4ed6528` |
+| `sv_connect_timeout 180` (your decision) | patch in `patches/csjs/`, verified by mounting it in the probe (120 s hold playable). **Applied by you** in the fork: `0a99082` on `main` (only `server.cfg`, same change as the patch file); `csjs-public-server:latest` rebuilt (`5c40287b958b`), its `/csjs/cstrike/server.cfg` checked identical to the committed file | patch file `4ed6528`; fork `0a99082` |
 | A0.3 `trace`, `sets`, `plan-upload` | done: 25 CS maps traced; `global` 499 files / 47.2 MB and the `de_dust2`/`cs_office` sets identical to the study; upload plan 4,887 objects, 54.2 % stored size with gzip; 35 tests | `629bc36` |
 | CDN compression check | done: Cloudflare compresses none of our types by default; your default applies (gzip compressible types, MP3 as is); keys without extension may need a Cache Rule (A0.5) | `792e8e0` |
 | A0.4 manifest format 1 | done: `schema/manifest-v1.schema.json`, `build` field, `stored`/`stored_size` optional; 42 tests; checked with Python `jsonschema` | `792e8e0` |
@@ -34,9 +34,11 @@ The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your 
   - Verified clean: `git log --all -S` (with and without `-i`), every blob of every commit, every object in the store, and
     `hygiene.sh --all`. The backup bundle (kept outside the repo) and the sed rules were deleted after verification.
   - No remote, nothing pushed.
-- **Timeout config for browser tests (your decision):** the fork stays untouched; the patch file already sets 180 s. A0.6-A0.8
-  browser runs mount `private/cfg/server.cfg` (`sv_connect_timeout 180`). The key checks (prefetch path, first visit to `de_dust2`)
-  also run once with the image's default 60 s config. Both results are recorded in `a0-results.md`.
+- **Timeout config for browser tests (your decision):** A0.6-A0.8 browser runs use the production setting, 180 s, which
+  `csjs-public-server:latest` now ships (fork `0a99082`), so no mount is needed. The key checks (prefetch path, first visit to
+  `de_dust2`) also run once with **60 s**, because the patch is a safety net, not a requirement. Since the rebuild that means
+  mounting the original two-line `server.cfg` (without `sv_connect_timeout`) over the image's, or using your
+  `csjs-public-server:before-timeout` image. Both results are recorded in `a0-results.md`.
 
 - **D6 confirmed (2026-11-28, your decision):** the A0.6 loader keeps the existing `valve.zip` path as a fallback for **at least
   one release** (`BUILD-PLAN.md` section 12, D6). The on-demand manifest path is the default, and the `.zip` path stays working
@@ -62,10 +64,13 @@ The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your 
   - `private/deps/`: `deps` output from real data (names and sizes). `private/cfg/server.cfg`: the patched config used by the probe.
   - `experiments/rust-gamedll-stub/run.log`.
 - Not created by this work, left alone: `csjs-public-server`, `csjs-launcher` and all other images and containers. A0.3's
-  `trace` ran `csjs-public-server` in `--rm` containers; none are left.
+  `trace` ran `csjs-public-server` (then the pre-timeout build, `965fa9b2f29f`) in `--rm` containers; none are left.
+  You rebuilt `csjs-public-server:latest` from fork `0a99082` (`5c40287b958b`), and the old build is tagged
+  `csjs-public-server:before-timeout` (`965fa9b2f29f`).
 - `~/code/csjs`: at your request a branch `a0-connect-timeout` (`919ef31`, the timeout patch) and image `csjs-public-server:a0`
-  were created; both were later removed outside this session. The fork is again a clean `main` at `16f4dbc`; `919ef31` is only in its reflog.
+  were created; both were later removed outside this session. You then committed the timeout patch on the fork's `main` as
+  `0a99082` (parent `16f4dbc`). The fork is a clean `main` at `0a99082`. This repo still only reads it.
 
 ## Next (after your go)
-A0.6 loader on a fork branch, once the hosting checks pass. Browser runs mount `private/cfg/server.cfg` (180 s), and the key checks repeat once on the default 60 s.
+A0.6 loader on a fork branch, once the hosting checks pass. Browser runs use `csjs-public-server:latest` (180 s); the key checks repeat once with a 60 s config (see Decisions).
 

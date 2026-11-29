@@ -59,14 +59,16 @@ with **476 resources** for `de_dust2`.
      files are now cached.
   3. **Server-side cvar (owner decision 2026-11-28: yes, 180 s).** `sv_connect_timeout 180` in `server.cfg` needs no code
      change. The cost is that slots held by stuck sign-ons are freed later. The change is `patches/csjs/0001-sv-connect-timeout-180.patch`
-     for `server/defaults/cstrike/server.cfg`. It applies cleanly to the fork at `16f4dbc` (`git apply --check`) but is not applied,
-     because this repo does not modify the fork. Verified end to end: the patched file was mounted over the image's `server.cfg`.
+     for `server/defaults/cstrike/server.cfg`. It applies cleanly to the fork at `16f4dbc` (`git apply --check`). This repo does not modify
+     the fork. **The owner applied it** (2026-11-28): fork commit `0a99082` on `main` changes only `server.cfg`, with the same lines as
+     the patch file, and `csjs-public-server:latest` was rebuilt (`5c40287b958b`). Its `/csjs/cstrike/server.cfg` is identical to
+     the committed file [verified, read-only]. The previous build is kept as `csjs-public-server:before-timeout` (`965fa9b2f29f`). Verified end to end: the patched file was mounted over the image's `server.cfg`.
      The server log shows it run at map load. A 120 s hold became playable at 141.1 s (last table row) [verified].
      The budget inside the hook is then about **170 s** (180 minus the same ~10 s overhead) [inferred].
-- **Config for the A0.6-A0.8 browser tests (owner decision 2026-11-28):** the fork stays untouched. Browser runs mount
-  `private/cfg/server.cfg` (`sv_connect_timeout 180`) over the image's file, to match the intended production setting. The key
-  checks (prefetch path, first visit to `de_dust2`) also run once on the image's default 60 s config, because the patch is a safety
-  net, not a requirement. Both results go in this file.
+- **Config for the A0.6-A0.8 browser tests (owner decision 2026-11-28):** the runs use the production setting, 180 s, now built
+  into `csjs-public-server:latest`. The key checks (prefetch path, first visit to `de_dust2`) also run once with 60 s, because
+  the patch is a safety net, not a requirement. That run mounts the original two-line `server.cfg` over the image's, or uses the
+  `before-timeout` image. Both results go in this file.
   4. **Map changes** cannot be prefetched by the map name the client is joining. Use the `nextmap` / mapcycle value when the
      server exposes it, and otherwise rely on the fresh 60 s and the fact that `halflife.wad` is shared (the `cs_office` delta
      is about 13 MB).
@@ -146,7 +148,8 @@ with **476 resources** for `de_dust2`.
 - **Trace check against the study** [verified]: `de_dust2` gives the same 597 paths as `experiments/map-deps/out/`. The study file
   has one more line, an empty one: `/data/` itself with the prefix stripped. So the study's "598 paths" (and the wasm study's
   "598 unique files" [inherited]) count that root directory as well.
-- **All 25 CS maps traced** in 10 min 29 s; every map loaded [verified]. Each trace kept 503-545 files after dropping 35-40
+- **All 25 CS maps traced** (with the pre-timeout image `965fa9b2f29f`; the rebuilt image differs only in `server.cfg`, so the
+  traced file sets should not change [inferred]) in 10 min 29 s; every map loaded [verified]. Each trace kept 503-545 files after dropping 35-40
   directories, 31 WADs and 25 BSPs; no path was outside the manifest.
 - **Correction:** the server opens **31** WADs (every WAD in the data), not 29 as the study wrote. The study's own trace file lists
   31. Fixed in `assets.md` and the `map-deps` README.
