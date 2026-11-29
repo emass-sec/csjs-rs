@@ -2,6 +2,9 @@
 //! Stage A0 tooling: build the content-addressed asset manifest that lets the
 //! CSJS browser client download only the files a map needs.
 
+pub mod bsp;
+pub mod deps;
 pub mod manifest;
 pub mod paths;
 pub mod scan;
+pub mod wad;

@@ -25,10 +25,12 @@ from the start of sign-on, `sv_main.c:44-46`, `:536-543`), or the Cloudflare tun
 ./prepare.sh                      # copy the client, patch the copy, install the Playwright driver into work/
 GAME_DATA=~/path/game-data VALVE_ZIP=~/path/valve.zip ./run.sh                  # holds 0 30 60 120
 GAME_DATA=... VALVE_ZIP=... HOLDS="60 120" TAG=-sct180 SERVER_ARGS="+sv_connect_timeout 180" ./run.sh
+# the proposed server.cfg change (patches/csjs/), mounted read-only over the image's server.cfg:
+GAME_DATA=... VALVE_ZIP=... HOLDS=120 TAG=-cfg180 SERVER_CFG=/abs/path/to/patched/server.cfg ./run.sh
 ```
 Output goes to `out/` (gitignored). It contains event logs, console lines and the server log, with file names only.
 
-**Result.** Default server: holds of 0 and 30 s become playable; holds of 60 and 120 s are dropped 61 s after the WebSocket opens. With `+sv_connect_timeout 180`, holds of 60 and 120 s become playable. See `docs/a0-results.md` for the full table. In short: the server's `sv_connect_timeout` drops a held sign-on 61 s
+**Result.** Default server: holds of 0 and 30 s become playable; holds of 60 and 120 s are dropped 61 s after the WebSocket opens. With `+sv_connect_timeout 180`, holds of 60 and 120 s become playable, and so does a 120 s hold with the patched `server.cfg` (`patches/csjs/`). See `docs/a0-results.md` for the full table. In short: the server's `sv_connect_timeout` drops a held sign-on 61 s
 after the WebSocket opens. During the hold both sides keep exchanging about 60 packets/s, so neither the WS idle timer nor
 `cl_timeout` fires. The Cloudflare tunnel was not tested (owner action).
 

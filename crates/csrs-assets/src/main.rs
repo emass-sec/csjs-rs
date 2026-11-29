@@ -2,12 +2,16 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use csrs_assets::{manifest::Manifest, scan};
+use csrs_assets::{deps, manifest::Manifest, scan};
 
 const USAGE: &str = "usage:
   csrs-assets scan <game-data> [-o <manifest.json>]
       Walk <game-data>/valve and <game-data>/cstrike with the CSJS packer's rules and
-      write a manifest of asset names, sizes and SHA-256 hashes (stdout by default).";
+      write a manifest of asset names, sizes and SHA-256 hashes (stdout by default).
+  csrs-assets deps <game-data> <map>...
+      List the files each map names statically (used WADs, sky, entity paths, .res,
+      side files) as TSV: asset, size, reasons. MISSING lines name absent files.
+      A summary per map goes to stderr.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -44,6 +48,19 @@ fn run(args: &[String]) -> Result<(), String> {
                     Ok(())
                 }
             }
+        }
+        Some("deps") => {
+            let (root, maps) = match &args[1..] {
+                [root, maps @ ..] if !maps.is_empty() && !root.starts_with('-') => (PathBuf::from(root), maps),
+                _ => return Err(USAGE.to_string()),
+            };
+            let index = scan::index(&root).map_err(|e| e.to_string())?;
+            for map in maps {
+                let result = deps::deps(&index, map).map_err(|e| e.to_string())?;
+                print!("{}", result.to_tsv());
+                eprintln!("{}", result.summary());
+            }
+            Ok(())
         }
         Some("-h" | "--help") => {
             println!("{USAGE}");
