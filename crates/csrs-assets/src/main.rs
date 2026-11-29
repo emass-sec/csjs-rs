@@ -172,6 +172,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 );
             }
             let summary = sets::apply(&mut manifest, &index, &inputs)?;
+            manifest.stamp();
             eprintln!("global: {} files, {} B", summary.global_files, summary.global_bytes);
             eprintln!("map\tdeps\ttrace_only\tfiles\tbytes");
             for (map, (d, t, files, bytes)) in &summary.maps {
@@ -187,6 +188,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let index = index(root)?;
             let mut manifest = Manifest::read(Path::new(manifest_path))?;
             let plan = upload::plan(&mut manifest, &index, root)?;
+            manifest.stamp();
             std::fs::write(output, plan.to_tsv()).map_err(|e| format!("{output}: {e}"))?;
             eprintln!("{}", plan.summary());
             if let Some(path) = a.options.get("-m") {

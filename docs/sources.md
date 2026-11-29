@@ -49,6 +49,17 @@ Every source was read or run on **2026-11-28** unless stated. Local paths use `~
 - Run: `experiments/map-deps` in `rust:1-bookworm` (`--rm`, `--network none`, as the host user); `trace-server.sh` in the
   unmodified `csjs-public-server` image (`--rm`, `strace` installed inside the container) for `de_dust2` and `cs_office`.
 
+## Read for A0.3/A0.4 (CDN compression of game files), 2026-11-28
+Read on 2026-11-28 with WebFetch (HTML pages, not the `index.md` versions). The `dateModified` values come from the pages.
+| URL | dateModified | Used for |
+|---|---|---|
+| `https://developers.cloudflare.com/speed/optimization/content/compression/` | 2026-11-25 | default compressed content types, algorithms per plan, 48/50 B minimum, `no-transform` |
+| `https://developers.cloudflare.com/speed/optimization/content/brotli/content-compression/` | (served the same page as above) | |
+| `https://developers.cloudflare.com/rules/compression-rules/` | 2026-08-14 | rules match extension and media type; all plans; need a proxied hostname |
+| `https://developers.cloudflare.com/r2/buckets/public-buckets/` | 2026-11-12 | custom domain needed for Cloudflare Cache; `r2.dev` rate-limited; no word on compression |
+| `https://developers.cloudflare.com/r2/objects/upload-objects/` | not recorded | object metadata (`Content-Type`, `Cache-Control`); `Content-Encoding` not mentioned |
+| `https://developers.cloudflare.com/cache/concepts/default-cache-behavior/` | not recorded | cached-by-extension list (BMP, MP3, BIN; not BSP, WAD, TGA, WAV) |
+
 ## Public source clones (session scratchpad, outside the repo; not built, not executed)
 - `https://github.com/ludufre/metamod-p.git` branch `xash3d-fix`, HEAD `31758f38266bf6ba5e39c0860f914d1bb44a6108` (2026-01-23):
   `GPL.txt`, `metamod/metamod.cpp:1-36`, cloc of `metamod/`.
