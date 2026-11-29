@@ -11,6 +11,7 @@ download only the files a map needs. Manifests hold **asset names, sizes and SHA
 | `sets <game-data> <manifest> <traces-dir> [-o manifest.json]` | A0.3 | done |
 | `plan-upload <game-data> <manifest> -o plan.tsv [-m manifest.json]` | A0.3 | done |
 | manifest format 1 (`schema/manifest-v1.schema.json`) | A0.4 | frozen |
+| `stage <game-data> <manifest> <out-dir>` | A0.5 | done (upload itself: `docs/a0-hosting.md`, your action) |
 
 ## `scan`
 Walks `<game-data>/valve` and `<game-data>/cstrike` with the same rules as the CSJS packer (`scripts/prepare-assets.py`):
@@ -82,6 +83,12 @@ target/release/csrs-assets scan $G -o private/manifest.scan.json
 target/release/csrs-assets sets $G private/manifest.scan.json private/traces -o private/manifest.sets.json
 target/release/csrs-assets plan-upload $G private/manifest.sets.json -o private/upload-plan.tsv -m private/manifest.json
 ```
+
+## `stage`
+Writes the upload tree for a manifest into `<out-dir>`. The folder must be **outside any git work tree** (it holds game bytes):
+`a/<xx>/<sha256>` (gzipped with the same deterministic `upload::gzip` when the manifest says so), `m/<build-id>.json` and
+`m/latest.json`. Sources are re-hashed and gzipped sizes must equal `stored_size`. A rerun keeps objects of the right size.
+Upload order and headers are in `docs/a0-hosting.md`.
 
 ## Manifest format 1 (frozen in A0.4)
 `schema/manifest-v1.schema.json` (JSON Schema draft 2020-12) is the contract for the browser loader. `schema/example-v1.json` is a

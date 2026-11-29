@@ -1,7 +1,7 @@
 # STATUS (resume point)
 
-Updated: 2026-11-28, session 4. **Current stage: A0 (on-demand assets), branch `stage/a0`.** A0.0 to A0.4 are done.
-**A0.4 done and committed on `stage/a0`. Stopped before A0.5 (your go needed).**
+Updated: 2026-11-28, session 4. **Current stage: A0 (on-demand assets), branch `stage/a0`.** A0.0 to A0.4 are done; A0.5 is prepared.
+**A0.5 prepared and committed; owner actions not yet run. Stopped here.**
 The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your `bc68c7f` (BUILD-PLAN.md).
 
 ## Stage A0 progress (`BUILD-PLAN.md` section 7, results in `docs/a0-results.md`)
@@ -14,12 +14,15 @@ The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your 
 | A0.3 `trace`, `sets`, `plan-upload` | done: 25 CS maps traced; `global` 499 files / 47.2 MB and the `de_dust2`/`cs_office` sets identical to the study; upload plan 4,887 objects, 54.2 % stored size with gzip; 35 tests | `629bc36` |
 | CDN compression check | done: Cloudflare compresses none of our types by default; your default applies (gzip compressible types, MP3 as is); keys without extension may need a Cache Rule (A0.5) | `792e8e0` |
 | A0.4 manifest format 1 | done: `schema/manifest-v1.schema.json`, `build` field, `stored`/`stored_size` optional; 42 tests; checked with Python `jsonschema` | `792e8e0` |
-| A0.5-A0.8 | not started | |
+| A0.5 hosting (prepared) | `docs/a0-hosting.md` plan and commands; `stage` command (45 tests; real dry run 4,887 objects, 0 mismatches). Prepared and committed; owner actions not yet run | A0.5 commit on `stage/a0` |
+| A0.6-A0.8 | not started | |
 
 ## Waiting on you
-1. A0.5 hosting plan review, then you run the Cloudflare and R2 steps (see `docs/a0-hosting.md` once written).
-2. Optional, owner action: repeat the 60 s hold through the production Cloudflare tunnel (the probe was offline only).
-3. Optional, from the study: deploy `experiments/do-tick-jitter` to your own Cloudflare account.
+1. Your steps in `docs/a0-hosting.md` (bucket, custom domain, CORS, Cache Rule, rclone, upload), then send me the step 7e header
+   output (without the domain) to record.
+2. Before A0.6: keep the `.zip` path as a loader fallback, or not (`BUILD-PLAN.md` A0 "ask before continuing").
+3. Optional, owner action: repeat the 60 s hold through the production Cloudflare tunnel (the probe was offline only).
+4. Optional, from the study: deploy `experiments/do-tick-jitter` to your own Cloudflare account.
 
 ## Decisions recorded this session
 - **History rewritten (2026-11-28, your decision):** the production hostname was in `BUILD-PLAN.md` in five local commits.
@@ -42,7 +45,7 @@ The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your 
   locally with your hostname.
 
 ## Machine state created by this study and stage
-- Docker images: `rust:1-bookworm` (2.24 GB, kept), `python:3.12-slim` (179 MB, pulled for the A0.4 schema check; keep or `docker rmi`), **`mcr.microsoft.com/playwright:v1.65.1-noble` (3.67 GB, pulled for A0.0;
+- Docker images: `rust:1-bookworm` (2.24 GB, kept), `python:3.12-slim` (179 MB, pulled for the A0.4 schema check; you will remove it), **`mcr.microsoft.com/playwright:v1.65.1-noble` (3.67 GB, pulled for A0.0;
   keep for A0.6-A0.8 browser checks, or remove with `docker rmi`)**. No containers, volumes or networks left
   (`csrs-a0-probe` was removed after each run).
 - Gitignored folders:
@@ -61,5 +64,5 @@ The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your 
   were created; both were later removed outside this session. The fork is again a clean `main` at `16f4dbc`; `919ef31` is only in its reflog.
 
 ## Next (after your go)
-A0.5 (after your go): hosting plan and commands (custom domain, CORS, `Cache-Control: public, max-age=31536000, immutable, no-transform`,
-a Cache Rule for `a/*`, no `Content-Encoding` on gzipped objects), a `stage` step that writes gzipped objects with `upload::gzip`, and an rclone plan you run.
+A0.6 loader on a fork branch, once the hosting checks pass. Browser runs mount `private/cfg/server.cfg` (180 s), and the key checks repeat once on the default 60 s.
+
