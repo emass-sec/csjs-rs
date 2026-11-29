@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use csrs_assets::{deps, manifest::Manifest, scan, sets, trace, upload};
+use csrs_assets::{deps, manifest::Manifest, scan, sets, stage, trace, upload};
 
 const USAGE: &str = "usage:
   csrs-assets scan <game-data> [-o <manifest.json>]
@@ -23,7 +23,10 @@ const USAGE: &str = "usage:
   csrs-assets plan-upload <game-data> <manifest.json> -o <plan.tsv> [-m <manifest.json>]
       Re-hash every manifest file, decide gzip or identity storage, and write the
       upload plan (object key a/<sha256[0..2]>/<sha256>, sizes, source path). -m writes
-      the manifest with the storage fields filled in. No network access.";
+      the manifest with the storage fields filled in. No network access.
+  csrs-assets stage <game-data> <manifest.json> <out-dir>
+      Write the upload tree outside any git work tree: a/<xx>/<sha256> objects (gzipped
+      where the manifest says so, sizes checked), m/<build-id>.json and m/latest.json.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -194,6 +197,18 @@ fn run(args: &[String]) -> Result<(), String> {
             if let Some(path) = a.options.get("-m") {
                 std::fs::write(path, manifest.to_json()).map_err(|e| format!("{path}: {e}"))?;
             }
+            Ok(())
+        }
+        "stage" => {
+            let a = parse(rest, &[], &[])?;
+            let [root, manifest_path, out] = a.positional.as_slice() else { return Err(USAGE.to_string()) };
+            let index = index(Path::new(root))?;
+            let manifest = Manifest::read(Path::new(manifest_path))?;
+            let staged = stage::stage(&manifest, &index, Path::new(out))?;
+            eprintln!(
+                "{} objects written, {} kept, {} B; manifest {}, then m/latest.json",
+                staged.written, staged.kept, staged.bytes, staged.manifest_key
+            );
             Ok(())
         }
         "-h" | "--help" => {

@@ -8,6 +8,7 @@ pub mod manifest;
 pub mod paths;
 pub mod scan;
 pub mod sets;
+pub mod stage;
 pub mod trace;
 pub mod upload;
 pub mod wad;

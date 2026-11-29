@@ -60,7 +60,19 @@ Read on 2026-11-28 with WebFetch (HTML pages, not the `index.md` versions). The 
 | `https://developers.cloudflare.com/r2/objects/upload-objects/` | not recorded | object metadata (`Content-Type`, `Cache-Control`); `Content-Encoding` not mentioned |
 | `https://developers.cloudflare.com/cache/concepts/default-cache-behavior/` | not recorded | cached-by-extension list (BMP, MP3, BIN; not BSP, WAD, TGA, WAV) |
 
-## Public source clones (session scratchpad, outside the repo; not built, not executed)
+## Read for A0.5 (hosting plan), 2026-11-28
+Read on 2026-11-28 with WebFetch. Page dates were not recorded.
+| URL | Used for |
+|---|---|
+| `https://developers.cloudflare.com/r2/buckets/cors/` | CORS JSON shape (dashboard) and the different Wrangler shape; purge after CORS changes |
+| `https://developers.cloudflare.com/r2/buckets/public-buckets/` | custom domain steps; same-account zone; r2.dev rate-limited; "Cache Everything" note |
+| `https://developers.cloudflare.com/r2/examples/rclone/` | rclone remote (`provider = Cloudflare`, endpoint, `acl = private`), v1.59+, `no_check_bucket` |
+| `https://developers.cloudflare.com/r2/platform/limits/` | 5 GiB single-part upload, 429 on r2.dev and same-key writes |
+| `https://developers.cloudflare.com/cache/how-to/cache-rules/` and `.../cache-rules/settings/` | "Eligible for cache", field names, Edge and Browser TTL options |
+| `https://developers.cloudflare.com/cache/concepts/default-cache-behavior/` | cache by extension only (list), no JSON by default, origin `Cache-Control` order, 512 MB limit |
+| `https://rclone.org/s3/`, `https://rclone.org/docs/` | `--header-upload` (backend support varies), `--metadata-set`, `--s3-no-check-bucket` |
+
+ (session scratchpad, outside the repo; not built, not executed)
 - `https://github.com/ludufre/metamod-p.git` branch `xash3d-fix`, HEAD `31758f38266bf6ba5e39c0860f914d1bb44a6108` (2026-01-23):
   `GPL.txt`, `metamod/metamod.cpp:1-36`, cloc of `metamod/`.
 - `https://github.com/ludufre/amxmodx.git` tag `v1.9.0-git5302-xash-git2`, HEAD `165f205f42f87320d2a0f8137ef92b9d82b192d3`

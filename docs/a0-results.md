@@ -1,4 +1,4 @@
-# Stage A0 results (in progress: A0.0 to A0.4 done)
+# Stage A0 results (in progress: A0.0 to A0.4 done, A0.5 prepared)
 
 Branch `stage/a0`. Tags: **[verified]** ran or measured in this stage; **[inferred]** reasoning; **[untested]** not run.
 Paths into the CSJS tree are relative to `~/code/csjs/game/engine/engine/` unless stated.
@@ -219,4 +219,27 @@ with **476 resources** for `de_dust2`.
 - **Real data regenerated** with format 1 [verified]: 5,095 files, `global` 499, 25 maps, `de_dust2` 43,488,746 B, 4,887
   objects stored in 54.2 %: unchanged from A0.3. Output is in `private/manifest.json`.
 - **Effort:** A0.4 about 2 hours [measured].
+
+## A0.5 Hosting, prepared (2026-11-28; you run the Cloudflare and R2 steps)
+
+- **Plan and commands:** `docs/a0-hosting.md`. It covers the object layout and headers per prefix, the custom domain, CORS (dashboard
+  and Wrangler shapes), the Cache Rule for `a/` and `m/`, the rclone remote, upload order (objects, manifest, pointer), checks and
+  rollback. It uses placeholders only.
+- **Docs findings** (URLs in `sources.md`):
+  - Cloudflare caches by file extension only, and our keys have none, so the Cache Rule is **required** [verified docs].
+  - The custom domain's zone must be in the bucket's account [verified docs].
+  - CORS has two JSON shapes, one for the dashboard and one for Wrangler [verified docs].
+  - Not settled by the docs, so step 7e tests them [check]: whether R2 sends stored `Cache-Control` metadata as the origin header;
+    whether rclone's `--header-upload` maps `Content-Type` and `Cache-Control` for S3; and that the edge adds no
+    `Content-Encoding` to `octet-stream`.
+- **No `Content-Encoding` anywhere:** gzipped objects are uploaded as `application/octet-stream` with `no-transform`, and the loader
+  decompresses them.
+- **`stage` command** (new): it writes `a/<xx>/<sha256>`, `m/<build-id>.json` and `m/latest.json` into a folder outside any git
+  work tree, which it checks. `build-id` is `build` without `-` and `:`, so keys and file names stay simple.
+  - 3 new tests: objects decode to the manifest's hashes, duplicates share an object, the pointer is right, a rerun resumes,
+    and it refuses a folder inside a repo and changed sources. **45 tests in total, all pass** [verified].
+- **Real-data dry run** in the session scratchpad [verified]: 4,887 objects and 407,712,337 B in 40 s. `gzip -dc`/`sha256sum`
+  on every object found **0 mismatches**, and no partial files were left. Staging inside the repo is refused. The staged bytes
+  were deleted afterwards.
+- **Effort:** A0.5 preparation about 2 hours [measured]. Your part (sections 2-4 and 6-7 of the plan) is a guess of 1-2 hours.
 
