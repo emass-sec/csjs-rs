@@ -20,9 +20,8 @@ The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your 
 ## Waiting on you
 1. Your steps in `docs/a0-hosting.md` (bucket, custom domain, CORS, Cache Rule, rclone, upload), then send me the step 7e header
    output (without the domain) to record.
-2. Before A0.6: keep the `.zip` path as a loader fallback, or not (`BUILD-PLAN.md` A0 "ask before continuing").
-3. Optional, owner action: repeat the 60 s hold through the production Cloudflare tunnel (the probe was offline only).
-4. Optional, from the study: deploy `experiments/do-tick-jitter` to your own Cloudflare account.
+2. Optional, owner action: repeat the 60 s hold through the production Cloudflare tunnel (the probe was offline only).
+3. Optional, from the study: deploy `experiments/do-tick-jitter` to your own Cloudflare account.
 
 ## Decisions recorded this session
 - **History rewritten (2026-11-28, your decision):** the production hostname was in `BUILD-PLAN.md` in five local commits.
@@ -38,6 +37,10 @@ The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your 
 - **Timeout config for browser tests (your decision):** the fork stays untouched; the patch file already sets 180 s. A0.6-A0.8
   browser runs mount `private/cfg/server.cfg` (`sv_connect_timeout 180`). The key checks (prefetch path, first visit to `de_dust2`)
   also run once with the image's default 60 s config. Both results are recorded in `a0-results.md`.
+
+- **D6 confirmed (2026-11-28, your decision):** the A0.6 loader keeps the existing `valve.zip` path as a fallback for **at least
+  one release** (`BUILD-PLAN.md` section 12, D6). The on-demand manifest path is the default, and the `.zip` path stays working
+  for when the manifest or CDN path fails. It is removed only in a later release, once the on-demand path has proven itself.
 
 ## Tools added this stage
 - `scripts/cargo.sh`: cargo in `rust:1-bookworm` as your user, offline unless `NET=1`.
