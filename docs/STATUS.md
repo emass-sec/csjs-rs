@@ -2,29 +2,39 @@
 
 Updated: 2026-11-28, session 4. **Current stage: A0 (on-demand assets), branch `stage/a0`.** A0.0 to A0.4 are done.
 **A0.4 done and committed on `stage/a0`. Stopped before A0.5 (your go needed).**
-The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your `362868d` (BUILD-PLAN.md).
+The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your `bc68c7f` (BUILD-PLAN.md).
 
 ## Stage A0 progress (`BUILD-PLAN.md` section 7, results in `docs/a0-results.md`)
 | Task | State | Commit |
 |---|---|---|
-| A0.0 sign-on timeout probe | done: the server's `sv_connect_timeout` (60 s) drops a held sign-on 61 s after the WebSocket opens; with 180 s, a 120 s hold works | `5c048eb` |
-| A0.1 `csrs-assets scan` | done: 12 tests on synthetic data; real data gives 5,095 files and 761,972,562 B, identical to `valve.zip` | `c4cfb5b` |
-| A0.2 `deps <map>` | done: identical to the experiment on `de_dust2`/`cs_office`; all 150 maps parse with every texture resolved; `goldsrc-rs` evaluated (agrees on 150/150 maps, not adopted) | `876b741` |
-| `sv_connect_timeout 180` (your decision) | patch in `patches/csjs/`, applies cleanly to `16f4dbc`, verified by mounting it in the probe (120 s hold playable); **not applied to the fork** | `876b741` |
-| A0.3 `trace`, `sets`, `plan-upload` | done: 25 CS maps traced; `global` 499 files / 47.2 MB and the `de_dust2`/`cs_office` sets identical to the study; upload plan 4,887 objects, 54.2 % stored size with gzip; 35 tests | `20e12b1` |
-| CDN compression check | done: Cloudflare compresses none of our types by default; your default applies (gzip compressible types, MP3 as is); keys without extension may need a Cache Rule (A0.5) | A0.4 commit |
-| A0.4 manifest format 1 | done: `schema/manifest-v1.schema.json`, `build` field, `stored`/`stored_size` optional; 42 tests; checked with Python `jsonschema` | A0.4 commit |
+| A0.0 sign-on timeout probe | done: the server's `sv_connect_timeout` (60 s) drops a held sign-on 61 s after the WebSocket opens; with 180 s, a 120 s hold works | `3c65737` |
+| A0.1 `csrs-assets scan` | done: 12 tests on synthetic data; real data gives 5,095 files and 761,972,562 B, identical to `valve.zip` | `a85c247` |
+| A0.2 `deps <map>` | done: identical to the experiment on `de_dust2`/`cs_office`; all 150 maps parse with every texture resolved; `goldsrc-rs` evaluated (agrees on 150/150 maps, not adopted) | `4ed6528` |
+| `sv_connect_timeout 180` (your decision) | patch in `patches/csjs/`, applies cleanly to `16f4dbc`, verified by mounting it in the probe (120 s hold playable); **not applied to the fork** | `4ed6528` |
+| A0.3 `trace`, `sets`, `plan-upload` | done: 25 CS maps traced; `global` 499 files / 47.2 MB and the `de_dust2`/`cs_office` sets identical to the study; upload plan 4,887 objects, 54.2 % stored size with gzip; 35 tests | `629bc36` |
+| CDN compression check | done: Cloudflare compresses none of our types by default; your default applies (gzip compressible types, MP3 as is); keys without extension may need a Cache Rule (A0.5) | `792e8e0` |
+| A0.4 manifest format 1 | done: `schema/manifest-v1.schema.json`, `build` field, `stored`/`stored_size` optional; 42 tests; checked with Python `jsonschema` | `792e8e0` |
 | A0.5-A0.8 | not started | |
 
 ## Waiting on you
-1. **History:** the production hostname is in `BUILD-PLAN.md` in local commits `362868d` (where it came in), `c4cfb5b`, `5c048eb`,
-   `876b741` and `20e12b1`. It is removed from the working tree in the A0.4 commit. Nothing has been pushed (no remote). Rewrite
-   history before the first push, or not? Not rewritten.
-2. Clarify "apply the timeout patch extended to 180 s, do not touch `~/code/csjs`": the patch already sets 180 s, and the only place it
-   is applied without touching the fork is the probe's mounted `private/cfg/server.cfg`.
-3. Go-ahead for A0.5 (hosting plan: custom domain, CORS, cache rule, staging gzipped objects; you run the upload).
-4. Optional, owner action: repeat the 60 s hold through the production Cloudflare tunnel (the probe was offline only).
-5. Optional, from the study: deploy `experiments/do-tick-jitter` to your own Cloudflare account.
+1. A0.5 hosting plan review, then you run the Cloudflare and R2 steps (see `docs/a0-hosting.md` once written).
+2. Optional, owner action: repeat the 60 s hold through the production Cloudflare tunnel (the probe was offline only).
+3. Optional, from the study: deploy `experiments/do-tick-jitter` to your own Cloudflare account.
+
+## Decisions recorded this session
+- **History rewritten (2026-11-28, your decision):** the production hostname was in `BUILD-PLAN.md` in five local commits.
+  - `git filter-branch --index-filter` on `main` and `stage/a0` only. It rewrote that one blob, using sed rules from a gitignored
+    file, so the hostname never appeared on a command line. Commit messages and author fields had no hits, so there was no message filter.
+  - Old -> new: `362868d`->`bc68c7f`, `c4cfb5b`->`a85c247`, `5c048eb`->`3c65737`, `876b741`->`4ed6528`, `20e12b1`->`629bc36`,
+    `806f2a5`->`792e8e0`. `1655192` and `0fe2aa7` are unchanged.
+  - Each new commit differs from the old one only in `BUILD-PLAN.md`; messages, authors and dates are unchanged, and the final
+    tree is identical. Then: `refs/original/` deleted, reflog expired, `gc --prune=now`.
+  - Verified clean: `git log --all -S` (with and without `-i`), every blob of every commit, every object in the store, and
+    `hygiene.sh --all`. The backup bundle (kept outside the repo) and the sed rules were deleted after verification.
+  - No remote, nothing pushed.
+- **Timeout config for browser tests (your decision):** the fork stays untouched; the patch file already sets 180 s. A0.6-A0.8
+  browser runs mount `private/cfg/server.cfg` (`sv_connect_timeout 180`). The key checks (prefetch path, first visit to `de_dust2`)
+  also run once with the image's default 60 s config. Both results are recorded in `a0-results.md`.
 
 ## Tools added this stage
 - `scripts/cargo.sh`: cargo in `rust:1-bookworm` as your user, offline unless `NET=1`.
