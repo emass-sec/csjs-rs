@@ -1,4 +1,4 @@
-# Stage A0 results (in progress: A0.0 to A0.2 done)
+# Stage A0 results (in progress: A0.0 to A0.3 done)
 
 Branch `stage/a0`. Tags: **[verified]** ran or measured in this stage; **[inferred]** reasoning; **[untested]** not run.
 Paths into the CSJS tree are relative to `~/code/csjs/game/engine/engine/` unless stated.
@@ -121,6 +121,53 @@ with **476 resources** for `de_dust2`.
   - its own readers are under 200 lines (without tests) and need no dependencies.
 
   It remains the candidate for the geometry lumps in later engine stages (`rust-ecosystem.md`).
-- **Still open for A0.3:** `deps` cannot see code-driven precaches, which were 5 of 7 map-specific files on `de_dust2` and 26 of
+- **Closed by A0.3:** `deps` cannot see code-driven precaches, which were 5 of 7 map-specific files on `de_dust2` and 26 of
   30 on `cs_office` in the study. `trace` and `sets` add them.
 - **Effort:** A0.2 about half a day [measured].
+
+## A0.3 `trace`, `sets`, `plan-upload` (2026-11-28)
+
+- **Commands** (crate README has the full rules):
+  - `trace` promotes `experiments/map-deps/trace-server.sh`: one `--rm` container of the existing `csjs-public-server` image runs
+    every map under `strace`, with game data read-only and no published ports. Map names are passed as shell arguments. A map
+    counts only if the console log shows ReGameDLL's `Mapchange to <map>` line.
+  - `sets` filters each trace to manifest names (dropping directories, all WADs and all BSPs). It sets `global` to the intersection
+    of all traces and each map to `(deps ∪ trace) − global`. It refuses a manifest whose names or sizes differ from the game data.
+  - `plan-upload` re-hashes every file. Objects are keyed `a/<sha256[0..2]>/<sha256>`, and identical files share an object. Gzip is
+    deterministic (best level, mtime 0, no name). A file is stored gzipped when that saves at least 10 % and 1 KiB. It needs no network.
+  - The manifest gains optional `stored`/`stored_size` per file plus `sets` and `maps`, omitted when empty, so `scan` output is unchanged.
+    `deps::map_name` now also refuses names starting with `-`.
+- **Tests:** 13 new (4 `trace` parsing and argument tests, 3 gzip/key tests, 6 integration tests on synthetic data); 35 in
+  total, all pass [verified]. One new direct dependency, `flate2` (pure-Rust backend; `dependencies.md`).
+- **Trace check against the study** [verified]: `de_dust2` gives the same 597 paths as `experiments/map-deps/out/`. The study file
+  has one more line, an empty one: `/data/` itself with the prefix stripped. So the study's "598 paths" (and the wasm study's
+  "598 unique files" [inherited]) count that root directory as well.
+- **All 25 CS maps traced** in 10 min 29 s; every map loaded [verified]. Each trace kept 503-545 files after dropping 35-40
+  directories, 31 WADs and 25 BSPs; no path was outside the manifest.
+- **Correction:** the server opens **31** WADs (every WAD in the data), not 29 as the study wrote. The study's own trace file lists
+  31. Fixed in `assets.md` and the `map-deps` README.
+- **Sets from 25 maps** (private output: `private/manifest.sets.json`) [verified]:
+  - `global`: **499 files, 47,154,837 B**. That is identical to the two-map intersection in the study, so the shared set is stable
+    as maps are added.
+  - `de_dust2` 18 files / 43,488,746 B and `cs_office` 41 files / 51,318,115 B: identical to the study's map-specific sets.
+  - Per-map sets range from 6.1 MB (`cs_siege`) to 61.4 MB (`cs_havana`). All 25 maps plus `global` are 912 files, 272 MB.
+- **Upload plan** (private output: `private/upload-plan.tsv`), in 41 s [verified]:
+  - 5,095 files become **4,887 objects** (identical contents shared), 752,373,680 B.
+  - Stored: **407,712,337 B (54.2 %)**, with 4,468 objects gzipped.
+  - Largest savings: `.bsp` 305 MB to 132 MB, `.tga` 91 to 35 MB, `.bmp` 35 to 10 MB, `.wav` 78 to 51 MB, `.wad` 108 to 83 MB.
+    `.mp3` stays as is (gzip saves 2 %).
+- **Predicted transfers for the exit criteria** (from the manifest; base set still unmeasured, A0.7) [verified arithmetic]:
+
+  | Visit | Files | Uncompressed | Stored (gzip where chosen) |
+  |---|---|---|---|
+  | first `de_dust2`: global + map set | 517 | 90,643,583 B | 59,007,799 B |
+  | then `changelevel cs_office`: delta | 40 | 13,404,019 B | 8,939,792 B |
+
+  The `cs_office` delta (13.4 MB) matches the design's "about 13 MB". Its largest files are `cs_bdog.wad`, the BSP and the overview.
+- **Input for your gzip question** (`BUILD-PLAN.md` A0 "ask before continuing"): gzip storage saves 46 % overall, 35 % on the
+  first `de_dust2` visit. Leaving it to the CDN depends on whether it compresses `application/octet-stream` objects from R2,
+  which I have not checked [untested].
+- **Not done here:** writing the gzipped objects to a staging folder for upload belongs to A0.5, from the same `upload::gzip`, so
+  `stored_size` stays exact. The manifest has no `build` field yet (A0.4).
+- **Effort:** A0.3 about half a day [measured].
+

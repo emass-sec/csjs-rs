@@ -73,7 +73,7 @@ Paths are relative to `~/code/csjs/game/` unless stated. Tags: **[verified]** re
 | Map-specific files the static parser missed | 5 of 7 (debris sounds) | 26 of 30 (gibs, debris, door and hostage sounds, `smoke.spr`) |
 | Found statically but never opened by the server | sky ×6, overview ×2 | sky ×6, overview ×2 |
 
-Two more lessons: the server opens **every** WAD in the game directories (29) and **24 other maps' BSPs** at startup, so a raw
+Two more lessons: the server opens **every** WAD in the game directories (31; first written as 29, corrected in A0.3 from the same trace file) and **24 other maps' BSPs** at startup, so a raw
 server file trace overstates per-map needs. The resource list (WADs with usage > 0) is the precise source, and so is the
 filtered trace used here. `valve/halflife.wad` (37.9 MB) is shared by both maps, so the cache pays for it once.
 

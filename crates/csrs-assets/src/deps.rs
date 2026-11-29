@@ -178,12 +178,22 @@ fn read(path: &PathBuf) -> Result<Vec<u8>, DepsError> {
     fs::read(path).map_err(|e| DepsError::Io(path.clone(), e))
 }
 
-/// Static dependencies of `map` (a bare name such as `de_dust2`).
-pub fn deps(index: &Index, map: &str) -> Result<Deps, DepsError> {
+/// Checks a bare map name (such as `de_dust2`) and returns it lowercased.
+/// Allowed: ASCII letters, digits, `_`, `-` and `.`, not starting with `.` or `-`.
+pub fn map_name(map: &str) -> Result<String, DepsError> {
     let map = map.to_ascii_lowercase();
-    if map.is_empty() || !map.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')) || map.starts_with('.') {
+    if map.is_empty()
+        || !map.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        || map.starts_with(['.', '-'])
+    {
         return Err(DepsError::BadMapName(map));
     }
+    Ok(map)
+}
+
+/// Static dependencies of `map` (a bare name such as `de_dust2`).
+pub fn deps(index: &Index, map: &str) -> Result<Deps, DepsError> {
+    let map = map_name(map)?;
     let mut c = Collector { index, files: BTreeMap::new(), missing: BTreeMap::new() };
     let mut stats = Stats::default();
 

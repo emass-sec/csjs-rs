@@ -7,4 +7,7 @@ pub mod deps;
 pub mod manifest;
 pub mod paths;
 pub mod scan;
+pub mod sets;
+pub mod trace;
+pub mod upload;
 pub mod wad;

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use csrs_assets::{deps, manifest::Manifest, scan};
+use csrs_assets::{deps, manifest::Manifest, scan, sets, trace, upload};
 
 const USAGE: &str = "usage:
   csrs-assets scan <game-data> [-o <manifest.json>]
@@ -11,7 +12,18 @@ const USAGE: &str = "usage:
   csrs-assets deps <game-data> <map>...
       List the files each map names statically (used WADs, sky, entity paths, .res,
       side files) as TSV: asset, size, reasons. MISSING lines name absent files.
-      A summary per map goes to stderr.";
+      A summary per map goes to stderr.
+  csrs-assets trace <game-data> (<map>... | --all) -o <dir> [--image <image>] [--seconds <n>]
+      Run the CSJS server image (default csjs-public-server) under strace in one
+      throwaway container and write <dir>/<map>.opened.txt: every path the server
+      opened under the game data while loading the map. Needs docker on the host.
+  csrs-assets sets <game-data> <manifest.json> <traces-dir> [-o <manifest.json>]
+      Add sets.global (intersection of all traces, minus WADs and BSPs) and per-map
+      sets ((deps + trace) - global) for every <map>.opened.txt in <traces-dir>.
+  csrs-assets plan-upload <game-data> <manifest.json> -o <plan.tsv> [-m <manifest.json>]
+      Re-hash every manifest file, decide gzip or identity storage, and write the
+      upload plan (object key a/<sha256[0..2]>/<sha256>, sizes, source path). -m writes
+      the manifest with the storage fields filled in. No network access.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -24,37 +36,63 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(args: &[String]) -> Result<(), String> {
-    match args.first().map(String::as_str) {
-        Some("scan") => {
-            let mut root = None;
-            let mut output = None;
-            let mut rest = args[1..].iter();
-            while let Some(arg) = rest.next() {
-                match arg.as_str() {
-                    "-o" => output = Some(PathBuf::from(rest.next().ok_or("-o needs a path")?)),
-                    _ if root.is_none() && !arg.starts_with('-') => root = Some(PathBuf::from(arg)),
-                    _ => return Err(format!("unexpected argument {arg:?}\n{USAGE}")),
-                }
-            }
-            let root = root.ok_or(USAGE)?;
-            let result = scan::scan(&root).map_err(|e| e.to_string())?;
-            eprintln!("{} files, {} bytes, {} skipped", result.files.len(), result.total_bytes(), result.skipped);
-            let json = Manifest::new(result.files).to_json();
-            match output {
-                Some(path) => std::fs::write(&path, json).map_err(|e| format!("{}: {e}", path.display())),
-                None => {
-                    print!("{json}");
-                    Ok(())
-                }
-            }
+/// Positional arguments plus `-x value` options and bare `--flags`.
+struct Args {
+    positional: Vec<String>,
+    options: BTreeMap<String, String>,
+    flags: Vec<String>,
+}
+
+fn parse(args: &[String], with_value: &[&str], flags: &[&str]) -> Result<Args, String> {
+    let mut parsed = Args { positional: Vec::new(), options: BTreeMap::new(), flags: Vec::new() };
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if with_value.contains(&arg.as_str()) {
+            let value = rest.next().ok_or_else(|| format!("{arg} needs a value"))?;
+            parsed.options.insert(arg.clone(), value.clone());
+        } else if flags.contains(&arg.as_str()) {
+            parsed.flags.push(arg.clone());
+        } else if arg.starts_with('-') {
+            return Err(format!("unexpected argument {arg:?}\n{USAGE}"));
+        } else {
+            parsed.positional.push(arg.clone());
         }
-        Some("deps") => {
-            let (root, maps) = match &args[1..] {
-                [root, maps @ ..] if !maps.is_empty() && !root.starts_with('-') => (PathBuf::from(root), maps),
-                _ => return Err(USAGE.to_string()),
-            };
-            let index = scan::index(&root).map_err(|e| e.to_string())?;
+    }
+    Ok(parsed)
+}
+
+fn write_or_print(output: Option<&String>, text: &str) -> Result<(), String> {
+    match output {
+        Some(path) => std::fs::write(path, text).map_err(|e| format!("{path}: {e}")),
+        None => {
+            print!("{text}");
+            Ok(())
+        }
+    }
+}
+
+fn index(root: &Path) -> Result<scan::Index, String> {
+    scan::index(root).map_err(|e| e.to_string())
+}
+
+fn run(args: &[String]) -> Result<(), String> {
+    let Some(command) = args.first() else { return Err(USAGE.to_string()) };
+    let rest = &args[1..];
+    match command.as_str() {
+        "scan" => {
+            let a = parse(rest, &["-o"], &[])?;
+            let [root] = a.positional.as_slice() else { return Err(USAGE.to_string()) };
+            let result = scan::scan(Path::new(root)).map_err(|e| e.to_string())?;
+            eprintln!("{} files, {} bytes, {} skipped", result.files.len(), result.total_bytes(), result.skipped);
+            write_or_print(a.options.get("-o"), &Manifest::new(result.files).to_json())
+        }
+        "deps" => {
+            let a = parse(rest, &[], &[])?;
+            let [root, maps @ ..] = a.positional.as_slice() else { return Err(USAGE.to_string()) };
+            if maps.is_empty() {
+                return Err(USAGE.to_string());
+            }
+            let index = index(Path::new(root))?;
             for map in maps {
                 let result = deps::deps(&index, map).map_err(|e| e.to_string())?;
                 print!("{}", result.to_tsv());
@@ -62,7 +100,101 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        Some("-h" | "--help") => {
+        "trace" => {
+            let a = parse(rest, &["-o", "--image", "--seconds"], &["--all"])?;
+            let [root, maps @ ..] = a.positional.as_slice() else { return Err(USAGE.to_string()) };
+            let out = PathBuf::from(a.options.get("-o").ok_or("trace needs -o <dir>")?);
+            let image = a.options.get("--image").map_or(trace::DEFAULT_IMAGE, String::as_str);
+            let seconds = match a.options.get("--seconds") {
+                Some(s) => s.parse().map_err(|_| format!("--seconds: not a number: {s}"))?,
+                None => trace::DEFAULT_SECONDS,
+            };
+            let index = index(Path::new(root))?;
+            let maps: Vec<String> = if a.flags.iter().any(|f| f == "--all") {
+                if !maps.is_empty() {
+                    return Err("give maps or --all, not both".to_string());
+                }
+                index
+                    .files
+                    .keys()
+                    .filter_map(|n| n.strip_prefix("cstrike/maps/")?.strip_suffix(".bsp").map(str::to_string))
+                    .collect()
+            } else {
+                maps.iter().map(|m| deps::map_name(m).map_err(|e| e.to_string())).collect::<Result<_, _>>()?
+            };
+            if maps.is_empty() {
+                return Err(USAGE.to_string());
+            }
+            if let Some(m) = maps.iter().find(|m| index.get(&format!("cstrike/maps/{m}.bsp")).is_none()) {
+                return Err(format!("map not found: cstrike/maps/{m}.bsp"));
+            }
+            std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+            eprintln!("tracing {} map(s) with {image}, {seconds} s each", maps.len());
+            let traces = trace::run(Path::new(root), image, seconds, &maps)?;
+            for (map, paths) in &traces {
+                let path = out.join(trace::file_name(map));
+                let mut text = paths.join("\n");
+                text.push('\n');
+                std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+                eprintln!("{map}: {} paths opened", paths.len());
+            }
+            Ok(())
+        }
+        "sets" => {
+            let a = parse(rest, &["-o"], &[])?;
+            let [root, manifest_path, traces_dir] = a.positional.as_slice() else { return Err(USAGE.to_string()) };
+            let index = index(Path::new(root))?;
+            let mut manifest = Manifest::read(Path::new(manifest_path))?;
+            let mut inputs = BTreeMap::new();
+            let entries = std::fs::read_dir(traces_dir).map_err(|e| format!("{traces_dir}: {e}"))?;
+            for entry in entries {
+                let path = entry.map_err(|e| format!("{traces_dir}: {e}"))?.path();
+                let Some(map) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".opened.txt")) else {
+                    continue;
+                };
+                let map = deps::map_name(map).map_err(|e| e.to_string())?;
+                let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let raw: Vec<String> = text.lines().map(str::to_string).collect();
+                let static_deps = deps::deps(&index, &map).map_err(|e| e.to_string())?;
+                inputs.insert(map, (static_deps, sets::filter(&index, &raw)));
+            }
+            if inputs.len() < 2 {
+                eprintln!("warning: {} trace(s); global is only meaningful as an intersection of several maps", inputs.len());
+            }
+            for (map, (_, t)) in &inputs {
+                eprintln!(
+                    "{map}: trace kept {} files; dropped {} dirs, {} unlisted, {} WADs, {} BSPs",
+                    t.assets.len(),
+                    t.dirs,
+                    t.unlisted,
+                    t.wads,
+                    t.bsps
+                );
+            }
+            let summary = sets::apply(&mut manifest, &index, &inputs)?;
+            eprintln!("global: {} files, {} B", summary.global_files, summary.global_bytes);
+            eprintln!("map\tdeps\ttrace_only\tfiles\tbytes");
+            for (map, (d, t, files, bytes)) in &summary.maps {
+                eprintln!("{map}\t{d}\t{t}\t{files}\t{bytes}");
+            }
+            write_or_print(a.options.get("-o"), &manifest.to_json())
+        }
+        "plan-upload" => {
+            let a = parse(rest, &["-o", "-m"], &[])?;
+            let [root, manifest_path] = a.positional.as_slice() else { return Err(USAGE.to_string()) };
+            let output = a.options.get("-o").ok_or("plan-upload needs -o <plan.tsv>")?;
+            let root = Path::new(root);
+            let index = index(root)?;
+            let mut manifest = Manifest::read(Path::new(manifest_path))?;
+            let plan = upload::plan(&mut manifest, &index, root)?;
+            std::fs::write(output, plan.to_tsv()).map_err(|e| format!("{output}: {e}"))?;
+            eprintln!("{}", plan.summary());
+            if let Some(path) = a.options.get("-m") {
+                std::fs::write(path, manifest.to_json()).map_err(|e| format!("{path}: {e}"))?;
+            }
+            Ok(())
+        }
+        "-h" | "--help" => {
             println!("{USAGE}");
             Ok(())
         }
