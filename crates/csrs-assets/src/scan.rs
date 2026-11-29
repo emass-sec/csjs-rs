@@ -78,12 +78,30 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().flat_map(|b| [DIGITS[(b >> 4) as usize] as char, DIGITS[(b & 15) as usize] as char]).collect()
 }
 
-/// Scans `root` (a folder holding `valve/` and `cstrike/`, either a Half-Life
+/// The shippable files of a game-data tree, by asset name, without hashes.
+#[derive(Debug, Default)]
+pub struct Index {
+    /// Asset name -> (path on disk, size).
+    pub files: BTreeMap<String, (PathBuf, u64)>,
+    /// Lowercased asset name -> asset name (names are unique ignoring case).
+    lower: HashMap<String, String>,
+    pub skipped: usize,
+}
+
+impl Index {
+    /// Looks up an asset name ignoring case, as the engine's filesystem does on
+    /// the lowercased tree. Returns the canonical asset name.
+    pub fn get(&self, asset: &str) -> Option<(&str, &Path, u64)> {
+        let name = self.lower.get(&asset.to_lowercase())?;
+        let (path, size) = &self.files[name];
+        Some((name.as_str(), path.as_path(), *size))
+    }
+}
+
+/// Walks `root` (a folder holding `valve/` and `cstrike/`, either a Half-Life
 /// install or CSJS's prepared `game-data`) with the packer's rules.
-pub fn scan(root: &Path) -> Result<Scan, ScanError> {
-    let mut result = Scan::default();
-    // Case-insensitive check, as the loader does (`paths.has(filename.toLowerCase())`).
-    let mut seen: HashMap<String, String> = HashMap::new();
+pub fn index(root: &Path) -> Result<Index, ScanError> {
+    let mut result = Index::default();
     for game in GAME_DIRS {
         let dir = root.join(game);
         let meta = match fs::symlink_metadata(&dir) {
@@ -123,13 +141,25 @@ pub fn scan(root: &Path) -> Result<Scan, ScanError> {
                     continue;
                 };
                 paths::validate(&asset).map_err(ScanError::Invalid)?;
-                if seen.insert(asset.to_lowercase(), asset.clone()).is_some() {
+                // Case-insensitive check, as the loader does (`paths.has(filename.toLowerCase())`).
+                if result.lower.insert(asset.to_lowercase(), asset.clone()).is_some() {
                     return Err(ScanError::Duplicate(asset));
                 }
-                let (size, sha256) = sha256_file(&path).map_err(|e| ScanError::Io(path.clone(), e))?;
-                result.files.insert(asset, FileEntry { size, sha256 });
+                let size = entry.metadata().map_err(|e| ScanError::Io(path.clone(), e))?.len();
+                result.files.insert(asset, (path, size));
             }
         }
+    }
+    Ok(result)
+}
+
+/// Scans `root` with the packer's rules and hashes every shippable file.
+pub fn scan(root: &Path) -> Result<Scan, ScanError> {
+    let index = index(root)?;
+    let mut result = Scan { skipped: index.skipped, ..Scan::default() };
+    for (asset, (path, _)) in index.files {
+        let (size, sha256) = sha256_file(&path).map_err(|e| ScanError::Io(path.clone(), e))?;
+        result.files.insert(asset, FileEntry { size, sha256 });
     }
     for required in REQUIRED {
         if !result.files.contains_key(required) {

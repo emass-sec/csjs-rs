@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "goldsrc-rs-eval"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-or-later"
+
+[dependencies]
+goldsrc-rs = "=2.0.0"
+csrs-assets = { path = "../../crates/csrs-assets" }

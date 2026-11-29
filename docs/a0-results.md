@@ -1,4 +1,4 @@
-# Stage A0 results (in progress: A0.0 and A0.1 done)
+# Stage A0 results (in progress: A0.0 to A0.2 done)
 
 Branch `stage/a0`. Tags: **[verified]** ran or measured in this stage; **[inferred]** reasoning; **[untested]** not run.
 Paths into the CSJS tree are relative to `~/code/csjs/game/engine/engine/` unless stated.
@@ -25,6 +25,7 @@ with **476 resources** for `de_dust2`.
 | 120 s | default | never | **dropped** at 73.0 | 61.0 s |
 | 60 s | `sv_connect_timeout 180` | 73.5 | **playable** at 81.1, still connected 20 s later | 69.3 s |
 | 120 s | `sv_connect_timeout 180` | 133.3 | **playable** at 141.0, still connected 20 s later | 129.3 s |
+| 120 s | patched `server.cfg` (`sv_connect_timeout 180`) | 133.4 | **playable** at 141.1 | 129.4 s |
 
 - **Traffic keeps flowing during the hold.** Both directions carried about 300 WebSocket frames per 5 s (about 60 packets/s)
   for the whole hold. So the server's 60 s WebSocket idle timer (reset by every received message, `common/net_websocket.c:183`)
@@ -56,8 +57,12 @@ with **476 resources** for `de_dust2`.
   2. **Watchdog inside the hook.** If the remaining downloads will not finish in about 40 s, reject the hook (the engine
      disconnects with a clear message), finish downloading, then reconnect automatically. The reconnect is cheap because the
      files are now cached.
-  3. **Server-side cvar (owner choice).** `sv_connect_timeout 180` in `server.cfg` needs no code change. The cost is that slots
-     held by stuck sign-ons are freed later.
+  3. **Server-side cvar (owner decision 2026-11-28: yes, 180 s).** `sv_connect_timeout 180` in `server.cfg` needs no code
+     change. The cost is that slots held by stuck sign-ons are freed later. The change is `patches/csjs/0001-sv-connect-timeout-180.patch`
+     for `server/defaults/cstrike/server.cfg`. It applies cleanly to the fork at `16f4dbc` (`git apply --check`) but is not applied,
+     because this repo does not modify the fork. Verified end to end: the patched file was mounted over the image's `server.cfg`.
+     The server log shows it run at map load. A 120 s hold became playable at 141.1 s (last table row) [verified].
+     The budget inside the hook is then about **170 s** (180 minus the same ~10 s overhead) [inferred].
   4. **Map changes** cannot be prefetched by the map name the client is joining. Use the `nextmap` / mapcycle value when the
      server exposes it, and otherwise rely on the fresh 60 s and the fact that `halflife.wad` is shared (the `cs_office` delta
      is about 13 MB).
@@ -78,3 +83,44 @@ with **476 resources** for `de_dust2`.
 - **Correction to the study:** the unpacked size is **762 MB (727 MiB)** by the sum of file sizes. The study's "739 MB" figure
   was a different measure (probably disk usage). The 5,095 file count stands.
 - **Effort:** A0.0 about half a day, as guessed. A0.1 well under a day. The CLI as a whole is still within the 3-5 day guess.
+
+## A0.2 `csrs-assets deps` (2026-11-28)
+
+- `deps <game-data> <map>...` promotes `experiments/map-deps` into the crate. New modules:
+  - `bsp.rs`: BSP30 header, entity lump, texture lump.
+  - `wad.rs`: WAD2/WAD3 directory.
+  - `deps.rs`: resolution and reasons.
+
+  `scan`'s walk is now a shared `scan::index`, so `deps` resolves names through the same packer rules and case handling as the
+  manifest. Every file `deps` lists is therefore a manifest name. Output is TSV (`asset`, `size`, reasons from `world wad sky
+  entity res res-entry side-file`) plus `MISSING` lines, with a one-line summary per map on stderr. No new dependencies.
+- **Changes from the experiment:**
+  - All reads are bounds-checked: malformed input returns an error, never a panic.
+  - Miptex slots with offset `-1` are skipped.
+  - Sentence names (`!NAME`) are skipped instead of being turned into `sound/NAME` paths.
+  - Streamed sounds (`*path.wav`) lose the `*`.
+  - Paths containing `..` or a drive letter are refused.
+  - A listed WAD that is absent is reported when textures stay unresolved.
+- **Tests:** 6 new unit tests (`bsp`, `wad`) and 4 integration tests on a synthetic BSP and synthetic WADs built by the test.
+  They cover every reason, search order (`cstrike` before `valve`), the first listed WAD winning a duplicate texture, drive-letter
+  `wad` paths, unresolved textures, `.res` comments and quotes, `*N` models, path escapes and malformed BSPs. The suite now has
+  22 tests and all pass [verified].
+- **Check against real data** (output in gitignored `private/deps/`) [verified]:
+  - `de_dust2` and `cs_office`: the file lists and sizes are **identical** to `experiments/map-deps/out/*.static.tsv`
+    (13 files / 43,446,804 B and 15 files / 51,013,977 B). 29/29 and 113/113 external textures resolve.
+  - **All 150 maps** in the game data (CS and Half-Life) parse with no errors, and every external texture resolves.
+    There are 17 `MISSING` lines in 7 Half-Life campaign maps: 12 sky images for skies the data does not ship, and 5 entity sounds.
+    These are gaps in the game data, not parser misses.
+  - A bug found and fixed on the way: `de_vertigo`'s `wad` key uses drive-letter paths (`d:\...`). The first version refused
+    them, so all 51 of its textures went unresolved. The base name is now taken before normalizing, and the test covers it.
+- **`goldsrc-rs` evaluation** (`experiments/goldsrc-rs-eval`): version 2.0.0 agrees with the crate's readers on **all 150 BSPs**
+  (texture names, external flags, byte-identical entity lump) and **all 31 WADs** [verified]. It is not adopted for `deps`:
+  - it fails a whole map on a `-1` miptex slot;
+  - it rejects `WAD2`;
+  - it needs Rust 1.85 or newer and five runtime and build crates;
+  - its own readers are under 200 lines (without tests) and need no dependencies.
+
+  It remains the candidate for the geometry lumps in later engine stages (`rust-ecosystem.md`).
+- **Still open for A0.3:** `deps` cannot see code-driven precaches, which were 5 of 7 map-specific files on `de_dust2` and 26 of
+  30 on `cs_office` in the study. `trace` and `sets` add them.
+- **Effort:** A0.2 about half a day [measured].

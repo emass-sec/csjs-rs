@@ -3,6 +3,8 @@
 # One probe run per hold time. A fresh, unmodified csjs-public-server and a
 # headless Chromium share an --internal Docker network (no internet, no
 # published ports). Both containers use --rm; game data is mounted read-only.
+# Optional: SERVER_ARGS (extra +cvars), SERVER_CFG (a server.cfg mounted read-only
+# over the image's), TAG (suffix for output names).
 # Output: out/hold-<N>.browser.jsonl and out/hold-<N>.server.log (gitignored).
 set -e
 : "${GAME_DATA:?set GAME_DATA to your game-data directory}"
@@ -12,8 +14,9 @@ NET=csrs-a0-probe
 mkdir -p "$HERE/out"
 docker network inspect "$NET" >/dev/null 2>&1 || docker network create --internal "$NET" >/dev/null
 for HOLD in ${HOLDS:-0 30 60 120}; do
+  CFG=""; [ -n "${SERVER_CFG:-}" ] && CFG="--mount type=bind,src=$SERVER_CFG,dst=/csjs/cstrike/server.cfg,readonly"
   # shellcheck disable=SC2086
-  docker run -d --rm --name csrs-a0-server --network "$NET" \
+  docker run -d --rm --name csrs-a0-server --network "$NET" $CFG \
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" csjs-public-server \
     +hostname probe +maxplayers 4 ${SERVER_ARGS:-} +map de_dust2 >/dev/null
   sleep 8

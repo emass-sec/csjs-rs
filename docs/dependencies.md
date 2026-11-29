@@ -17,3 +17,5 @@ below is compatible with it. [verified]
 | `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | via `proc-macro2` (build time) | no |
 
 LGPL crates (`xash3d-protocol`, `dem`, `xash3d-sdk`) are references, not dependencies (`BUILD-PLAN.md` section 8, decision D1).
+
+`goldsrc-rs` 2.0.0 (MIT) was evaluated for A0.2 and not adopted. It is used only by `experiments/goldsrc-rs-eval` (`docs/a0-results.md`).
