@@ -63,6 +63,10 @@ with **476 resources** for `de_dust2`.
      because this repo does not modify the fork. Verified end to end: the patched file was mounted over the image's `server.cfg`.
      The server log shows it run at map load. A 120 s hold became playable at 141.1 s (last table row) [verified].
      The budget inside the hook is then about **170 s** (180 minus the same ~10 s overhead) [inferred].
+- **Config for the A0.6-A0.8 browser tests (owner decision 2026-11-28):** the fork stays untouched. Browser runs mount
+  `private/cfg/server.cfg` (`sv_connect_timeout 180`) over the image's file, to match the intended production setting. The key
+  checks (prefetch path, first visit to `de_dust2`) also run once on the image's default 60 s config, because the patch is a safety
+  net, not a requirement. Both results go in this file.
   4. **Map changes** cannot be prefetched by the map name the client is joining. Use the `nextmap` / mapcycle value when the
      server exposes it, and otherwise rely on the fresh 60 s and the fact that `halflife.wad` is shared (the `cs_office` delta
      is about 13 MB).
