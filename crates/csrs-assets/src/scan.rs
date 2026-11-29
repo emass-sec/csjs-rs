@@ -159,7 +159,7 @@ pub fn scan(root: &Path) -> Result<Scan, ScanError> {
     let mut result = Scan { skipped: index.skipped, ..Scan::default() };
     for (asset, (path, _)) in index.files {
         let (size, sha256) = sha256_file(&path).map_err(|e| ScanError::Io(path.clone(), e))?;
-        result.files.insert(asset, FileEntry { size, sha256 });
+        result.files.insert(asset, FileEntry::new(size, sha256));
     }
     for required in REQUIRED {
         if !result.files.contains_key(required) {

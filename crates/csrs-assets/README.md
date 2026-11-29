@@ -7,7 +7,9 @@ download only the files a map needs. Manifests hold **asset names, sizes and SHA
 |---|---|---|
 | `scan <game-data> [-o manifest.json]` | A0.1 | done |
 | `deps <game-data> <map>...` | A0.2 | done |
-| `trace <map>`, `sets`, `plan-upload` | A0.3 | not started |
+| `trace <game-data> (<map>... \| --all) -o <dir>` | A0.3 | done |
+| `sets <game-data> <manifest> <traces-dir> [-o manifest.json]` | A0.3 | done |
+| `plan-upload <game-data> <manifest> -o plan.tsv [-m manifest.json]` | A0.3 | done |
 
 ## `scan`
 Walks `<game-data>/valve` and `<game-data>/cstrike` with the same rules as the CSJS packer (`scripts/prepare-assets.py`):
@@ -37,10 +39,47 @@ Lists the files a map names statically, resolved through the same index as `scan
 - `side-file`: `maps/<map>.txt`, `_detail.txt`, `.nav`, `overviews/<map>.txt`/`.bmp` when present
 
 Output is TSV on stdout (`asset`, `size`, reasons), then `MISSING` lines for named files that don't exist. A summary per map goes to
-stderr. It cannot see precaches the game library makes in code (gibs, debris and door sounds); `trace` (A0.3) adds those.
+stderr. It cannot see precaches the game library makes in code (gibs, debris and door sounds); `trace` adds those.
 ```sh
 MOUNT="src=$HOME/path/to/game-data,dst=/data,readonly" \
   scripts/cargo.sh run -q --release -p csrs-assets -- deps /data de_dust2 cs_office
+```
+
+## `trace`
+Runs the existing server image (default `csjs-public-server`, production entrypoint: Metamod + AMXX + ReGameDLL) for each map
+in **one** throwaway container (`--rm`, game data mounted read-only, no published ports). `strace` is installed inside that
+container only, so the container needs network access for `apt-get`. Each map runs for `--seconds` (default 25; the map loads in
+about 1 s). The run fails unless the console log shows ReGameDLL's `Mapchange to <map>` line. Map names reach the shell as
+arguments, never as script text. Writes `<dir>/<map>.opened.txt`: every path opened under the game data, unfiltered. `--all` traces
+every `cstrike/maps/*.bsp`. It needs docker, so run the binary on the host, not through `scripts/cargo.sh`. The container's glibc
+(2.36) is older than the host's, so the release build runs on the host:
+```sh
+scripts/cargo.sh build --release -p csrs-assets
+target/release/csrs-assets trace ~/path/to/game-data --all -o private/traces
+```
+
+## `sets`
+Reads every `<map>.opened.txt` in the traces folder, runs `deps` for each map, and writes the manifest with:
+- each trace filtered to manifest names: directories, unshippable paths, and **all WADs and BSPs** are dropped (the server opens
+  every WAD and every map at startup; `deps` names the map's own BSP and the WADs it really uses)
+- `sets.global`: the intersection of all filtered traces
+- `maps.<map>`: `(deps ∪ trace) − global`, with `bytes`. Global files are left out of map sets because the loader always holds `global`.
+
+A manifest from other game data is refused (names or sizes that do not match).
+
+## `plan-upload`
+Re-hashes every manifest file (a stale manifest is refused), then decides each object's storage:
+- key `a/<sha256[0..2]>/<sha256>` (hash of the uncompressed file); identical files share one object
+- gzip in memory (best level, no name, mtime 0, so deterministic); stored gzipped only if that saves at least 10 % **and** 1 KiB
+- `-o`: TSV `key, stored, size, stored_size, source, other_names`; `source` is relative to the game-data root, in its on-disk case
+- `-m`: the manifest with `stored`/`stored_size` filled in
+
+No network access. Writing the gzipped objects for upload is A0.5.
+```sh
+G=~/path/to/game-data
+target/release/csrs-assets scan $G -o private/manifest.scan.json
+target/release/csrs-assets sets $G private/manifest.scan.json private/traces -o private/manifest.sets.json
+target/release/csrs-assets plan-upload $G private/manifest.sets.json -o private/upload-plan.tsv -m private/manifest.json
 ```
 
 ## Build and test
