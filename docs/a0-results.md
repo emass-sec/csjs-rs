@@ -1,4 +1,4 @@
-# Stage A0 results (in progress: A0.0 to A0.3 done)
+# Stage A0 results (in progress: A0.0 to A0.4 done)
 
 Branch `stage/a0`. Tags: **[verified]** ran or measured in this stage; **[inferred]** reasoning; **[untested]** not run.
 Paths into the CSJS tree are relative to `~/code/csjs/game/engine/engine/` unless stated.
@@ -165,9 +165,54 @@ with **476 resources** for `de_dust2`.
 
   The `cs_office` delta (13.4 MB) matches the design's "about 13 MB". Its largest files are `cs_bdog.wad`, the BSP and the overview.
 - **Input for your gzip question** (`BUILD-PLAN.md` A0 "ask before continuing"): gzip storage saves 46 % overall, 35 % on the
-  first `de_dust2` visit. Leaving it to the CDN depends on whether it compresses `application/octet-stream` objects from R2,
-  which I have not checked [untested].
+  first `de_dust2` visit. The CDN check follows below.
+
+### Does the CDN compress these files itself? (docs read 2026-11-28, URLs in `sources.md`)
+- **Default compressed types** [verified docs]: Cloudflare compresses on the fly only a fixed list of mostly text, font, JSON and
+  wasm types. **None of our types is in it:** not `application/octet-stream` (BSP, WAD), `image/bmp`, `image/x-tga`/`image/tga`,
+  `audio/wav`/`audio/x-wav`/`audio/wave`, or `audio/mpeg`. The only image types listed are icons and SVG.
+- **Algorithms** [verified docs]: gzip, Brotli and Zstandard. The default depends on the plan (Free: Zstandard, Pro/Business:
+  Brotli, Enterprise: gzip), limited by the visitor's `Accept-Encoding`. Minimum response size is 48 B (gzip) or 50 B (others).
+  Only 200 (and 403/404) responses are compressed. `Cache-Control: no-transform` turns it off, and compressing may drop `Content-Length`.
+- **Compression Rules** [verified docs]: all plans can match on extension and media type to choose algorithms. The page does
+  **not** say that a rule can add a type outside the default list [not answered by the docs].
+- **R2 behind a custom domain** [not answered by the docs]: the R2 pages do not say whether Cloudflare compresses R2 responses,
+  or what happens to objects uploaded with `Content-Encoding: gzip`.
+- **Decision (your stated default; the docs do not show that the CDN compresses these types):** store compressible files
+  gzipped, decompress in the loader with `DecompressionStream("gzip")`, keep SHA-256 on the uncompressed file, keep MP3s as is.
+  `plan-upload` already does this: its rule (saves at least 10 % and 1 KiB) leaves all 27 MP3s as they are (gzip would save 2 %).
+- **Consequences for A0.5** [inferred]:
+  - Upload gzipped objects with a neutral `Content-Type` (`application/octet-stream`) and **without** `Content-Encoding: gzip`.
+    Otherwise the browser's `fetch` would decompress them itself, and the loader would decompress twice.
+  - Add `no-transform` to `Cache-Control`, so a later compression rule cannot re-encode them.
+  - **Caching:** Cloudflare's default cache decides by file extension, and our keys (`a/<xx>/<sha256>`) have none. A Cache Rule
+    for the `a/` prefix ("eligible for cache") is probably needed, or the CDN will not cache the objects. Check this in A0.5.
+
 - **Not done here:** writing the gzipped objects to a staging folder for upload belongs to A0.5, from the same `upload::gzip`, so
   `stored_size` stays exact. The manifest has no `build` field yet (A0.4).
 - **Effort:** A0.3 about half a day [measured].
+
+## A0.4 Manifest format 1 frozen (2026-11-28)
+
+- **Schema:** `crates/csrs-assets/schema/manifest-v1.schema.json` (draft 2020-12).
+  - Required: `format` (const `1`), `build`, `files`.
+  - Optional: `sets` (only `base` and `global`) and `maps`.
+  - Per file, `size` and `sha256` are required. `stored` (`"gzip"`) and `stored_size` are **optional** but must come together, so
+    the storage decision can still change (your instruction). Unknown fields are refused at every level.
+- **Build field:** UTC `YYYY-MM-DDTHH:MM:SSZ`. `scan`, `sets` and `plan-upload` each stamp a new one when they write, and
+  `SOURCE_DATE_EPOCH` makes the output reproducible.
+- **Rust model:** `deny_unknown_fields`. `from_json` checks the format before parsing the rest, then runs `validate()`. That covers
+  the schema's rules plus cross-references a schema cannot express (set members exist, lists sorted and unique, map bytes add up,
+  case-insensitive uniqueness).
+- **Tests:** 7 new (2 unit tests for the date formatter, and 5 integration tests). The integration tests cover a byte-for-byte
+  round trip of the example, schema and model agreement on every property, optional-but-paired storage fields, the required
+  format and build, and 15 malformed variants. **42 tests in total, all pass** [verified].
+- **Independent check** [verified]: Python `jsonschema` 4.26.0 (in a `--rm` `python:3.12-slim` container, `schema/check.py`)
+  confirms the schema is valid draft 2020-12. It accepts the example and the real manifests from `scan`, `sets` and `plan-upload`.
+  It rejects 12 malformed variants (format 2, no build, unpaired storage fields, unknown storage, uppercase hash, bad root,
+  hidden part, backslash, control character, unknown set, uppercase map, extra field). It accepts an identity file without
+  storage fields and the mixed-case font name.
+- **Real data regenerated** with format 1 [verified]: 5,095 files, `global` 499, 25 maps, `de_dust2` 43,488,746 B, 4,887
+  objects stored in 54.2 %: unchanged from A0.3. Output is in `private/manifest.json`.
+- **Effort:** A0.4 about 2 hours [measured].
 

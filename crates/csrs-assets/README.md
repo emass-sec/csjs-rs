@@ -10,6 +10,7 @@ download only the files a map needs. Manifests hold **asset names, sizes and SHA
 | `trace <game-data> (<map>... \| --all) -o <dir>` | A0.3 | done |
 | `sets <game-data> <manifest> <traces-dir> [-o manifest.json]` | A0.3 | done |
 | `plan-upload <game-data> <manifest> -o plan.tsv [-m manifest.json]` | A0.3 | done |
+| manifest format 1 (`schema/manifest-v1.schema.json`) | A0.4 | frozen |
 
 ## `scan`
 Walks `<game-data>/valve` and `<game-data>/cstrike` with the same rules as the CSJS packer (`scripts/prepare-assets.py`):
@@ -82,6 +83,24 @@ target/release/csrs-assets sets $G private/manifest.scan.json private/traces -o 
 target/release/csrs-assets plan-upload $G private/manifest.sets.json -o private/upload-plan.tsv -m private/manifest.json
 ```
 
+## Manifest format 1 (frozen in A0.4)
+`schema/manifest-v1.schema.json` (JSON Schema draft 2020-12) is the contract for the browser loader. `schema/example-v1.json` is a
+synthetic example that sets every field.
+- `format`: the major version, `1`. Readers refuse other values. A change that old readers would misread needs `2`.
+- `build`: UTC `YYYY-MM-DDTHH:MM:SSZ`, stamped by every command that writes a manifest (`SOURCE_DATE_EPOCH` makes it reproducible).
+  It will name `m/<build>.json` on the CDN.
+- `files.<asset>`: `size`, `sha256` (of the uncompressed file), and optional `stored: "gzip"` + `stored_size`, always together.
+  They are optional so the storage decision can change without a format change.
+- `sets.base`, `sets.global` (the only set names), `maps.<map>` with `files` and `bytes`. Both are omitted when empty.
+- Unknown fields are refused. `Manifest::from_json` also checks what a schema cannot express: set members exist in `files`, lists
+  are sorted and unique, map `bytes` add up, and names are unique ignoring case.
+
+Independent check with Python `jsonschema` in a throwaway container (it pulls `python:3.12-slim` and pip-installs `jsonschema`):
+```sh
+docker run --rm -v "$PWD/crates/csrs-assets/schema:/s:ro" -v "$PWD/private:/p:ro" python:3.12-slim \
+  sh -c 'pip install -q --root-user-action=ignore "jsonschema==4.*" && python -I /s/check.py'
+```
+
 ## Build and test
 Everything runs in the `rust:1-bookworm` container as your user (`scripts/cargo.sh`, offline by default):
 ```sh
@@ -90,4 +109,4 @@ scripts/cargo.sh test -p csrs-assets  # synthetic fixtures only
 MOUNT="src=$HOME/path/to/game-data,dst=/data,readonly" \
   scripts/cargo.sh run --release -p csrs-assets -- scan /data -o /src/private/manifest.json
 ```
-`private/` is gitignored. Do not commit a manifest built from real game data until A0.4 decides what is published.
+`private/` is gitignored. Manifests built from real game data stay there. Publishing one (names, sizes and hashes only) is a decision for A0.5.

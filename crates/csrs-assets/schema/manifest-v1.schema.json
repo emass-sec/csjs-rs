@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "csrs-assets/manifest-v1.schema.json",
+  "title": "CSJS asset manifest, format 1",
+  "description": "Names, sizes and SHA-256 hashes of the browser client's game files, plus shared and per-map download sets. Objects live at a/<sha256[0..2]>/<sha256>. Cross-references (set members exist in files, map bytes add up, names unique ignoring case) are checked by csrs-assets, not by this schema.",
+  "type": "object",
+  "required": ["format", "build", "files"],
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "description": "Major format version. Readers refuse any other value.",
+      "const": 1
+    },
+    "build": {
+      "description": "UTC time the manifest was written; names m/<build>.json.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "files": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/asset" },
+      "additionalProperties": { "$ref": "#/$defs/file" }
+    },
+    "sets": {
+      "description": "Sets every map uses: global (server precaches shared by all maps), base (client-only files, A0.7).",
+      "type": "object",
+      "propertyNames": { "enum": ["base", "global"] },
+      "additionalProperties": { "$ref": "#/$defs/names" }
+    },
+    "maps": {
+      "description": "Per map: the files it needs beyond base and global.",
+      "type": "object",
+      "propertyNames": { "type": "string", "pattern": "^[a-z0-9_][a-z0-9_.-]*$" },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["files", "bytes"],
+        "additionalProperties": false,
+        "properties": {
+          "files": { "$ref": "#/$defs/names" },
+          "bytes": { "description": "Sum of the files' uncompressed sizes.", "$ref": "#/$defs/size" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "asset": {
+      "description": "The browser loader's path rule (assets.ts:41-44): under valve/ or cstrike/, no backslash, colon, control character or DEL, no empty or hidden part.",
+      "type": "string",
+      "pattern": "^(valve|cstrike)(/[^/\\\\:\\u0000-\\u001f\\u007f.][^/\\\\:\\u0000-\\u001f\\u007f]*)+$"
+    },
+    "names": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/asset" }
+    },
+    "size": { "type": "integer", "minimum": 0 },
+    "file": {
+      "type": "object",
+      "required": ["size", "sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "size": { "description": "Uncompressed size in bytes.", "$ref": "#/$defs/size" },
+        "sha256": {
+          "description": "SHA-256 of the uncompressed file; also the object key.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "stored": {
+          "description": "Optional. Absent: the object is the file's bytes. gzip: a gzip member the client decompresses.",
+          "enum": ["gzip"]
+        },
+        "stored_size": { "description": "Optional. Size of the stored object.", "$ref": "#/$defs/size" }
+      },
+      "dependentRequired": { "stored": ["stored_size"], "stored_size": ["stored"] }
+    }
+  }
+}

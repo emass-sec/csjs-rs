@@ -15,7 +15,7 @@ else FILES=$(git diff --cached --name-only --diff-filter=AM); ADDED=$(git diff -
 fail=0
 flag() { echo "HYGIENE: $1"; fail=1; }
 printf '%s\n' "$ADDED" | grep -nE '/home/[a-z]|/Users/[A-Za-z]|C:\\Users' && flag "personal path"
-printf '%s\n' "$ADDED" | grep -noE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' | grep -vE 'noreply@anthropic\.com|@zip\.js|@csjs/' && flag "e-mail address"
+printf '%s\n' "$ADDED" | grep -noE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' | grep -vE 'noreply@anthropic\.com|@zip\.js|@csjs/|sourceengine@valvesoftware\.com' && flag "e-mail address"
 printf '%s\n' "$ADDED" | grep -oE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' | grep -vE '^(127\.0\.0\.1|0\.0\.0\.0)$' | sort -u | sed 's/^/  ip-like: /' | grep . && flag "IPv4-like string (check it is a version number)"
 printf '%s\n' "$ADDED" | grep -nE 'BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|xox[bp]-|sk-[A-Za-z0-9]{20,}' && flag "secret-like token"
 if [ -f private/hygiene-patterns.txt ]; then
