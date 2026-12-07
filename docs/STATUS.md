@@ -1,7 +1,8 @@
 # STATUS (resume point)
 
-Updated: 2026-11-28, session 4. **Current stage: A0 (on-demand assets), branch `stage/a0`.** A0.0 to A0.4 are done; A0.5 is prepared.
-**A0.5 prepared and committed; owner actions not yet run. Stopped here.**
+Updated: 2026-11-29, session 5. **Current stage: A0 (on-demand assets), branch `stage/a0`.** A0.0 to A0.4 are done; A0.5 is prepared.
+**A0.5 prepared; plan amended 2026-11-29 (section 4b: CORS through the shared cache, 7e checks use GET and test it), and scripted:
+`scripts/a0-hosting.sh` (plan section 0; tested offline against a mock API only). Owner actions not yet run.**
 The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your `bc68c7f` (BUILD-PLAN.md).
 
 ## Stage A0 progress (`BUILD-PLAN.md` section 7, results in `docs/a0-results.md`)
@@ -18,8 +19,8 @@ The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your 
 | A0.6-A0.8 | not started | |
 
 ## Waiting on you
-1. Your steps in `docs/a0-hosting.md` (bucket, custom domain, CORS, Cache Rule, rclone, upload), then send me the step 7e header
-   output (without the domain) to record.
+1. Your steps in `docs/a0-hosting.md` section 0 (`scripts/a0-hosting.sh`; dashboard only for the two tokens), then send me the
+   masked output of `verify`, `verify-sample` and `verify-pointer` to record.
 2. Optional, owner action: repeat the 60 s hold through the production Cloudflare tunnel (the probe was offline only).
 3. Optional, from the study: deploy `experiments/do-tick-jitter` to your own Cloudflare account.
 
@@ -46,6 +47,7 @@ The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your 
 
 ## Tools added this stage
 - `scripts/cargo.sh`: cargo in `rust:1-bookworm` as your user, offline unless `NET=1`.
+- `scripts/a0-hosting.sh`: A0.5 Cloudflare/R2 setup, staging, upload and checks; you run it, with an env file outside the repo.
 - `scripts/hygiene.sh`: checks staged changes. Private patterns go in the gitignored `private/hygiene-patterns.txt`, created
   locally with your hostname.
 

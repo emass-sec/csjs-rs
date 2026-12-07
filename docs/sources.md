@@ -68,6 +68,28 @@ Read on 2026-11-28 with WebFetch. Page dates were not recorded.
 | `https://developers.cloudflare.com/r2/buckets/public-buckets/` | custom domain steps; same-account zone; r2.dev rate-limited; "Cache Everything" note |
 | `https://developers.cloudflare.com/r2/examples/rclone/` | rclone remote (`provider = Cloudflare`, endpoint, `acl = private`), v1.59+, `no_check_bucket` |
 | `https://developers.cloudflare.com/r2/platform/limits/` | 5 GiB single-part upload, 429 on r2.dev and same-key writes |
+
+## Read for A0.5 (CORS through the cache), 2026-11-29
+Read on 2026-11-29 with WebFetch.
+| URL | Page date | Used for |
+|---|---|---|
+| `https://developers.cloudflare.com/r2/buckets/cors/` | 2026-09-23 | no CORS headers without `Origin`; cached assets keep old CORS headers until refreshed; purge after changes; rule propagation up to 30 s; nothing on `HEAD` or `Vary` |
+| `https://developers.cloudflare.com/cache/concepts/cache-control/` | 2026-06-30 | cache ignores `Vary` by default, honours it only with the Cache Rules Vary setting |
+
+## Read for `scripts/a0-hosting.sh`, 2026-11-29
+Read on 2026-11-29 with WebFetch. The API reference pages show no date.
+| URL | Page date | Used for |
+|---|---|---|
+| `https://developers.cloudflare.com/api/resources/r2/subresources/buckets/methods/create/` and `.../methods/get/` | none | create and get bucket; body `name`; permission Workers R2 Storage Write |
+| `https://developers.cloudflare.com/api/resources/r2/subresources/buckets/subresources/domains/subresources/custom/methods/create/` and `.../get/` | none | body `domain`, `zoneId`, `enabled`, `minTLS`; `status.ownership` / `status.ssl` values |
+| `https://developers.cloudflare.com/api/resources/r2/subresources/buckets/subresources/cors/methods/update/` and `.../get/` | none | REST shape `rules[].allowed.{origins,methods,headers}`, `exposeHeaders`, `maxAgeSeconds`; PUT replaces all |
+| `https://developers.cloudflare.com/r2/api/tokens/` | 2026-10-01 | S3 token dashboard steps, Object Read & Write, bucket scoping, secret shown once |
+| `https://developers.cloudflare.com/cache/how-to/cache-rules/create-api/` | 2026-09-14 | phase `http_request_cache_settings`; PUT on the entrypoint deletes existing rules; permission Cache Rules Edit |
+| `https://developers.cloudflare.com/cache/how-to/cache-rules/settings/` | 2026-10-15 | `cache: true`, `edge_ttl.mode` / `browser_ttl.mode` = `respect_origin` |
+| `https://developers.cloudflare.com/rules/transform/response-header-modification/create-api/` | 2026-08-25 | phase `http_response_headers_transform`, action `rewrite`, `headers.<name>.operation: set`; permissions Transform Rules Edit, Account Rulesets Read; `ref` |
+| `https://developers.cloudflare.com/ruleset-engine/rulesets-api/add-rule/`, `.../update-rule/`, `.../view/` | 2026-04-16 | `POST .../rules`, `PATCH .../rules/{id}` with all fields, GET entrypoint 404 when missing |
+| `https://developers.cloudflare.com/cache/how-to/purge-cache/purge-by-hostname/` | 2026-08-21 | dashboard purge by hostname; it gives no API details, so the script's purge body is [recalled] |
+| `https://rclone.org/docs/#config-file` (environment variables section) | footer 2026-09-24 | `RCLONE_CONFIG_<REMOTE>_<OPTION>`, `_TYPE` required |
 | `https://developers.cloudflare.com/cache/how-to/cache-rules/` and `.../cache-rules/settings/` | "Eligible for cache", field names, Edge and Browser TTL options |
 | `https://developers.cloudflare.com/cache/concepts/default-cache-behavior/` | cache by extension only (list), no JSON by default, origin `Cache-Control` order, 512 MB limit |
 | `https://rclone.org/s3/`, `https://rclone.org/docs/` | `--header-upload` (backend support varies), `--metadata-set`, `--s3-no-check-bucket` |
