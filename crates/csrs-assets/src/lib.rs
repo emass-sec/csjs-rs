@@ -7,6 +7,7 @@ pub mod deps;
 pub mod manifest;
 pub mod paths;
 pub mod scan;
+pub mod serve;
 pub mod sets;
 pub mod stage;
 pub mod trace;

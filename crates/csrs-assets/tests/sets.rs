@@ -149,3 +149,26 @@ fn plan_upload_refuses_changed_files() {
     f.file("cstrike/sound/only_a.wav", &[9u8; 70]);
     assert!(upload::plan(&mut manifest, &index, f.path()).unwrap_err().contains("differ"));
 }
+
+#[test]
+fn base_moves_names_out_of_map_sets_and_keeps_global() {
+    use csrs_assets::manifest::{FileEntry, MapSet};
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut files = BTreeMap::new();
+    for (n, s) in [("valve/gfx.wad", 10), ("cstrike/sprites/hud.txt", 3), ("cstrike/sound/a.wav", 5), ("cstrike/maps/x.bsp", 100)] {
+        files.insert(n.to_string(), FileEntry::new(s, "0".repeat(64)));
+    }
+    let mut m = Manifest::new(files);
+    m.sets.insert("global".into(), vec!["cstrike/sound/a.wav".into()]);
+    let map_files = vec!["cstrike/maps/x.bsp".to_string(), "cstrike/sprites/hud.txt".to_string()];
+    m.maps.insert("x".into(), MapSet { files: map_files, bytes: 103 });
+    let names: BTreeSet<String> = ["valve/gfx.wad", "cstrike/sprites/hud.txt", "cstrike/sound/a.wav"].map(String::from).into();
+    let s = sets::apply_base(&mut m, &names).unwrap();
+    assert_eq!((s.files, s.bytes, s.in_global, s.removed_from_maps), (2, 13, 1, 1));
+    assert_eq!(m.sets["base"], vec!["cstrike/sprites/hud.txt", "valve/gfx.wad"]);
+    assert_eq!(m.sets["global"], vec!["cstrike/sound/a.wav"]);
+    assert_eq!(m.maps["x"], MapSet { files: vec!["cstrike/maps/x.bsp".into()], bytes: 100 });
+    m.validate().unwrap();
+    let unknown: BTreeSet<String> = ["cstrike/nope.txt".to_string()].into();
+    assert!(sets::apply_base(&mut m, &unknown).unwrap_err().contains("not in the manifest"));
+}

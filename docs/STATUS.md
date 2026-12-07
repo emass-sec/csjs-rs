@@ -1,7 +1,11 @@
 # STATUS (resume point)
 
-Updated: 2026-11-29, session 5. **Current stage: A0 (on-demand assets), branch `stage/a0`.** A0.0 to A0.4 are done; A0.5 is prepared.
-**A0.5 prepared; plan amended 2026-11-29 (section 4b: CORS through the shared cache, 7e checks use GET and test it), and scripted:
+Updated: 2026-12-07, session 6 (recovered after a crash). **Current stage: A0 (on-demand assets), branch `stage/a0`.**
+A0.0 to A0.4 are done. **D8 (2026-12-07, your decision): no internet hosting for now; local and stable first.** A0.5 is now a
+local static server (`csrs-assets serve`, done); the A0.6 loader is written and unit-tested; A0.7 (base-set trace) is in progress.
+Session 6 work is **uncommitted** (see "Session 6" below).
+
+Session 5 (2026-11-29, superseded by D8): **A0.5 prepared; plan amended 2026-11-29 (section 4b: CORS through the shared cache, 7e checks use GET and test it), and scripted:
 `scripts/a0-hosting.sh` (plan section 0; tested offline against a mock API only). Owner actions not yet run.**
 The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your `bc68c7f` (BUILD-PLAN.md).
 
@@ -15,16 +19,40 @@ The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your 
 | A0.3 `trace`, `sets`, `plan-upload` | done: 25 CS maps traced; `global` 499 files / 47.2 MB and the `de_dust2`/`cs_office` sets identical to the study; upload plan 4,887 objects, 54.2 % stored size with gzip; 35 tests | `629bc36` |
 | CDN compression check | done: Cloudflare compresses none of our types by default; your default applies (gzip compressible types, MP3 as is); keys without extension may need a Cache Rule (A0.5) | `792e8e0` |
 | A0.4 manifest format 1 | done: `schema/manifest-v1.schema.json`, `build` field, `stored`/`stored_size` optional; 42 tests; checked with Python `jsonschema` | `792e8e0` |
-| A0.5 hosting (prepared) | `docs/a0-hosting.md` plan and commands; `stage` command (45 tests; real dry run 4,887 objects, 0 mismatches). Prepared and committed; owner actions not yet run | A0.5 commit on `stage/a0` |
-| A0.6-A0.8 | not started | |
+| A0.5 hosting (R2, parked by D8) | `docs/a0-hosting.md` plan and commands; `stage` command (45 tests; real dry run 4,887 objects, 0 mismatches). Committed, **parked** (not deleted); owner actions not run | `d699182` |
+| A0.5 local hosting (D8) | `csrs-assets serve`: serves the staged `a/` and `m/` keys with the R2 plan's headers plus CORS, logs each request with bytes sent; 52 tests (45 + 7: serve over loopback, `apply_base`) | uncommitted |
+| A0.6 loader | fork clone `private/csjs-fork`, branch `a0-loader`: `asset-store.ts` (IndexedDB by SHA-256, LRU that never evicts base/global), `manifest-assets.ts`, `server-info.ts` (`info` query to prefetch the server's map), wiring in `client.ts`/`persistence.ts`, website asset URL setting; client tests 62/62 (51 + 11). Browser end-to-end not yet run | uncommitted (fork clone) |
+| A0.7 base set | `csrs-assets` `base` step (`sets.rs`: folds a recorded client-only list into `sets.base`); harness `e2e/a0/` written. First `run.sh trace` crashed the session (see below); **re-run with a 5 GiB browser cap passed**: playable at 28.1 s on `de_dust2`, 639 files / 117,207,295 B read. Base list not yet built | uncommitted |
+| A0.8 | not started | |
 
 ## Waiting on you
-1. Your steps in `docs/a0-hosting.md` section 0 (`scripts/a0-hosting.sh`; dashboard only for the two tokens), then send me the
-   masked output of `verify`, `verify-sample` and `verify-pointer` to record.
-2. Optional, owner action: repeat the 60 s hold through the production Cloudflare tunnel (the probe was offline only).
-3. Optional, from the study: deploy `experiments/do-tick-jitter` to your own Cloudflare account.
+Nothing blocking. The three Cloudflare items from session 5 (R2 setup, production-tunnel hold, `do-tick-jitter` deploy) are
+dropped by D8. Commit of the session 6 work (this repo, and separately the fork branch) when you ask.
+
+## Session 6 (2026-12-07)
+- Progress review, then **D8** (see Decisions). `BUILD-PLAN.md`: D8 added to section 12, S6b struck, A0.5 rewritten as local.
+- Committed session 5 as `d699182`. Everything after that is uncommitted: `BUILD-PLAN.md`, `crates/csrs-assets` (`serve.rs`,
+  `sets.rs` base step, `main.rs`, tests), `e2e/a0/` (harness), and the fork clone's `a0-loader` working tree.
+- `e2e/a0/`: `prepare.sh` copies the built client into gitignored `work/` and adds a test-only hook to the copy;
+  `run.sh <trace|visits|fallback-zip>` runs the unmodified `csjs-public-server`, `csrs-assets serve` and headless Chromium
+  (Playwright image) on an `--internal` Docker network; `drive.mjs`, `page.html`, `serve.mjs`. Output in gitignored `out/`.
+- **Crash:** the session ended during the first `run.sh trace` (archive path, `valve.zip` loaded in the browser). Output files
+  were empty and the `csrs-a0-e2e` network was left behind (the cleanup trap never ran). Cause not verified; likely memory
+  (about 400 MB of browser blob storage for `valve.zip`). Recovered from the transcript in a new session; Rust 52/52 and client
+  62/62 re-run and passing after recovery.
+- **Trace re-run (after recovery):** `run.sh` now caps the browser container (`BROWSER_MEM`, default 5g, swap equal, `--shm-size 1g`
+  instead of `--ipc=host`). Result: `valve.zip` served once (421,881,826 B), playable at 28.1 s, visit ended cleanly at 59.4 s,
+  browser peak about 1.9 GiB, host stayed above 9 GB available, containers and network removed. The hook saw 5,101 opens, but
+  about 4,460 are the archive being written into `/rodir` (0 bytes read); **639 files were actually read** (514 `cstrike`,
+  123 `valve`, 2 root `.so`; by type 299 wav, 142 mdl, 76 spr, 40 txt, 38 tga, 31 wad, 4 so, 2 gam, 2 ttf, 1 bsp, ...).
+  The base list must use files with bytes read > 0 (or the hook must record read-mode opens only).
 
 ## Decisions recorded this session
+- **D8 (2026-12-07, your decision):** no internet web services for now; running stably on the local machine is the goal. S6b
+  (Durable Objects) dropped; A0.5 uses a local static server instead of R2/Cloudflare (plan and script parked); the
+  production-tunnel timeout check and the `do-tick-jitter` deploy are dropped. S6 (local wasm build) stays.
+
+Earlier (session 5 and before):
 - **History rewritten (2026-11-28, your decision):** the production hostname was in `BUILD-PLAN.md` in five local commits.
   - `git filter-branch --index-filter` on `main` and `stage/a0` only. It rewrote that one blob, using sed rules from a gitignored
     file, so the hostname never appeared on a command line. Commit messages and author fields had no hits, so there was no message filter.
@@ -48,6 +76,7 @@ The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your 
 ## Tools added this stage
 - `scripts/cargo.sh`: cargo in `rust:1-bookworm` as your user, offline unless `NET=1`.
 - `scripts/a0-hosting.sh`: A0.5 Cloudflare/R2 setup, staging, upload and checks; you run it, with an env file outside the repo.
+- `csrs-assets serve` (D8): local stand-in for R2 + CDN. `e2e/a0/`: the local end-to-end harness (session 6).
 - `scripts/hygiene.sh`: checks staged changes. Private patterns go in the gitignored `private/hygiene-patterns.txt`, created
   locally with your hostname.
 
@@ -62,6 +91,9 @@ The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your 
     A0.4 `manifest.scan.json`, `manifest.sets.json` and `manifest.json` regenerated as format 1, `sets.log`.
   - `experiments/a0-signon-timeout/work/`: a client copy and the Playwright driver, about 37 MB.
   - `experiments/a0-signon-timeout/out/`: probe logs.
+  - `e2e/a0/work/` (client copy, zip.js, Playwright, about 37 MB) and `e2e/a0/out/` (run logs and the Chromium profile, which
+    caches game data: never commit; delete with `rm -rf e2e/a0/out`).
+  - `private/csjs-fork/`: a clone of the fork, branch `a0-loader` (the A0.6 loader work). `~/code/csjs` itself is untouched.
   - `experiments/map-deps/{out,target}/`, `experiments/goldsrc-rs-eval/{out,target}/`.
   - `private/deps/`: `deps` output from real data (names and sizes). `private/cfg/server.cfg`: the patched config used by the probe.
   - `experiments/rust-gamedll-stub/run.log`.
@@ -73,6 +105,10 @@ The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your 
   were created; both were later removed outside this session. You then committed the timeout patch on the fork's `main` as
   `0a99082` (parent `16f4dbc`). The fork is a clean `main` at `0a99082`. This repo still only reads it.
 
-## Next (after your go)
-A0.6 loader on a fork branch, once the hosting checks pass. Browser runs use `csjs-public-server:latest` (180 s); the key checks repeat once with a 60 s config (see Decisions).
+## Next
+1. A0.7: from `out/trace/trace.jsonl`, take files with bytes read > 0, subtract the `de_dust2` map set and `global`, review the
+   list, then fold it in with the `base` step. Consider a second trace on another map (e.g. `cs_office`) to check the list is map-independent.
+2. `csrs-assets` release build (the binary in `target/release` predates `serve`), stage, then `run.sh visits` and
+   `run.sh fallback-zip`: first visit, second visit, changelevel, corrupted cache entry, asset server down.
+3. Key checks once more with the 60 s config (see Decisions). Record results in `docs/a0-results.md`.
 

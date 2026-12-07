@@ -140,10 +140,10 @@ private until you have looked at them; commit only small, reviewed excerpts.
 | S4 | Rust engine hosting unmodified ReGameDLL | S2, S3, S0.5 | 40-80 d | two browsers buy, shoot, finish a round; no prediction errors in 10 min |
 | S5 | Port the rules to Rust | S4 | 80-200+ d | per-feature identical message streams vs ReGameDLL |
 | S6 | WebAssembly build | S5 (or the early slice, see 6.1) | 10-20 d | wasm server plays like S4, memory measured |
-| S6b | Durable Object host *(optional)* | S6 | 5-10 d | one match per DO, <128 MB, tick deviation measured on the edge |
+| ~~S6b~~ | ~~Durable Object host~~ **dropped (D8, 2026-12-07)** | S6 | (5-10 d) | not attempted: no internet hosting for now |
 | S7 | Rust hook API, optional wasm plugins | S4 | 10-20 d | Rust and wasm plugin both do "welcome" and "kick by name"; a trapping plugin is unloaded |
 
-Sum of guesses: about **185-400 focused days** (about 180-390 without S0.5 and 6b). The wide top end is almost all S5.
+Sum of guesses: about **185-400 focused days** (about 180-390 without S0.5 and 6b; S6b is dropped by D8, so 180-390 is the current range). The wide top end is almost all S5.
 
 ### 6.1 Order I recommend
 1. **A0 first.** It is the only stage that serves a product requirement today, it is a small, self-contained first Rust program (a CLI),
@@ -179,7 +179,9 @@ existing `Module.onMapResources` hook.
 4. **A0.3 `trace <map>`, `sets`, `plan-upload`:** wrap `trace-server.sh`; global = intersection of all traces; map set = deps ∪ (trace − global);
    `plan-upload` emits object keys `a/<sha256[0..2]>/<sha256>` and the gzip decision, with no network access.
 5. **A0.4 Freeze manifest v1:** write a JSON schema and a round-trip test; version the format field.
-6. **A0.5 Hosting (your actions):** custom domain on the bucket, CORS rule, `Cache-Control: public, max-age=31536000, immutable` on
+6. **A0.5 Hosting.** *Changed by D8 (2026-12-07): local only.* `csrs-assets serve` serves the staged `a/` and `m/` tree on the local
+   machine with the same headers, and logs the bytes it sends (the transfer measurement for the exit criteria). The R2 plan below
+   (`docs/a0-hosting.md`, `scripts/a0-hosting.sh`) is parked, not deleted. *Original task:* **Hosting (your actions):** custom domain on the bucket, CORS rule, `Cache-Control: public, max-age=31536000, immutable` on
    content-addressed objects, upload with rclone from the plan. The agent writes the plan and the commands; you run them.
 7. **A0.6 Loader (fork branch):** IndexedDB `csjs-assets` store, SHA-256 verification with `crypto.subtle`, `navigator.storage.persist()`,
    write into MEMFS `/rodir`, implement `onMapResources`, prefetch the server's map via an `info` query, LRU eviction that never evicts base/global.
@@ -371,7 +373,7 @@ stored with the original map CRC; Node or `wasmtime` as the host. Measure memory
 
 ---
 
-### S6b. Cloudflare Durable Object host  *(optional)*
+### S6b. Cloudflare Durable Object host  *(optional; **dropped by D8, 2026-12-07**, kept for reference)*
 
 Only after S6. One DO per match, WebSocket from the browser to the DO, ticking via `setInterval` (hibernation is off while timers run).
 Check the unmeasured assumption: whether incoming WebSocket messages count toward the **1,000 requests/s soft limit** per object. 16 players
@@ -457,6 +459,7 @@ Update it at every stop. A session that crashes must be resumable from this file
 | D5 | Order | A0, then S0.5, then S1 |
 | D6 | Keep the `valve.zip` path as an A0 fallback | Yes for at least one release |
 | D7 | License review point for ReGameDLL-derived code | Before S4 starts, with `git blame` |
+| D8 | Internet hosting (**decided 2026-12-07, owner**) | **No internet web services for now; running stably on the local machine is the goal.** S6b (Durable Objects) is dropped. A0.5 uses a local static server instead of R2/Cloudflare; the R2 plan and script are parked. The production-tunnel timeout check and the `do-tick-jitter` deploy are dropped. S6 (wasm build hosted by Node/wasmtime) is local and stays in the plan |
 
 ---
 
