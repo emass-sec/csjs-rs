@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use csrs_assets::{deps, manifest::Manifest, scan, sets, stage, trace, upload};
+use csrs_assets::{deps, manifest::Manifest, scan, serve, sets, stage, trace, upload};
 
 const USAGE: &str = "usage:
   csrs-assets scan <game-data> [-o <manifest.json>]
@@ -26,7 +26,15 @@ const USAGE: &str = "usage:
       the manifest with the storage fields filled in. No network access.
   csrs-assets stage <game-data> <manifest.json> <out-dir>
       Write the upload tree outside any git work tree: a/<xx>/<sha256> objects (gzipped
-      where the manifest says so, sizes checked), m/<build-id>.json and m/latest.json.";
+      where the manifest says so, sizes checked), m/<build-id>.json and m/latest.json.
+  csrs-assets base <manifest.json> <base-list.txt> [-o <manifest.json>]
+      Set sets.base from a list of asset names (one per line, # comments) and remove
+      them from every map set. Names already in global stay in global only.
+  csrs-assets serve <stage-dir> [--listen <addr:port>] [--origin <origin>] [--log <file>]
+      Serve a staged tree locally over HTTP/1.1 with the hosting headers (default
+      127.0.0.1:8081, Access-Control-Allow-Origin *). Only a/<xx>/<sha256>,
+      m/<build-id>.json and m/latest.json are served. One TSV line per response
+      (unix_ms, method, path, status, body bytes, peer) to --log or stdout.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -210,6 +218,40 @@ fn run(args: &[String]) -> Result<(), String> {
                 staged.written, staged.kept, staged.bytes, staged.manifest_key
             );
             Ok(())
+        }
+        "base" => {
+            let a = parse(rest, &["-o"], &[])?;
+            let [manifest_path, list] = a.positional.as_slice() else { return Err(USAGE.to_string()) };
+            let mut manifest = Manifest::read(Path::new(manifest_path))?;
+            let text = std::fs::read_to_string(list).map_err(|e| format!("{list}: {e}"))?;
+            let names = text
+                .lines()
+                .map(|l| l.split('#').next().unwrap_or("").trim())
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect();
+            let summary = sets::apply_base(&mut manifest, &names)?;
+            manifest.validate()?;
+            manifest.stamp();
+            eprintln!(
+                "base: {} files, {} B ({} already in global); {} map-set entries moved to base",
+                summary.files, summary.bytes, summary.in_global, summary.removed_from_maps
+            );
+            write_or_print(a.options.get("-o"), &manifest.to_json())
+        }
+        "serve" => {
+            let a = parse(rest, &["--listen", "--origin", "--log"], &[])?;
+            let [dir] = a.positional.as_slice() else { return Err(USAGE.to_string()) };
+            let origin = a.options.get("--origin").cloned().unwrap_or_else(|| "*".to_string());
+            serve::check_origin(&origin)?;
+            let listen = a.options.get("--listen").map_or("127.0.0.1:8081", String::as_str);
+            let log: Box<dyn std::io::Write + Send> = match a.options.get("--log") {
+                Some(path) => Box::new(
+                    std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e| format!("{path}: {e}"))?,
+                ),
+                None => Box::new(std::io::stdout()),
+            };
+            serve::serve(serve::Config { root: serve::root(dir)?, allow_origin: origin }, listen, log)
         }
         "-h" | "--help" => {
             println!("{USAGE}");

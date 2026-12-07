@@ -98,3 +98,45 @@ pub fn apply(manifest: &mut Manifest, index: &Index, inputs: &BTreeMap<String, (
     manifest.maps = maps;
     Ok(summary)
 }
+
+/// What `apply_base` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaseSummary {
+    pub files: usize,
+    pub bytes: u64,
+    /// Names in the list that were already in `global` (left there).
+    pub in_global: usize,
+    /// Map-set entries removed because they moved to `base`.
+    pub removed_from_maps: usize,
+}
+
+/// Sets `sets.base` from a list of asset names (A0.7: the client-only files
+/// recorded in a browser session) and removes them from every map set, whose
+/// `bytes` are recomputed. Names already in `global` stay there only. Every
+/// name must be a manifest file. Storage fields (`plan-upload`) are kept.
+pub fn apply_base(manifest: &mut Manifest, names: &BTreeSet<String>) -> Result<BaseSummary, String> {
+    if let Some(missing) = names.iter().find(|n| !manifest.files.contains_key(*n)) {
+        return Err(format!("{missing}: not in the manifest"));
+    }
+    let global: BTreeSet<String> = manifest.sets.get("global").cloned().unwrap_or_default().into_iter().collect();
+    let base: Vec<String> = names.iter().filter(|n| !global.contains(*n)).cloned().collect();
+    let size = |n: &str| manifest.files[n].size;
+    let bytes = base.iter().map(|n| size(n)).sum();
+    let in_base: BTreeSet<&String> = base.iter().collect();
+    let mut removed = 0;
+    let mut maps = manifest.maps.clone();
+    for set in maps.values_mut() {
+        let before = set.files.len();
+        set.files.retain(|n| !in_base.contains(n));
+        removed += before - set.files.len();
+        set.bytes = set.files.iter().map(|n| size(n)).sum();
+    }
+    let summary = BaseSummary { files: base.len(), bytes, in_global: names.len() - base.len(), removed_from_maps: removed };
+    manifest.maps = maps;
+    if base.is_empty() {
+        manifest.sets.remove("base");
+    } else {
+        manifest.sets.insert("base".to_string(), base);
+    }
+    Ok(summary)
+}

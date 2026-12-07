@@ -1,0 +1,66 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<meta charset="utf-8">
+<title>A0 end-to-end</title>
+<script type="importmap">{ "imports": { "@zip.js/zip.js": "/zipjs/index.js" } }</script>
+<canvas id="canvas" width="800" height="600" tabindex="0"></canvas>
+<script type="module">
+// Query parameters: ws, delivery (manifest|archive), assets (asset base URL),
+// trace=1 (record files opened under /rodir with bytes read), corrupt=<asset name>.
+const params = new URLSearchParams(location.search);
+const t0 = performance.now();
+const log = (kind, data = {}) => console.log("E2E " + JSON.stringify({ t: +((performance.now() - t0) / 1000).toFixed(2), kind, ...data }));
+const opened = new Map(); // path -> bytes read
+globalThis.__csrs = { opened, module: undefined };
+globalThis.__csrsOnModule = (module) => {
+  globalThis.__csrs.module = module;
+  if (params.get("trace") !== "1") return;
+  const FS = module.FS;
+  const open = FS.open, read = FS.read;
+  FS.open = function (path, ...rest) {
+    const stream = open.call(this, path, ...rest);
+    const p = typeof path === "string" ? path : stream.path;
+    if (stream?.path?.startsWith("/rodir/") && FS.isFile(stream.node.mode) && !opened.has(stream.path)) opened.set(stream.path, 0);
+    return stream;
+  };
+  FS.read = function (stream, buffer, offset, length, position) {
+    const n = read.call(this, stream, buffer, offset, length, position);
+    if (opened.has(stream.path)) opened.set(stream.path, opened.get(stream.path) + n);
+    return n;
+  };
+};
+
+async function corrupt(name) {
+  const base = params.get("assets");
+  const pointer = await (await fetch(new URL("m/latest.json", base), { cache: "no-cache" })).json();
+  const manifest = await (await fetch(new URL(pointer.manifest, base))).json();
+  const sha = manifest.files[name].sha256;
+  const db = await new Promise((ok, no) => { const r = indexedDB.open("csjs-assets", 1); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+  const tx = db.transaction("blobs", "readwrite");
+  const store = tx.objectStore("blobs");
+  const entry = await new Promise((ok) => { const r = store.get(sha); r.onsuccess = () => ok(r.result); });
+  if (!entry) { log("corrupt-missing", { name }); db.close(); return; }
+  entry.data = new Uint8Array(entry.data.byteLength).fill(120);
+  store.put(entry);
+  await new Promise((ok) => (tx.oncomplete = ok));
+  db.close();
+  log("corrupted", { name, sha });
+}
+
+if (params.get("corrupt")) await corrupt(params.get("corrupt"));
+const { createCSClient } = await import("/client/index.js");
+try {
+  await createCSClient({
+    canvas: document.getElementById("canvas"),
+    runtime: { assetDelivery: params.get("delivery") ?? "manifest", assetBaseUrl: params.get("assets") ?? "/assets/", assetArchiveUrl: "/valve.zip" },
+    server: { websocketUrl: params.get("ws") },
+    player: { name: "e2e" },
+    onProgress: p => { if (!["preparing-filesystem", "loading-assets"].includes(p.phase)) log("phase", { phase: p.phase }); },
+    onConnectionChange: connected => log("connection", { connected }),
+    onPlayable: () => log("playable"),
+    onError: e => log("error", { message: e.message, code: e.code }),
+    onExit: () => log("exit"),
+    onConsole: (level, line) => log("console", { level, line }),
+  });
+} catch (e) { log("start-failed", { message: String(e?.message ?? e) }); }
+</script>
