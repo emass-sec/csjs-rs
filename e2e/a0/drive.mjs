@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // One visit in headless Chromium with a persistent profile (IndexedDB and HTTP cache
 // survive between visits). Env: VISIT (name), PROFILE (dir), QUERY (page query string),
-// ACTIONS (space-separated: wait:<s> key:<Key> hold:<Key>:<s> cmd:<console command> mark:<text>),
-// STAY (seconds to stay after the actions), FIND (comma-separated file names to look for in the
+// ACTIONS (space-separated: wait:<s> key:<Key> hold:<Key>:<s> mouse:<s> (hold the left button)
+// cmd:<console command> (only works while the console is open) con:<console command> (opens the
+// in-game menu and the console, submits, closes both) mark:<text>; "_" in commands becomes a space unless the command contains "%", then it is URI-decoded),
+// STAY (seconds to stay after the actions), DEADLINE (hard stop in seconds), FIND (comma-separated file names to look for in the
 // browser's filesystem at the end, e.g. files the engine downloaded itself).
 // Asset bytes are counted in the browser (responses under the page's assets= URL), so runs
 // against R2 are measured the same way as runs against the local asset server.
@@ -54,6 +56,11 @@ page.on("console", msg => {
 });
 page.on("pageerror", e => out({ kind: "pageerror", message: String(e) }));
 const sleep = s => new Promise(r => setTimeout(r, s * 1000));
+// DEADLINE (seconds since start): exit even if a Playwright call never returns (seen when the page's
+// renderer is killed for memory, docs/headless-browser-memory.md).
+if (process.env.DEADLINE) setTimeout(() => { out({ kind: "deadline", seconds: Number(process.env.DEADLINE) }); process.exit(3); }, Number(process.env.DEADLINE) * 1000).unref();
+// Console command from an action argument: "%" means URI-encoded ("fps_max%2030"), else "_" is a space.
+const command = a => a.includes("%") ? decodeURIComponent(a) : a.replaceAll("_", " ");
 const started = Date.now();
 await page.goto(`http://localhost:8080/?${process.env.QUERY}`);
 while (!playable && !failed && Date.now() - started < 300_000) await sleep(0.5);
@@ -61,19 +68,29 @@ out({ kind: "visit-playable", ok: playable, seconds: +((Date.now() - started) / 
 if (playable) {
   await page.click("canvas").catch(() => undefined);
   for (const action of (process.env.ACTIONS ?? "").split(" ").filter(Boolean)) {
+    out({ kind: "action", action, at: +((Date.now() - started) / 1000).toFixed(1) });
     const [verb, ...rest] = action.split(":");
     const arg = rest.join(":");
     if (verb === "wait") await sleep(Number(arg));
     else if (verb === "key") { await page.keyboard.press(arg); await sleep(1); }
     else if (verb === "hold") { const [key, s] = arg.split(":"); await page.keyboard.down(key); await sleep(Number(s)); await page.keyboard.up(key); }
     else if (verb === "mark") out({ kind: "mark", text: arg.replaceAll("_", " ") });
-    else if (verb === "cmd") {
-      const result = await page.evaluate((command) => {
+    else if (verb === "mouse") { await page.mouse.down(); await sleep(Number(arg)); await page.mouse.up(); }
+    else if (verb === "cmd" || verb === "con") {
+      // CSJS_ConsoleEdit does nothing while the console is closed (engine/client/console.c), so
+      // "visible" probes it first: an unknown action only copies the text into the input line.
+      const result = await page.evaluate(async ([command, open]) => {
         const m = globalThis.__csrs.module;
-        m.ccall("CSJS_ConsoleEdit", "string", ["string", "string"], ["submit", command]);
-        return true;
-      }, arg.replaceAll("_", " ")).catch(e => String(e));
-      out({ kind: "cmd", command: arg, result });
+        const menu = a => m.ccall("CSJS_MenuAction", "string", ["string"], [a]);
+        const edit = (a, t) => m.ccall("CSJS_ConsoleEdit", "string", ["string", "string"], [a, t]);
+        const tick = () => new Promise(r => setTimeout(r, 150));
+        if (open) { menu("open"); await tick(); menu("console"); await tick(); }
+        const visible = edit("probe", "probe") === "probe";
+        if (visible) edit("submit", command);
+        if (open) { await tick(); edit("close", ""); await tick(); menu("resume"); await tick(); }
+        return { visible };
+      }, [command(arg), verb === "con"]).catch(e => ({ error: String(e) }));
+      out({ kind: "cmd", command: arg, ...result });
     }
     if (failed) break;
   }

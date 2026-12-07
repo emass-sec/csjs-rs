@@ -6,7 +6,7 @@
 <canvas id="canvas" width="800" height="600" tabindex="0"></canvas>
 <script type="module">
 // Query parameters: ws, delivery (manifest|archive), assets (asset base URL),
-// trace=1 (record files opened under /rodir with bytes read), corrupt=<asset name>.
+// trace=1 (record files opened under /rodir with bytes read), corrupt=<asset name>, name=<player name>.
 const params = new URLSearchParams(location.search);
 const t0 = performance.now();
 const log = (kind, data = {}) => console.log("E2E " + JSON.stringify({ t: +((performance.now() - t0) / 1000).toFixed(2), kind, ...data }));
@@ -54,7 +54,7 @@ try {
     canvas: document.getElementById("canvas"),
     runtime: { assetDelivery: params.get("delivery") ?? "manifest", assetBaseUrl: params.get("assets") ?? "/assets/", assetArchiveUrl: "/valve.zip" },
     server: { websocketUrl: params.get("ws") },
-    player: { name: "e2e" },
+    player: { name: params.get("name") ?? "e2e" },
     onProgress: p => { if (!["preparing-filesystem", "loading-assets"].includes(p.phase)) log("phase", { phase: p.phase }); },
     onConnectionChange: connected => log("connection", { connected }),
     onPlayable: () => log("playable"),

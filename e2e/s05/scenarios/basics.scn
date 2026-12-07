@@ -1,0 +1,123 @@
+# S0.5 coverage, de_dust2: ground movement, jumps, air strafing, crouch jumps, falling, player contact, stuck, death.
+# Two players on one team (a second team would trigger the game-commencing restart mid-scenario).
+player A 1
+player B 1
+
+0 mark walk and turn
+0 A move 250 0 0
+0 A turn 40
+3 A turn 0
+3 A move -250 0 0
+4 A move 0 250 0
+5 A move 0 0 0
+
+5.5 mark walk slowly and duck-walk
+5.5 A tp home
+5.5 A move 120 0 0
+6.5 A buttons duck
+6.5 A move 250 0 0
+8 A buttons none
+8.5 A move 0 0 0
+
+9 mark jump in place
+9 A buttons jump
+9.1 A buttons none
+10 A buttons jump
+10.1 A buttons none
+
+11 mark bunny hop
+11 A tp home
+11 A move 250 0 0
+11.3 A autojump on
+15 A autojump off
+15 A move 0 0 0
+
+16 mark air strafe
+16 A tp home
+16 A move 250 0 0
+16.6 A autojump on
+16.6 A move 0 250 0
+16.6 A turn -160
+18.4 A move 0 -250 0
+18.4 A turn 160
+20.2 A autojump off
+20.2 A turn 0
+20.2 A move 0 0 0
+
+21 mark crouch jump and ducked jump
+21 A tp home
+21 A buttons jump
+21.08 A buttons jump,duck
+21.8 A buttons none
+23 A buttons duck
+23.6 A buttons duck,jump
+24.2 A buttons none
+
+25 mark fall from height
+25 B tp high
+25 A tp ent:func_buyzone:0:inside
+25.1 A tp high
+28 A tp home
+
+29 mark players collide
+29 A tp home 0
+29 A look 0 0
+29 B tp near:A:140,0,0 180
+29.2 A move 250 0 0
+29.2 B move 250 0 0
+31 A move 0 0 0
+31 B move 0 0 0
+
+31.5 mark stand on a player
+31.5 B tp near:A:0,0,80
+33 B move 200 0 0
+34 B move 0 0 0
+
+34.5 mark stuck in another player
+34.5 B tp near:A:10,0,0
+35.5 B move 250 0 0
+36.5 B move 0 0 0
+37 B tp near:A:0,0,0
+37.5 B buttons duck
+38 B move 0 250 0
+39 B move 0 0 0
+39 B buttons none
+39.2 B tp home
+
+39.5 mark unstick from the floor
+39.5 A tp home
+39.7 A tp near:A:0,0,-0.5
+41.2 A tp home
+41.3 A tp near:A:0,0,-2
+
+43 mark speed cap on jump
+43 A tp home
+43.1 A push 420,0,0
+43.1 A buttons jump
+43.2 A buttons none
+44.5 A tp home
+44.6 A push 0,420,0
+44.6 A autojump on
+44.6 A move 250 0 0
+46 A autojump off
+46 A move 0 0 0
+
+46.5 mark velocity above the maximum, then NaN
+46.5 A tp home
+46.6 A push 2600,0,300
+47.5 A push nan,0,0
+48 A tp home
+
+48.5 mark base velocity (conveyor emulation)
+48.5 A tp home
+48.6 A base 0,150,0
+50 A move 250 0 0
+51 A buttons jump
+51.1 A buttons none
+52 A move 0 0 0
+52 A base 0,0,0
+
+52.5 mark death and observer
+52.5 A tp home
+52.7 A cmd kill
+59 end
