@@ -25,6 +25,33 @@ The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your 
 | A0.7 base set | `csrs-assets` `base` step (`sets.rs`: folds a recorded client-only list into `sets.base`); harness `e2e/a0/` written. First `run.sh trace` crashed the session (see below); **re-run with a 5 GiB browser cap passed**: playable at 28.1 s on `de_dust2`, 639 files / 117,207,295 B read. **Base set built: 124 files, 6.5 MB** (map WADs the engine only indexes excluded; `a0-results.md`) | uncommitted |
 | A0.8 | not started | |
 
+## Session 6, Cloudflare (D9; your approval 2026-12-07; all with `cf` 1.0.0-rc.7)
+Read first: the project zone had only its e-mail lock-down TXT records and no zone rulesets; the account had two buckets,
+one holding the existing site's `valve.zip` (left untouched) and an empty misspelled `csrs-assests` from session 5.
+Done, in order:
+1. Deleted the empty `csrs-assests` (your approval).
+2. Bucket `csrs-assets` (Standard, location chosen by Cloudflare). Public `r2.dev` access stays off.
+3. Custom domain `<assets-host>` on the bucket, min TLS 1.2: ownership and SSL active after about 4 minutes.
+4. Bucket CORS: GET and HEAD from `<site-origin>` and `http://localhost:8080` (the e2e page), expose `Content-Length`, `ETag`.
+5. Zone cache rules (new `http_request_cache_settings` entrypoint): `/a/` and `/m/<build>.json` cached at the edge for 1 year
+   (Edge TTL overrides origin, Browser TTL respects origin); `/m/latest.json` never cached at the edge.
+6. Zone response header rules (new `http_response_headers_transform` entrypoint): per allowed origin, when the request's
+   `Origin` equals it, set `Access-Control-Allow-Origin` to it and `Vary: Origin`; set `Cache-Control` to
+   `public, max-age=31536000, immutable, no-transform` (objects), `public, max-age=31536000, immutable` (build manifests),
+   `public, max-age=60` (`latest.json`). Needed because `cf r2 objects put` cannot set `Cache-Control` metadata.
+   Both rulesets were checked first with `--validate-only` (a deliberately broken rule was refused, nothing persisted).
+   The request bodies are in `private/cf/`.
+7. One test object: the key keeps literal slashes even though the dry run printed `%2F`; content type as sent; bytes
+   through `<assets-host>` identical to the staged file. Edge cache `HIT` after a few requests. **Plan 4b verified:** after a
+   request without `Origin` warmed the cache, cache hits still carry the right `Access-Control-Allow-Origin` for each allowed
+   origin, and a foreign origin gets none.
+8. Bulk upload of the staged tree (`private/manifest.base.json`, build `20261207T111002Z`): 4,888 uploads plus the test object
+   in 23 min 51 s with `cf r2 objects put` (3 workers, under the API rate limit), objects first, `m/latest.json` last. 2
+   transient errors (HTTP 522, 503), both fine on retry; 0 failures. **Checked:** all 4,889 keys and sizes in the bucket
+   equal the staged tree; through `<assets-host>`, the pointer (`max-age=60`, not edge-cached), the manifest (1,071,865 B,
+   immutable) and 62 sampled objects (56 gzip, incl. the font and `de_dust2.bsp`) match their SHA-256 and size, with no
+   `Content-Encoding`. Not yet done: a browser session against `<assets-host>`.
+
 ## Waiting on you
 Nothing blocking. The three Cloudflare items from session 5 (R2 setup, production-tunnel hold, `do-tick-jitter` deploy) are
 dropped by D8. Commit of the session 6 work (this repo, and separately the fork branch) when you ask.
@@ -48,6 +75,15 @@ dropped by D8. Commit of the session 6 work (this repo, and separately the fork 
   The base list must use files with bytes read > 0 (or the hook must record read-mode opens only).
 
 ## Decisions recorded this session
+- **D10 (2026-12-07, your decision):** keep `stored: gzip` (answers A0's "ask before continuing"): 59.3 MB instead of 97 MB on
+  a first `de_dust2` visit, and the CDN does not compress these types by default.
+- **D11 (2026-12-07, your decision):** the game page for the **Rust version** will be hosted on `<site-origin>` in the project
+  zone. Nothing is hosted there yet; the CORS and header rules already allow it.
+- **D9 (2026-12-07, your decision; amends D8):** R2 hosting for A0.5 is back. Cloudflare work is allowed with your consent
+  (project CLAUDE.md), done with the `cf` CLI directly (not Terraform: Terraform cannot use the `cf` OAuth login), in the
+  zone you created for this project only. Names in the repo stay placeholders: `<assets-host>` (the bucket's custom
+  domain) and `<site-origin>` (the game page); the real names, account and zone IDs are only in gitignored `private/`.
+  The other D8 points stand (local play first, S6b and `do-tick-jitter` dropped).
 - **D8 (2026-12-07, your decision):** no internet web services for now; running stably on the local machine is the goal. S6b
   (Durable Objects) dropped; A0.5 uses a local static server instead of R2/Cloudflare (plan and script parked); the
   production-tunnel timeout check and the `do-tick-jitter` deploy are dropped. S6 (local wasm build) stays.
@@ -109,7 +145,6 @@ Earlier (session 5 and before):
 1. `run.sh fallback-zip` (asset server down), and the key checks once more with the 60 s config (see Decisions).
 2. Add the 6 shell-casing sounds the server precaches to `global`, or let `sets` take the server precache list into account.
 3. A second trace on another map (e.g. `cs_office`) to confirm the base list doesn't depend on the map.
-4. **R2 hosting is back on the table** (owner, 2026-12-07: Cloudflare CLI access granted, Cloudflare allowed with consent).
-   Waiting on: a completed `cf auth login`, and the choice between Terraform (needs its own API token) and the `cf` CLI.
-   The account and zone identifiers stay out of the repo (`private/hygiene-patterns.txt` updated).
+4. A0.5 on R2 (D9): see "Session 6, Cloudflare" for what exists. Then: an `e2e/a0` scenario that loads from `<assets-host>`
+   (the browser container needs internet access for it), and the client page on `<site-origin>`, which is not hosted yet.
 
