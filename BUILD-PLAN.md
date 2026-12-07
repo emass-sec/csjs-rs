@@ -442,7 +442,7 @@ Update it at every stop. A session that crashes must be resumable from this file
 - Never run containers as root and never leave root-owned files in the repo; remove temporary images and containers you created and list them in STATUS.md.
 - Never put asset bytes, captures, hostnames, project ids or credentials in the repo. Run the hygiene grep before each commit.
 - Do not modify `~/code/csjs` or `~/code/csjs-wasm-server`. Loader work (A0.6) goes on a branch of the fork, and you hand the diff to the owner.
-- Uploads to R2, DNS and Cloudflare changes, and GitHub pushes are **owner actions**: prepare commands, do not run them.
+- Uploads to R2, DNS and Cloudflare changes, and require owner approval, present the commands, do not run them until approved.
 - Report measured numbers against the plan's guesses. If a guess is off by 2x, say so and propose a re-plan.
 - At the end of a stage: update STATUS.md and the stage results doc, commit, then **stop and ask**.
 
@@ -460,6 +460,9 @@ Update it at every stop. A session that crashes must be resumable from this file
 | D6 | Keep the `valve.zip` path as an A0 fallback | Yes for at least one release |
 | D7 | License review point for ReGameDLL-derived code | Before S4 starts, with `git blame` |
 | D8 | Internet hosting (**decided 2026-12-07, owner**) | **No internet web services for now; running stably on the local machine is the goal.** S6b (Durable Objects) is dropped. A0.5 uses a local static server instead of R2/Cloudflare; the R2 plan and script are parked. The production-tunnel timeout check and the `do-tick-jitter` deploy are dropped. S6 (wasm build hosted by Node/wasmtime) is local and stays in the plan |
+| D9 | R2 hosting for A0.5 (**decided 2026-12-07, owner; amends D8**) | **Back on, with the `cf` CLI** in the project's own zone, with your approval for each change. Names, account and zone IDs stay out of the repo. Local play stays the priority; S6b and `do-tick-jitter` stay dropped |
+| D10 | `stored: gzip` (**decided 2026-12-07, owner**) | Keep it: 59.3 MB instead of 97 MB for a first `de_dust2` visit; the CDN does not compress these types by default |
+| D11 | Game page host (**decided 2026-12-07, owner**) | The Rust version's game page goes on `<site-origin>` in the project zone (already allowed by the asset CORS rules) |
 
 ---
 

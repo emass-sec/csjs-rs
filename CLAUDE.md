@@ -101,7 +101,7 @@ The final client must download only the files the current map needs, not one lar
 - **Public repo hygiene.** Never commit or write to the repo: game files, `valve.zip`, extracted binary contents, credentials or tokens,
   `.env` or `.tfvars` files, my cloud project IDs, account IDs, email addresses, domain names or personal paths. Use `~` for paths.
   Don't paste long excerpts of GPL source into the docs. Cite file paths and line numbers instead and describe the code in your own words.
-- Do not touch GCP, Cloudflare, `~/code/csjs-infra`, or any credential file. Do not modify the reference folders.
+- Do not touch GCP, Cloudflare without user consent, `~/code/csjs-infra`, or any credential file. Do not modify the reference folders.
 - Commit only documents and experiment scripts, and only when I ask.
 
 ## Deliverables (all in this repo)
