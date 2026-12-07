@@ -295,3 +295,55 @@ and the second visit read from the `/rodir` cache with 0 bytes downloaded).
   request, so the copy came from the browser's HTTP cache. That is expected with `immutable` content-addressed keys.
 - Every asset response was 200 (635 in total). There were no page errors and no other client errors.
 - **Not yet run:** `run.sh fallback-zip` (asset server down) and the 60 s timeout repeat (see Decisions in `STATUS.md`).
+
+## A0 completion runs (2026-12-07, session 6, after D9-D11)
+All numbers [verified: ran], from `e2e/a0/run.sh` with the unmodified `csjs-public-server:latest`, headless Chromium (5 GiB
+cap), the fork clone's `a0-loader` client, and manifest build `2026-12-07T12:18:32Z`: base set 130 files / 6,579,542 B (the six
+shell-casing sounds added), global 499 files. Byte counts come from the asset server's log, and since this round also from the
+browser (unique URLs, network bytes only). Locally the two agree exactly.
+
+### R2 (`run.sh r2`; the browser loads from `<assets-host>` over the internet)
+| Visit | Objects | Bytes (browser count) | Manifest | Playable |
+|---|---|---|---|---|
+| First, `de_dust2`, empty profile | 589 | 59,598,973 | 259,589 B (CDN-compressed JSON) | 15.5 s with a warm edge cache; 36.5 s on the very first, cold-cache run |
+| Second | 0 | 0 | pointer only | 11.5 s |
+| `changelevel cs_office` | 40 | 8,964,080 | pointer only | after the change the client read all of `cs_office.bsp` (4,679,872 B) and its overview |
+- The R2 byte count is 277,947 B (0.47 %) above the local count for the same 589 objects. The CDN does not re-encode the
+  objects: 40 sampled objects requested with browser-style `Accept-Encoding` came back with no `Content-Encoding` and exactly
+  their stored size [verified]. The difference is in how the browser reports body sizes over HTTPS/HTTP/2 [inferred].
+- No missing files: no "not in the asset manifest" message, 0 failed asset requests.
+
+### Fallbacks (A0.8)
+- **Removed from the map set** (`run.sh removed`; `make-removed-stage.py` dropped `valve/sound/debris/metal2.wav` from the
+  `de_dust2` set): the server names it at sign-on and the loader fetched it from the asset server; it is in `/rodir` at its
+  size (6,670 B).
+- **Removed from the manifest entirely** (`valve/sound/debris/metal3.wav`): the loader logged "1 server resource(s) are not
+  in the asset manifest: sound/debris/metal3.wav". The engine's own in-band download (`dlfile` over the game WebSocket, defaults
+  `sv_allowdownload 1`, `cl_allowdownload 1`: `engine/server/sv_main.c:55`, `engine/client/cl_main.c:45`) delivered it to
+  `/persist/cstrike_downloads/sound/debris/metal3.wav` at its size (6,158 B). **First test of that path over WebSocket.**
+- **Asset server down** (`run.sh fallback-zip`): 3 failed asset requests, then `valve.zip` (421,881,826 B), playable at 30.6 s.
+
+### 60 s sign-on timeout (`SERVER_CFG` = the fork's original two-line `server.cfg`, no `sv_connect_timeout`)
+`run.sh visits` passes unchanged: first visit playable at 14.5 s, second 11.5 s, `changelevel` 40 objects / 8,939,792 B,
+corrupted entry re-fetched. The prefetch (an `info` query before the game socket opens) means the downloads happen before
+sign-on, so the 180 s setting is a safety net, not a requirement, for these maps.
+
+### Local `run.sh visits` (repeat with the final manifest)
+First visit 589 objects / 59,321,026 B (583 for base + global + `de_dust2`, plus the 6 shell sounds now in base; none fetched
+by fallback), playable 14.2 s; second visit 0 objects; `changelevel` 40 objects / 8,939,792 B; corrupted cache entry detected
+and re-fetched.
+
+### Loader and test fixes in this round (fork clone `a0-loader`)
+- `navigator.storage.persist()` was already requested on the on-demand path (`client.ts`, after the first files arrive);
+  a lifecycle test now checks it.
+- A timing flake in the info-socket test (about 1 run in 8) fixed: it now waits on time, not on event-loop turns. 63/63 tests,
+  0/20 failures of the lifecycle file.
+
+### Exit criteria (BUILD-PLAN section 7, A0)
+| Criterion | Result |
+|---|---|
+| First visit to `de_dust2` transfers about base + 47 MB + 43 MB, and the client joins and plays | met: 6.6 + 47.2 + 43.5 MB of files, 59.3 MB on the wire (gzip, D10); local and R2 |
+| Second visit transfers only the manifest | met: the 94 B pointer (the build manifest comes from the browser cache) |
+| `changelevel cs_office` transfers only its delta (about 13 MB) | met: exactly the 40 predicted files, 13.4 MB of files, 8.9 MB on the wire; `cs_office` loaded |
+| A corrupted IndexedDB entry is detected by hash and refetched | met |
+| A file removed from a map set is recovered by a fallback | met, for both a map-set and a whole-manifest removal |

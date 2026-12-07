@@ -1,11 +1,10 @@
 # STATUS (resume point)
 
-Updated: 2026-12-07, session 6 (recovered after a crash). **Current stage: A0 (on-demand assets), branch `stage/a0`.**
-A0.0 to A0.4 are done. **D8 (2026-12-07, your decision): no internet hosting for now; local and stable first.** A0.5 is now a
-local static server (`csrs-assets serve`, done); the A0.6 loader is written and unit-tested; A0.7 (base-set trace) is in progress.
-Session 6 work is **uncommitted** (see "Session 6" below).
+Updated: 2026-12-07, session 6. **Stage A0 (on-demand assets) is complete: every exit criterion met, locally and on R2**
+(`docs/a0-results.md`, "A0 completion runs"). Branch `stage/a0`. Next stage by D5: S0.5 (spy shim), after your sign-off.
+Decisions this session: D8 (local first), D9 (R2 with the `cf` CLI), D10 (keep gzip), D11 (Rust version's page on `<site-origin>`).
 
-Session 5 (2026-11-29, superseded by D8): **A0.5 prepared; plan amended 2026-11-29 (section 4b: CORS through the shared cache, 7e checks use GET and test it), and scripted:
+Session 5 (2026-11-29, superseded by D8 and D9): **A0.5 prepared; plan amended 2026-11-29 (section 4b: CORS through the shared cache, 7e checks use GET and test it), and scripted:
 `scripts/a0-hosting.sh` (plan section 0; tested offline against a mock API only). Owner actions not yet run.**
 The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your `bc68c7f` (BUILD-PLAN.md).
 
@@ -19,11 +18,11 @@ The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your 
 | A0.3 `trace`, `sets`, `plan-upload` | done: 25 CS maps traced; `global` 499 files / 47.2 MB and the `de_dust2`/`cs_office` sets identical to the study; upload plan 4,887 objects, 54.2 % stored size with gzip; 35 tests | `629bc36` |
 | CDN compression check | done: Cloudflare compresses none of our types by default; your default applies (gzip compressible types, MP3 as is); keys without extension may need a Cache Rule (A0.5) | `792e8e0` |
 | A0.4 manifest format 1 | done: `schema/manifest-v1.schema.json`, `build` field, `stored`/`stored_size` optional; 42 tests; checked with Python `jsonschema` | `792e8e0` |
-| A0.5 hosting (R2, parked by D8) | `docs/a0-hosting.md` plan and commands; `stage` command (45 tests; real dry run 4,887 objects, 0 mismatches). Committed, **parked** (not deleted); owner actions not run | `d699182` |
-| A0.5 local hosting (D8) | `csrs-assets serve`: serves the staged `a/` and `m/` keys with the R2 plan's headers plus CORS, logs each request with bytes sent; 52 tests (45 + 7: serve over loopback, `apply_base`) | uncommitted |
-| A0.6 loader | fork clone `private/csjs-fork`, branch `a0-loader`: `asset-store.ts` (IndexedDB by SHA-256, LRU that never evicts base/global), `manifest-assets.ts`, `server-info.ts` (`info` query to prefetch the server's map), wiring in `client.ts`/`persistence.ts`, website asset URL setting. Mixed-case font name bug found in the browser run and fixed; client tests 63/63. **`run.sh visits` passes**: first visit 59.3 MB / 14.0 s vs `valve.zip` 421.9 MB / 28.1 s; second visit 0 B; `changelevel cs_office` 40 files / 8.9 MB, exactly as predicted; corrupted entry re-fetched | fork `f6672d2` + fix |
-| A0.7 base set | `csrs-assets` `base` step (`sets.rs`: folds a recorded client-only list into `sets.base`); harness `e2e/a0/` written. First `run.sh trace` crashed the session (see below); **re-run with a 5 GiB browser cap passed**: playable at 28.1 s on `de_dust2`, 639 files / 117,207,295 B read. **Base set built: 124 files, 6.5 MB** (map WADs the engine only indexes excluded; `a0-results.md`) | uncommitted |
-| A0.8 | not started | |
+| A0.5 hosting, R2 (D9) | **done**: bucket, custom domain, CORS, cache and header rules; 4,889 objects uploaded and checked; browser visits from R2 pass (see Cloudflare section and `a0-results.md`). The session 5 curl script stays parked | `b560e32`, this session |
+| A0.5 local hosting (D8) | `csrs-assets serve`: serves the staged `a/` and `m/` keys with the R2 plan's headers plus CORS, logs each request with bytes sent; 52 tests (45 + 7: serve over loopback, `apply_base`) | `95af123` |
+| A0.6 loader | fork clone `private/csjs-fork`, branch `a0-loader`: `asset-store.ts` (IndexedDB by SHA-256, LRU that never evicts base/global), `manifest-assets.ts`, `server-info.ts` (`info` query to prefetch the server's map), wiring in `client.ts`/`persistence.ts`, website asset URL setting. Mixed-case font name bug found in the browser run and fixed; client tests 63/63; `persist()` asserted, timing flake fixed. **`run.sh visits` passes**: first visit 59.3 MB / 14.0 s vs `valve.zip` 421.9 MB / 28.1 s; second visit 0 B; `changelevel cs_office` 40 files / 8.9 MB, exactly as predicted; corrupted entry re-fetched | fork clone `f6672d2`, `bffad43`, `ca57f7b`, `e313ee7` |
+| A0.7 base set | `csrs-assets` `base` step (`sets.rs`: folds a recorded client-only list into `sets.base`); harness `e2e/a0/` written. First `run.sh trace` crashed the session (see below); **re-run with a 5 GiB browser cap passed**: playable at 28.1 s on `de_dust2`, 639 files / 117,207,295 B read. **Base set: 124 files, 6.5 MB, then 130 / 6.6 MB with the six shell-casing sounds** (map WADs the engine only indexes excluded; `a0-results.md`) | `95af123`, `e2ebc5c` |
+| A0.8 fallbacks | **done**: map-set removal recovered by the server-precache fallback; whole-manifest removal recovered by the engine's `dlfile` over WebSocket (first test of that path); asset server down falls back to `valve.zip` | this session |
 
 ## Session 6, Cloudflare (D9; your approval 2026-12-07; all with `cf` 1.0.0-rc.7)
 Read first: the project zone had only its e-mail lock-down TXT records and no zone rulesets; the account had two buckets,
@@ -53,8 +52,8 @@ Done, in order:
    `Content-Encoding`. Not yet done: a browser session against `<assets-host>`.
 
 ## Waiting on you
-Nothing blocking. The three Cloudflare items from session 5 (R2 setup, production-tunnel hold, `do-tick-jitter` deploy) are
-dropped by D8. Commit of the session 6 work (this repo, and separately the fork branch) when you ask.
+Your sign-off on A0. Everything is committed (this repo and the fork clone). The session 5 Cloudflare items are settled: R2 is
+done under D9; the production-tunnel hold and `do-tick-jitter` stay dropped (D8).
 
 ## Session 6 (2026-12-07)
 - Progress review, then **D8** (see Decisions). `BUILD-PLAN.md`: D8 added to section 12, S6b struck, A0.5 rewritten as local.
@@ -142,9 +141,11 @@ Earlier (session 5 and before):
   `0a99082` (parent `16f4dbc`). The fork is a clean `main` at `0a99082`. This repo still only reads it.
 
 ## Next
-1. `run.sh fallback-zip` (asset server down), and the key checks once more with the 60 s config (see Decisions).
-2. Add the 6 shell-casing sounds the server precaches to `global`, or let `sets` take the server precache list into account.
-3. A second trace on another map (e.g. `cs_office`) to confirm the base list doesn't depend on the map.
-4. A0.5 on R2 (D9): see "Session 6, Cloudflare" for what exists. Then: an `e2e/a0` scenario that loads from `<assets-host>`
-   (the browser container needs internet access for it), and the client page on `<site-origin>`, which is not hosted yet.
+1. Your sign-off on A0. Optional, your action: bring the `a0-loader` branch into `~/code/csjs` (see "Handing over the loader").
+2. S0.5 spy shim (`BUILD-PLAN.md`), then S1.
 
+## Handing over the loader
+The loader is on branch `a0-loader` of the clone `private/csjs-fork` (your fork's `main` plus 4 commits; `~/code/csjs` is not
+modified). To adopt it: `git -C ~/code/csjs fetch ~/code/csjs-rs/private/csjs-fork a0-loader:a0-loader`, review with
+`git -C ~/code/csjs diff main...a0-loader`, then merge. Without `NEXT_PUBLIC_CSJS_ASSET_URL` set, the site falls back to
+`valve.zip` (one console error); with it set to `https://<assets-host>/`, also add the site's origin to the R2 CORS and header rules.
