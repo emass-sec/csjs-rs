@@ -1,12 +1,36 @@
 # STATUS (resume point)
 
-Updated: 2026-12-07, session 6. **Stage A0 (on-demand assets) is complete: every exit criterion met, locally and on R2**
-(`docs/a0-results.md`, "A0 completion runs"). Branch `stage/a0`. Next stage by D5: S0.5 (spy shim), after your sign-off.
-Decisions this session: D8 (local first), D9 (R2 with the `cf` CLI), D10 (keep gzip), D11 (Rust version's page on `<site-origin>`).
+Updated: 2026-12-07, session 7. **A0 signed off by you (2026-12-07). Stage S0.5 (spy shim) closed**, including D12 (every
+world query in `PM_Move`, format v2) and D13 (movement coverage before closing): `docs/s05-results.md`, `docs/golden-messages.md`,
+`docs/pmove-format.md`, `docs/world-query.md`, `docs/movement-coverage.md`, `docs/float-determinism.md`; the headless-browser
+issue stays open as its own item in `docs/headless-browser-memory.md`. Not yet committed, branch `stage/a0`.
+Decisions this session: D12, D13. A0: every exit criterion met, locally and on R2 (`docs/a0-results.md`).
+Decisions in session 6: D8 (local first), D9 (R2 with the `cf` CLI), D10 (keep gzip), D11 (Rust version's page on `<site-origin>`).
 
 Session 5 (2026-11-29, superseded by D8 and D9): **A0.5 prepared; plan amended 2026-11-29 (section 4b: CORS through the shared cache, 7e checks use GET and test it), and scripted:
 `scripts/a0-hosting.sh` (plan section 0; tested offline against a mock API only). Owner actions not yet run.**
 The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your `bc68c7f` (BUILD-PLAN.md).
+
+## Stage S0.5 progress (`BUILD-PLAN.md`, stage S0.5)
+| Task | State |
+|---|---|
+| Layout | `crates/csrs-spy/layout/run.sh` measures the i386 `playermove_t` offsets the recorder reads (clang to LLVM IR against the engine headers, as `experiments/abi-layout`): size 325,072, `cmd` at 283,736, `numtouch` 283,788, `physinfo` 324,592, `movevars` pointer 324,848, `movevars_t` 160 B, `pmtrace_t` 68 B |
+| Spy library | `crates/csrs-spy` (i686 cdylib, built by `scripts/build-spy.sh` in a local `csrs-rust-i686` image). Exports `GiveFnptrsToDll`, `GetEntityAPI2`, `GetEntityAPI`; links a placeholder `cs_server.so` so ReGameDLL is a `DT_NEEDED` dependency (rpath `/csjs`), which lets the engine's class-name `dlsym` (`sv_game.c:1064`) and `Server_GetPhysicsInterface`/`GetNewDLLFunctions` lookups fall through to it. 159 counting trampolines (generated assembly, PC-relative, no text relocations); typed hooks for `MessageBegin/End`, the 8 `Write*` and `RegUserMsg`; `PM_Move`, `StartFrame`, `ServerDeactivate` wrapped. 6 host tests |
+| Load test | unmodified engine, `-dll` the spy, `de_dust2`, no clients: loads, wraps the table, 43 of 159 slots used during map load |
+| Scripted session | `e2e/s05/run.sh`: two headless clients (T, CT) on the A0 harness. Four runs; run 4 meets the plan (join, buy, walk, jump, duck, shoot, reload, three rounds ended by time). Runs 1-3 found three driver bugs (console commands dropped while the console is closed; buys before the restart or outside the buy zone; `_` in cvar names). Logs in `private/s05/session4/` |
+| Exit: census | 75 of 159 slots used, 1.1 M calls; table and the 84 unused slots in `docs/s05-results.md` |
+| Exit: golden payloads | the eight slice messages with ids, sizes, framing, field layouts (paraphrased) and wire bytes in `docs/golden-messages.md` |
+| Exit: PM_Move | 11,849 records of 1,772 B (state before/after, `usercmd_t`, move vars, physinfo, hulls; no physents, no trace results) |
+| Report | `spy-report` (bin in the crate): census, golden payloads with wire bytes (encoding from `sv_game.c:2717-2830`, `net_buffer.c:441`), `pmove.bin` summary |
+| World queries (D12) | format v2 `pmove-v2.bin` (`src/pmq.rs`, `src/ffi_pm.rs`, `docs/pmove-format.md`): all 30 `playermove_t` callbacks hooked for each `PM_Init`/`PM_Move` (console callbacks via assembly stubs, `*Ex` filters wrapped), entity lists, `rgStuckLast` before every call, client commands. Run 5: 12,427 calls, 78,098 queries, stream valid, identical to v1 in every call, all 53,293 trace entity indices valid. Ladders and stuck handling, not exercised by run 5, are covered by C1-C4 below |
+| Design | `docs/world-query.md`: one interface, three backends (C engine through FFI, recorded replay, native Rust); replay deferred to S2 and not a substitute for map-based tests |
+| Coverage director (D13) | `crates/csrs-spy/src/director.rs` + `ffi_director.rs`: scenario files (`e2e/s05/scenarios/*.scn`) drive fake players created with `pfnCreateFakeClient`, joined through the game's own path, moved by `pfnRunPlayerMove` (the `SV_RunCmd` path of a network client) in 10 ms commands; teleport, push, base velocity, `use`, `kill`, segment marks (new chunk `MARK` 0x41). Runner `e2e/s05/scenario.sh`: no browser, no network, about a minute of server time per session at most |
+| Coverage sessions | C1 `de_dust2` (12,036 calls), C2 `de_nuke` ladders (2,118), C3 `as_oilrig` deep water and elevator (3,170), C4 `de_aztec` shallow water (3,919). Every stream valid, v1 = v2 in every call, every trace entity index valid |
+| Coverage matrix | `spy-report --coverage-only` (rules in `src/coverage.rs`) and `docs/movement-coverage.md`: all `PM_PlayerMove` branches except water jump, dead player, train driving and the `NONE`/`TOSS`/`BOUNCE` movetypes; 19 of the 20 callbacks ReGameDLL references called (the 20th, `PM_Particle`, is unreachable); the other 10 are never referenced. Gaps listed with reasons, confirmed vs assumed |
+| Hidden counters | `experiments/s05-hidden-counters/`: the model for `rgStuckCheckTime` and `iSkipStep` predicts every recorded use (1,283 stuck checks, 16 wading steps); the time must be rounded to `float`. S2 verification plan in `docs/pmove-format.md` |
+| Floating point | `docs/float-determinism.md`: ReGameDLL and the engine compute on x87 (verified with the build flags in GCC 12.2); differences to Rust listed; strict comparison kept, an SSE reference build and a diagnostic mode planned for S2 |
+| Git hygiene | the 42 changed or new files are source, docs and scenarios only (largest 36 KB); `scripts/hygiene.sh` clean on them (checked through a temporary index) and on all tracked files; `private/`, `e2e/s05/out/`, `e2e/a0/{out,work}/`, `target/`, experiment outputs confirmed ignored |
+| Observation | headless browsers slow down after firing and are OOM-killed (or hang) after 2-3 minutes; server unaffected. `docs/headless-browser-memory.md`. Harness hardened (driver deadline, named containers) |
 
 ## Stage A0 progress (`BUILD-PLAN.md` section 7, results in `docs/a0-results.md`)
 | Task | State | Commit |
@@ -52,8 +76,10 @@ Done, in order:
    `Content-Encoding`. Not yet done: a browser session against `<assets-host>`.
 
 ## Waiting on you
-Your sign-off on A0. Everything is committed (this repo and the fork clone). The session 5 Cloudflare items are settled: R2 is
-done under D9; the production-tunnel hold and `do-tick-jitter` stay dropped (D8).
+1. Your review of S0.5 (including the coverage work) and the go-ahead to commit it.
+2. For S2, when we get there: approval to build an **SSE reference build** of ReGameDLL (same source, `-mfpmath=sse -msse2`; a
+   second image built in this repo, the fork untouched), so strict comparisons can separate logic errors from x87 precision
+   (`docs/float-determinism.md`).
 
 ## Session 6 (2026-12-07)
 - Progress review, then **D8** (see Decisions). `BUILD-PLAN.md`: D8 added to section 12, S6b struck, A0.5 rewritten as local.
@@ -73,7 +99,12 @@ done under D9; the production-tunnel hold and `do-tick-jitter` stay dropped (D8)
   123 `valve`, 2 root `.so`; by type 299 wav, 142 mdl, 76 spr, 40 txt, 38 tga, 31 wad, 4 so, 2 gam, 2 ttf, 1 bsp, ...).
   The base list must use files with bytes read > 0 (or the hook must record read-mode opens only).
 
-## Decisions recorded this session
+## Decisions recorded in session 7
+- D12 (2026-12-07): S0.5 records every world query in a versioned format; replay later, in S2, alongside map-based tests (`BUILD-PLAN.md` section 12).
+- D13 (2026-12-07): record-and-replay architecture and the three world-query backends approved; movement coverage gaps closed
+  before S0.5 ends, replay and any Rust movement or collision code stay in S2 (`BUILD-PLAN.md` section 12).
+
+## Decisions recorded in session 6
 - **D10 (2026-12-07, your decision):** keep `stored: gzip` (answers A0's "ask before continuing"): 59.3 MB instead of 97 MB on
   a first `de_dust2` visit, and the CDN does not compress these types by default.
 - **D11 (2026-12-07, your decision):** the game page for the **Rust version** will be hosted on `<site-origin>` in the project
@@ -112,11 +143,14 @@ Earlier (session 5 and before):
 - `scripts/cargo.sh`: cargo in `rust:1-bookworm` as your user, offline unless `NET=1`.
 - `scripts/a0-hosting.sh`: A0.5 Cloudflare/R2 setup, staging, upload and checks; you run it, with an env file outside the repo.
 - `csrs-assets serve` (D8): local stand-in for R2 + CDN. `e2e/a0/`: the local end-to-end harness (session 6).
+- `scripts/build-spy.sh` (S0.5): builds `crates/csrs-spy` for i686 in a local image `csrs-rust-i686` (rust:1-bookworm plus
+  `gcc-multilib` and the i686 target), offline, as your user. `e2e/s05/run.sh`: the scripted spy session.
 - `scripts/hygiene.sh`: checks staged changes. Private patterns go in the gitignored `private/hygiene-patterns.txt`, created
   locally with your hostname.
 
 ## Machine state created by this study and stage
-- Docker images: `rust:1-bookworm` (2.24 GB, kept), `python:3.12-slim` (179 MB, pulled for the A0.4 schema check; you will remove it), **`mcr.microsoft.com/playwright:v1.65.1-noble` (3.67 GB, pulled for A0.0;
+- Docker images: `csrs-rust-i686` (S0.5 build image, local only, built from `crates/csrs-spy/build-image.Dockerfile`; remove
+  with `docker rmi csrs-rust-i686`), `rust:1-bookworm` (2.24 GB, kept), `python:3.12-slim` (179 MB, pulled for the A0.4 schema check; you will remove it), **`mcr.microsoft.com/playwright:v1.65.1-noble` (3.67 GB, pulled for A0.0;
   keep for A0.6-A0.8 browser checks, or remove with `docker rmi`)**. No containers, volumes or networks left
   (`csrs-a0-probe` was removed after each run).
 - Gitignored folders:
@@ -126,6 +160,12 @@ Earlier (session 5 and before):
     A0.4 `manifest.scan.json`, `manifest.sets.json` and `manifest.json` regenerated as format 1, `sets.log`.
   - `experiments/a0-signon-timeout/work/`: a client copy and the Playwright driver, about 37 MB.
   - `experiments/a0-signon-timeout/out/`: probe logs.
+  - `private/s05/session4/`: the S0.5 corpus of run 4 (golden messages, v1 records; 21 MB). `private/s05/session5/`: run 5 with
+    the v2 world-query stream (65 MB). Both contain game data (texture names, `materials.txt` lines): never commit.
+  - `e2e/s05/out/` (S0.5 runs: spy output, server and client logs, Chromium profiles with cached game data: never commit).
+    Coverage sessions `cov-basics`, `cov-ladders`, `cov-oilrig`, `cov-shallow-water` (about 170 MB together; game data inside:
+    never commit). Their coverage reports (counts only) are in `target/cov/`.
+  - `private/s05/maps/`: per-map counts and boxes of ladders, water and movers, read from the local map files (game data).
   - `e2e/a0/work/` (client copy, zip.js, Playwright, about 37 MB) and `e2e/a0/out/` (run logs and the Chromium profile, which
     caches game data: never commit; delete with `rm -rf e2e/a0/out`).
   - `private/csjs-fork/`: a clone of the fork, branch `a0-loader` (the A0.6 loader work). `~/code/csjs` itself is untouched.
@@ -141,8 +181,9 @@ Earlier (session 5 and before):
   `0a99082` (parent `16f4dbc`). The fork is a clean `main` at `0a99082`. This repo still only reads it.
 
 ## Next
-1. Your sign-off on A0. Optional, your action: bring the `a0-loader` branch into `~/code/csjs` (see "Handing over the loader").
-2. S0.5 spy shim (`BUILD-PLAN.md`), then S1.
+1. Commit S0.5 when you ask.
+2. Optional, your action: bring the `a0-loader` branch into `~/code/csjs` (see "Handing over the loader").
+3. Then S1.
 
 ## Handing over the loader
 The loader is on branch `a0-loader` of the clone `private/csjs-fork` (your fork's `main` plus 4 commits; `~/code/csjs` is not

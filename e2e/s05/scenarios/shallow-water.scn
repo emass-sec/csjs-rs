@@ -1,0 +1,28 @@
+# S0.5 coverage, de_aztec: shallow water (func_water volumes 20 units deep): entering from above, wading
+# (waterlevel 1: wading footsteps, which use the process-wide iSkipStep counter), and one placement inside the
+# riverbed (stuck against the world).
+player A 1
+0 mark drop into water 0
+0 A tp ent:func_water:0:top
+2 mark wade in water 0
+2 A move 250 0 0
+2 A turn 25
+9 A turn -25
+14 A turn 0
+14 A move 0 0 0
+14.5 mark stuck in the riverbed
+14.5 A tp ent:func_water:1:inside
+16.5 mark wade in water 2
+16.5 A tp ent:func_water:2:top
+17.5 A move 250 0 0
+17.5 A turn 30
+24 A move 130 0 0
+28 A move 0 0 0
+28 A turn 0
+28.5 mark water 3 and 4
+28.5 A tp ent:func_water:3:top
+29.5 A move 250 0 0
+32 A tp ent:func_water:4:top
+33 A move 250 0 0
+33 A turn -40
+38 end

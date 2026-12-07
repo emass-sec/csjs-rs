@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! S0.5 spy shim (BUILD-PLAN.md, stage S0.5). The engine loads this library in place of the game
+//! library (`-dll`); it forwards every call to the real ReGameDLL and records:
+//! - the **census**: calls per `enginefuncs_t` slot (159 counting trampolines),
+//! - **user messages**: `pfnMessageBegin` / `pfnWrite*` / `pfnMessageEnd` payloads by name,
+//! - **`PM_Move` records** (format v1, `pmove.bin`): player state, command and move variables before and after each call,
+//! - **movement with world queries** (format v2, `pmove-v2.bin`, `pmq.rs`): every `PM_Init`/`PM_Move` call with its
+//!   entities and every callback (traces, contents, hulls, randomness, time, sounds, events) in order, plus client commands.
+//! - optionally, a **movement-coverage director** (`director.rs`): scripted fake players for targeted recordings.
+//!
+//! Output goes to `$CSRS_SPY_OUT` (default `/out`): `census.tsv`, `messages.jsonl`, `usermsgs.tsv`,
+//! `pmove.bin`, `pmove-v2.bin`, `spy.log`. The FFI layer is built for i686 Linux only; the recording logic is
+//! target-independent and unit-tested on the host.
+pub mod names;
+pub mod coverage;
+pub mod director;
+pub mod pmq;
+pub mod record;
+
+#[cfg(all(target_arch = "x86", target_os = "linux"))]
+mod ffi;
+#[cfg(all(target_arch = "x86", target_os = "linux"))]
+mod ffi_pm;
+#[cfg(all(target_arch = "x86", target_os = "linux"))]
+mod ffi_director;

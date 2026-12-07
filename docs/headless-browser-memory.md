@@ -1,0 +1,77 @@
+# Headless browser: slowdown and memory growth after firing (open issue)
+
+Status: **observed** (measured in the S0.5 runs on 2026-12-07); **cause unknown** (no hypothesis tested yet).
+Affects: the e2e harness (`e2e/a0/drive.mjs`, `e2e/s05/run.sh`): headless Chromium in the
+`mcr.microsoft.com/playwright:v1.65.1-noble` image, the fork's browser client, two clients on one machine (4 cores, 11 GiB).
+It does not affect the server: game state, messages and movement records stay correct (`docs/s05-results.md`).
+
+## What happens
+
+In every S0.5 run where the players fired, the same pattern appears:
+1. All scripted input runs on schedule until a player first holds the fire button.
+2. After that, each Playwright input call takes longer and longer. Each call returns only when the page has handled the event, so the
+   delay is in the page. See the run 4 timings below.
+3. The browser's memory grows until the container's memory limit is reached. The kernel's cgroup OOM killer then stops the Chrome
+   process (`Memory cgroup out of memory: Killed process ... (chrome-headless)` in `journalctl -k`). The process killed each time held
+   **3.1 to 3.7 GB of anonymous memory** (`anon-rss`): the page's own heap, not the GPU or browser process.
+4. The client disconnects. The server drops it normally.
+5. Variant seen in run 5: the page stops responding but its browser is not killed, and the Playwright call never returns. The script
+   then waits until its outer timeout. Fixed in the harness: `drive.mjs` takes a `DEADLINE` and exits by itself, and `e2e/s05/run.sh`
+   names the browser containers and stops them on any exit.
+
+Run 4, terrorist client (seconds since page load, start of each action; the planned durations are in the action names):
+
+| action | started | gap to next | planned |
+|---|---:|---:|---:|
+| `hold:KeyA:2` | 44.2 | 2.1 | 2 |
+| `mouse:2` (fire) | 46.3 | 3.2 | 2 |
+| `hold:KeyS:2` | 49.5 | 7.4 | 2 |
+| `hold:KeyD:2` | 56.9 | 14.7 | 2 |
+| `mouse:1` (fire) | 71.6 | 26.3 | 1 |
+| `key:KeyR` (reload) | 97.9 | 54.0 | ~1 |
+| `wait:3` | 151.9 | 3.0 | 3 |
+
+The counter-terrorist client in the same run looks the same (fire at 46.0, reload key at 122.0, next action at 192.8). Run 3 matches
+too.
+
+## Evidence it is tied to input or firing, not to session length
+
+- Run 1: no input reached the game (`docs/s05-results.md`, run history). Both browsers stayed connected for more than 3 minutes,
+  with no slowdown and no kill.
+- Runs 2-5: every run with firing slowed down after the first shot, and was killed (or hung, run 5) 2-3 minutes later.
+- A0 runs (`docs/a0-results.md`): single-browser visits without input, up to 60 s in game, peaked at about 1.9 GiB.
+- `fps_max 30` (applied in runs 4-5, confirmed by the server accepting it) did not change the pattern.
+
+| Run | Memory limit per browser | OOM kills | Killed process anon-rss |
+|---|---|---:|---|
+| 2 | 4 GiB | 2 | 3.29 GB, 3.10 GB (plus one small helper process) |
+| 3 | 4.5 GiB | 2 | 3.67 GB, 3.73 GB |
+| 4 | 4.5 GiB | 2 | 3.72 GB, 3.69 GB |
+| 5 | 4.5 GiB | 1 (plus one small helper process) | 3.69 GB; the other browser **hung** instead: its `mouse:3` input call never returned |
+
+(Kills counted from `journalctl -k` by time window. The kernel log does not name the container, so the run is matched by time.)
+
+## Possible causes (inferred, none tested)
+
+- Weapon effects in the WebGL renderer under software rendering (SwiftShader in headless Chromium): decals, muzzle flashes, temporary
+  entities, each allocating textures or buffers that are not freed.
+- Sound: each shot starts a sound. With no audio device, a Web Audio path could queue buffers that never play out.
+- A leak in the client's JavaScript glue that only fast, repeated events trigger (input events, sound starts, console traffic).
+- Pointer lock or mouse events in headless mode: the mouse button is the first non-keyboard input in the script.
+
+## How to narrow it down (not done; a separate task)
+
+1. Same script, one browser, with Chrome's heap and performance tools attached, as the `anon-rss` growth would show there.
+2. Firing with sound muted (`volume 0` or the engine's no-sound option), then with decals off, then with a headed browser using the
+   real GPU.
+3. Holding a movement key for the same time, without firing, to see whether any input does it or only firing.
+4. The same actions in a normal desktop browser on the public build, to see whether real players are affected.
+
+## Impact and workaround
+
+- It did not block S0.5. The movement coverage sessions C1-C4 use no browser: the spy's director drives fake players on the server
+  (`docs/movement-coverage.md`). The defect stays open as its own item.
+- S0.5 is complete despite this. The runs end with the kills, but by then the scripted actions and three timed rounds are already
+  recorded.
+- Later stages that need long headless sessions with firing (S1 checks, S4 "no prediction errors in 10 min") must fix or avoid this
+  first. Today's workaround is short runs with a memory limit per browser, so the machine stays usable.

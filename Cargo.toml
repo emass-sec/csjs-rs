@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 [workspace]
 resolver = "2"
-members = ["crates/csrs-assets"]
+members = ["crates/csrs-assets", "crates/csrs-spy"]
 # The study's experiments are standalone packages with their own lockfiles.
 exclude = ["experiments"]
 

@@ -137,3 +137,45 @@ Repo metadata (license, created, pushed, size, default branch), commit counts, r
   baseline) and with the Rust stub.
 - `node:22-slim` (pulled this session): `experiments/do-tick-jitter` under `wrangler dev` (wrangler 4 and ca-certificates inside
   the container). No Cloudflare account used.
+
+## Read and run for S0.5 (spy shim and world queries), 2026-12-07
+Local, read-only; fork `~/code/csjs` at `16f4dbc` plus your `0a99082` (only `server.cfg`).
+- Engine (`game/engine/`): `engine/eiface.h:104-285`, `:411-493` (slot names, extracted mechanically to `crates/csrs-spy/src/names.rs`);
+  `engine/server/sv_game.c:1064`, `:2520-2600` (`pfnMessageBegin`), `:2597-2700` (`pfnMessageEnd`), `:2717-2830` (`pfnWrite*`),
+  `:3448`, `:3498`; `engine/common/net_buffer.c:441-500`; `engine/common/protocol.h:45`, `:59-61`, `:82`, `:125`;
+  `engine/common/common.h:136`; `engine/common/host.c:225-235`, `:395-422`; `engine/client/parse/cl_parse.c:2295-2350`;
+  `engine/client/console.c:1790-1825`; `engine/client/dll_int/cl_gameui.c:33-62`; `common/const.h:643-656`;
+  `common/com_model.h:305-403`; `common/enginefeatures.h:20-35`; `pm_shared/pm_defs.h` (whole, 160-216 in detail).
+  Layouts measured with clang against these headers by `crates/csrs-spy/layout/run.sh` (nothing compiled from them runs).
+- ReGameDLL (`game/cs16-client/3rdparty/ReGameDLL_CS/regamedll/`): `dlls/client.cpp:148-177`, `:3368-3385`;
+  `dlls/player.cpp:1922-1926`, `:2554`, `:3400-3418`, `:3927`, `:4590-4600`, `:6704`, `:7580-7595`; `dlls/weapons.cpp:1381-1383`;
+  `dlls/API/CSPlayer.cpp:545-580`; `public/regamedll/API/CSPlayer.h:51-58`, `:160-195`; `pm_shared/pm_defs.h:94-116`;
+  `pm_shared/pm_shared.cpp` (call sites of every `pmove->` callback; lines 1-20, 68-80, 173-260, 1695-1780, 2001-2370, 2600-2960, 3566-3575).
+- `server/Dockerfile:24-31`, `:79`, `:92` (which source the image's `cs_server.so` comes from).
+- `website/public/valve.zip`: `cstrike/gfx/shell/kb_def.lst` (default key bindings), read with `unzip -p`.
+- `website/public/game-data/cstrike/maps/*.bsp`: `grep -c func_ladder` on seven maps (entity-lump text only).
+- Run: `csjs-public-server` (unmodified) with `-dll` the spy, on an internal Docker network, five scripted sessions plus two load
+  tests; `mcr.microsoft.com/playwright:v1.65.1-noble` (the A0 harness); `csrs-rust-i686` (local build image: `rust:1-bookworm`
+  plus `gcc-multilib` and the i686 target); `rust:1-bookworm` with clang and `libc6-dev-i386` for the layout measurement.
+  `journalctl -k` for the OOM kills.
+
+## Read and run for the S0.5 coverage sessions, 2026-12-07
+Local, read-only; same fork state as above.
+- Engine: `engine/server/sv_game.c:1467-1490` (`FindEntityByString` returns the world when nothing matches), `:1908-1915`
+  (`pfnSetOrigin`), `:2130` (`pfnTraceHull`), `:3785-3820` (`pfnRunPlayerMove` runs `SV_RunCmd`); `engine/server/sv_client.c:533-585`
+  (`SV_FakeConnect`), `:1930-1977` (cheat checks), `:2580-2910` (`ent_fire`, `ent_create`), `:3060-3100` (client command table);
+  `engine/server/sv_pmove.c:495-530` (base velocity, `SV_SetupPMove`), `:549` (`onground` reset), `:599`, `:632-639`;
+  `engine/server/sv_phys.c:170-172`, `:488`; `engine/common/host.c:195` (`sys_ticrate`); `scripts/waifulib/compiler_optimizations.py:60-95`, `:185-215`.
+- ReGameDLL: `pm_shared/pm_shared.cpp:165-290` (`PM_PlayStepSound`, `iSkipStep`), `:340`, `:1600-1660` (`PM_CategorizePosition`),
+  `:1711-1815` (`PM_CheckStuck`), `:2218-2300` (`PM_LadderMove`), `:2590-2610` (`PM_PreventMegaBunnyJumping`), `:2680-2760` (`PM_Jump`),
+  `:2890-2920` (`PM_CheckFalling`), `:3125-3380` (`PM_PlayerMove`); `pm_shared/pm_shared.h:56-74`; `pm_shared/pm_debug.cpp` (callers of
+  `PM_Particle`); `common/mathlib.h:28-40`; `common/const.h:57-82`; `public/strtools.h:103`; `CMakeLists.txt:49-125`;
+  `dlls/client.cpp:3395-3450` (`jointeam`, `joinclass`); `dlls/player.cpp` (`JoiningThink`); `dlls/util.cpp:1661-1692`
+  (`UTIL_AreBotsAllowed`); `dlls/game.cpp:486`; `dlls/multiplay_gamerules.cpp:505-520`; `dlls/bot/cs_bot_init.cpp:31-100`, `:335-360`;
+  `dlls/bot/cs_bot_manager.cpp:262-275`, `:1331-1365`; `game_shared/bot/bot.cpp:60-84`, `:257-300`; `game_shared/bot/bot.h:34`, `:55-80`.
+- `server/Dockerfile:1-31` (build stages and flags).
+- Map files (`website/public/game-data/cstrike/maps/*.bsp`): entity lump, model lump and leaf contents read by local scripts for
+  ladder, water and mover counts and boxes; output only in `private/s05/maps/` (gitignored).
+- Run: `csjs-public-server` (unmodified) with `-dll` the spy and `CSRS_SPY_SCENARIO`, no network, maps `de_dust2`, `de_nuke`,
+  `as_oilrig`, `de_aztec` (sessions C1-C4), plus probes on `de_torn` and `de_survivor`; `csrs-rust-i686` for
+  `gcc -dM -E` and `gcc -Q --help=target` (GCC 12.2.0, Debian bookworm) and the layout measurement.
