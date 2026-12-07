@@ -21,8 +21,8 @@ The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your 
 | A0.4 manifest format 1 | done: `schema/manifest-v1.schema.json`, `build` field, `stored`/`stored_size` optional; 42 tests; checked with Python `jsonschema` | `792e8e0` |
 | A0.5 hosting (R2, parked by D8) | `docs/a0-hosting.md` plan and commands; `stage` command (45 tests; real dry run 4,887 objects, 0 mismatches). Committed, **parked** (not deleted); owner actions not run | `d699182` |
 | A0.5 local hosting (D8) | `csrs-assets serve`: serves the staged `a/` and `m/` keys with the R2 plan's headers plus CORS, logs each request with bytes sent; 52 tests (45 + 7: serve over loopback, `apply_base`) | uncommitted |
-| A0.6 loader | fork clone `private/csjs-fork`, branch `a0-loader`: `asset-store.ts` (IndexedDB by SHA-256, LRU that never evicts base/global), `manifest-assets.ts`, `server-info.ts` (`info` query to prefetch the server's map), wiring in `client.ts`/`persistence.ts`, website asset URL setting; client tests 62/62 (51 + 11). Browser end-to-end not yet run | uncommitted (fork clone) |
-| A0.7 base set | `csrs-assets` `base` step (`sets.rs`: folds a recorded client-only list into `sets.base`); harness `e2e/a0/` written. First `run.sh trace` crashed the session (see below); **re-run with a 5 GiB browser cap passed**: playable at 28.1 s on `de_dust2`, 639 files / 117,207,295 B read. Base list not yet built | uncommitted |
+| A0.6 loader | fork clone `private/csjs-fork`, branch `a0-loader`: `asset-store.ts` (IndexedDB by SHA-256, LRU that never evicts base/global), `manifest-assets.ts`, `server-info.ts` (`info` query to prefetch the server's map), wiring in `client.ts`/`persistence.ts`, website asset URL setting. Mixed-case font name bug found in the browser run and fixed; client tests 63/63. **`run.sh visits` passes**: first visit 59.3 MB / 14.0 s vs `valve.zip` 421.9 MB / 28.1 s; second visit 0 B; `changelevel cs_office` 40 files / 8.9 MB, exactly as predicted; corrupted entry re-fetched | fork `f6672d2` + fix |
+| A0.7 base set | `csrs-assets` `base` step (`sets.rs`: folds a recorded client-only list into `sets.base`); harness `e2e/a0/` written. First `run.sh trace` crashed the session (see below); **re-run with a 5 GiB browser cap passed**: playable at 28.1 s on `de_dust2`, 639 files / 117,207,295 B read. **Base set built: 124 files, 6.5 MB** (map WADs the engine only indexes excluded; `a0-results.md`) | uncommitted |
 | A0.8 | not started | |
 
 ## Waiting on you
@@ -106,9 +106,10 @@ Earlier (session 5 and before):
   `0a99082` (parent `16f4dbc`). The fork is a clean `main` at `0a99082`. This repo still only reads it.
 
 ## Next
-1. A0.7: from `out/trace/trace.jsonl`, take files with bytes read > 0, subtract the `de_dust2` map set and `global`, review the
-   list, then fold it in with the `base` step. Consider a second trace on another map (e.g. `cs_office`) to check the list is map-independent.
-2. `csrs-assets` release build (the binary in `target/release` predates `serve`), stage, then `run.sh visits` and
-   `run.sh fallback-zip`: first visit, second visit, changelevel, corrupted cache entry, asset server down.
-3. Key checks once more with the 60 s config (see Decisions). Record results in `docs/a0-results.md`.
+1. `run.sh fallback-zip` (asset server down), and the key checks once more with the 60 s config (see Decisions).
+2. Add the 6 shell-casing sounds the server precaches to `global`, or let `sets` take the server precache list into account.
+3. A second trace on another map (e.g. `cs_office`) to confirm the base list doesn't depend on the map.
+4. **R2 hosting is back on the table** (owner, 2026-12-07: Cloudflare CLI access granted, Cloudflare allowed with consent).
+   Waiting on: a completed `cf auth login`, and the choice between Terraform (needs its own API token) and the `cf` CLI.
+   The account and zone identifiers stay out of the repo (`private/hygiene-patterns.txt` updated).
 

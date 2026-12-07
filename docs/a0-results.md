@@ -246,3 +246,52 @@ with **476 resources** for `de_dust2`.
   were deleted afterwards.
 - **Effort:** A0.5 preparation about 2 hours [measured]. Your part (sections 2-4 and 6-7 of the plan) is a guess of 1-2 hours.
 
+
+## A0.5 local, A0.6 loader, A0.7 base set: local end-to-end (2026-12-07, session 6)
+Local only by D8 (the R2 hosting may come back; see `STATUS.md`). Harness: `e2e/a0/run.sh` runs the unmodified
+`csjs-public-server:latest` (180 s timeout), `csrs-assets serve` on a staged tree, and headless Chromium (Playwright image,
+memory capped at 5 GiB) on an `--internal` Docker network. Client: fork clone branch `a0-loader`. All numbers [verified: ran].
+
+### A0.7 base-set trace (`run.sh trace`, archive path, `de_dust2`)
+- Playable at 28.1 s with `valve.zip` (421,881,826 B). The trace hook saw 5,101 opens. About 4,460 of them are the archive
+  being written into `/rodir`, with 0 bytes read. **639 files were read** (117,207,295 B).
+- 469 of the 639 are already in `global`, 18 are in the `de_dust2` map set, and 5 are client build files, not assets (the two
+  `cl_dlls` `.so` files, `filesystem_stdio.so`, `libref_gles3compat.so`, `cstrike.rc`). That leaves 147 candidates.
+- **27 of the candidates are WADs the engine only indexes**: 326 KB read of 69 MB. Xash3D mounts every `*.wad` it finds in
+  a game directory as an archive at startup and reads its directory (`filesystem/searchpath.c:139-160` and `:200-220`). So
+  WADs a map doesn't name stay in the map sets (from the BSP `wad` key). The exceptions are `decals.wad`, because
+  `Host_InitDecals` looks decals up in it on every map (`engine/common/host.c:584-592`), and `cached.wad`, whose `cstrike`
+  copy had lumps read past its directory. Both are kept for `valve/` and `cstrike/`.
+- **Base set: 124 files, 6,508,080 B**: 120 files that were fully read (sprites, HUD and UI `.tga`, `resource/`, fonts,
+  `titles.txt`, models and sounds the client loads) plus the four WADs above. `csrs-assets base` applied it to the manifest:
+  0 overlap with `global`, 0 map-set entries moved. The list is in gitignored `private/base/base.txt`; the 23 excluded WADs
+  are in `private/base/excluded-wads.txt`.
+
+### Bug found and fixed in the A0.6 loader
+The first `visits` run fell back to `valve.zip` on every visit: `Invalid asset manifest: bad path
+"cstrike/gfx/fonts/FiraSans-Regular.ttf"`. The loader required lowercase names, but the packer keeps this one font name in
+the case the engine opens (`paths.rs`, `FONT_NAMES`). `resolve()` also lowercased engine paths before an exact lookup, so it
+could never find that file. Fix (fork `a0-loader`): refuse only case-insensitive duplicates, and resolve through a
+lowercased index. A regression test was added; client tests 63/63. The D6 fallback itself worked on every visit (playable,
+and the second visit read from the `/rodir` cache with 0 bytes downloaded).
+
+### `run.sh visits` after the fix (staged manifest with base; 4,887 objects, 407,712,337 B staged)
+| Visit | Objects | Bytes sent | Manifest requests | Playable | `valve.zip` |
+|---|---|---|---|---|---|
+| First, `de_dust2`, empty profile | 589 | 59,321,026 | 2 (1,071,959 B) | 14.0 s | not used |
+| Second, same profile | 0 | 0 | 1 (pointer, 94 B) | 11.5 s | not used |
+| `changelevel cs_office` during the visit | 40 | 8,939,792 | 1 | 12.0 s (before the change) | not used |
+| Corrupted cache entry (`valve/gfx.wad` overwritten in IndexedDB) | 0 from the server | 0 | 2 | 13.0 s | not used |
+
+- **First visit vs `valve.zip`:** 59.3 MB on the wire against 421.9 MB, and playable in 14.0 s against 28.1 s on the same
+  machine. The manifest predicts 583 unique objects (641 names, 59,286,250 B stored): all were sent. There were 6 extras:
+  the shell-casing sounds `cstrike/sound/player/pl_shell1.wav`, `valve/sound/player/pl_shell{2,3}.wav` and
+  `valve/sound/weapons/sshell{1,2,3}.wav` (34,776 B). They are in no set, so the server-precache fallback fetched them.
+  They are candidates for `global`.
+- **Map change:** exactly the 40 files the manifest predicts for `cs_office` minus what was already cached (8,939,792 B
+  stored); 0 missing, 0 extra. The server log confirms the map change. The client's re-entry after it isn't separately
+  logged, because the harness reports only the first `playable` event.
+- **Corrupted entry:** the loader detected the SHA-256 mismatch and fetched the file again. The asset server logged no
+  request, so the copy came from the browser's HTTP cache. That is expected with `immutable` content-addressed keys.
+- Every asset response was 200 (635 in total). There were no page errors and no other client errors.
+- **Not yet run:** `run.sh fallback-zip` (asset server down) and the 60 s timeout repeat (see Decisions in `STATUS.md`).
