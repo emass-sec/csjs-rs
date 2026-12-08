@@ -179,3 +179,28 @@ Local, read-only; same fork state as above.
 - Run: `csjs-public-server` (unmodified) with `-dll` the spy and `CSRS_SPY_SCENARIO`, no network, maps `de_dust2`, `de_nuke`,
   `as_oilrig`, `de_aztec` (sessions C1-C4), plus probes on `de_torn` and `de_survivor`; `csrs-rust-i686` for
   `gcc -dM -E` and `gcc -Q --help=target` (GCC 12.2.0, Debian bookworm) and the layout measurement.
+
+## Read, built and run for S2 references (D14), 2026-12-07
+
+- Build environment: `debian:bookworm-slim` with apt pinned to `https://snapshot.debian.org/archive/debian/20261128T000000Z/`
+  (and the matching `debian-security` snapshot), read 2026-12-07; GCC 12.2.0-14+deb12u1 (also read from the `.comment` strings of the
+  server image's `cs_server.so` and `xash`, which is reading section text, not disassembly).
+- Fork (`~/code/csjs`, read-only): `server/Dockerfile:1-31` (build commands copied by `scripts/build-ref.sh`);
+  ReGameDLL `CMakeLists.txt:73-75`, `:108-113` (flags); `regamedll/version/appversion.sh:121-124` (build date from `date`);
+  `public/strtools.h:85-105` (`Q_sin`, `Q_sqrt`); `common/mathlib.h:89-100` (`M_sqrt` overloads); `pm_shared/pm_math.cpp:18-30`
+  (`AngleVectors`); `pm_shared/pm_shared.cpp:385-396` (step sound threshold), `:2124`, `:2164` (duck completion), `:2695`,
+  `:3515-3541` (`PM_Move`); `pm_shared/pm_shared.h:61` (`TIME_TO_DUCK`); `dlls/cbase.cpp:275`, `:291` (`GetEntityAPI`, `GetEntityAPI2`);
+  `dlls/util.cpp:420-431` (`UTIL_PlayerByIndex`); `dlls/player.h:966`; `public/regamedll/API/CSPlayer.h:43-60`; `dlls/game.cpp:175-176`
+  (`mp_freezetime_duck`, `mp_freezetime_jump`).
+- Engine: `engine/common/pm_trace.c:849-864` (`PM_StuckTouch`); `engine/common/host.c:762` (`host_framerate` applies to single player
+  only); the waf verbose build log (flags of every compile command).
+- Client: `game/cs16-client/pm_shared/pm_shared.cpp:428`, `:1936`; `pm_shared/pm_shared.h:70`; `pm_shared/pm_math.cpp:1-24`;
+  `cl_dll/cdll_int.cpp:200-210` (`HUD_PlayerMoveInit`, `HUD_PlayerMove`).
+- Built: `scripts/build-ref.sh regamedll x87|sse2`, `engine x87|sse2`. The x87 builds are byte-identical to the image
+  (sha256 `32da0f80…`, `f6620f63…`); the SSE2 builds are `c60874df…` (ReGameDLL) and `ef17efa2…` (engine). Assembly from `-S` with
+  each compile command, counted by `refs/fp-census.py`.
+- Run: `scripts/pm-replay.sh` (x87 and SSE2 libraries on both sets of recordings); `e2e/s05/scenario.sh` with `GAMELIB=` the SSE2
+  library (`sse2-cov-*`), `REFERENCE=x87-original` (`x87-fpenv-basics`), and `REASK=` with the image engine and with `ENGINE=` the
+  SSE2 engine (`reask-*`). Outputs under `target/` and `e2e/s05/out/` (gitignored).
+- crates.io: `libm` 0.2.16 (fetched 2026-12-07 for `experiments/libm-parity/`; lockfile kept with the experiment). Run in
+  `csjs-public-server` against its glibc 2.36-9+deb12u14 (`libc6:i386`, read with `dpkg -l` in the image).

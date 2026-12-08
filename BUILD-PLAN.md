@@ -265,6 +265,14 @@ on four maps (`docs/movement-coverage.md`).
 
 ### S2. Rust pmove with a parity harness  (`crates/csrs-pmove`)
 
+**Status (2026-12-07): references and harness ready, no Rust movement code yet.** D14 answers task 1:
+- **Numerical baseline.** `csrs-pmove` uses IEEE semantics and is tested bit for bit against the **SSE2 reference build**.
+- **Diagnostic comparisons.** Results are also compared against the x87 original and, later, the wasm client.
+- **References.** `refs/README.md`.
+- **Measurements.** `docs/float-determinism.md`.
+- **Harness.** The harness of task 3 exists for the C library (`scripts/pm-replay.sh`). It uses the recorded world answers in
+  place of a compiled `pm_shared.cpp`.
+
 **Tasks**
 1. **First, check how the oracle's floats behave [proposal].** The browser client runs as wasm, where every `f32` operation is strict IEEE
    binary32. The i386 server build may use x87 intermediates unless it is built with SSE flags. Read the Dockerfile and build flags of both,
@@ -281,7 +289,8 @@ on four maps (`docs/movement-coverage.md`).
    6 blocks disagree. Record the decision.
 
 **Exit criteria**
-- 10,000+ recorded `usercmd_t` sequences produce **bit-identical** results in C and Rust every frame.
+- 10,000+ recorded `usercmd_t` sequences produce **bit-identical** results in C and Rust every frame. "C" means the SSE2 reference
+  and its recordings (D14). Against the x87 recordings, only the known divergences listed in `docs/pmove-format.md` may differ.
 - Swapped into the S1 library, the same 5-minute walk shows no rubber-banding.
 
 **Ask before continuing:** which pmove variant to treat as canonical; whether FMA contraction needed any compiler flags.
@@ -327,6 +336,8 @@ instrument the C engine first as the study recommends.
    Simulation time = tick count × interval; the wall clock is only for scheduling [verified design, `legacy-to-modern.md` rows 5 and 12].
 4. `csrs-bsp`: BSP v29/v30 parsing (evaluate `goldsrc-rs`), hulls and clipnodes, entity lump, vis, map CRC. Server-only: skip lighting and pixel data.
 5. `csrs-world`: traces (`pfnTraceLine`, `TraceHull`, `TraceModel`, `PointContents`), PVS (`SetFatPVS`, `CheckVisibility`), edict/entity storage.
+   Check the traces bit for bit against the **SSE2 engine reference**. The x87 engine answers about 2% of player traces
+   differently in the last bits (D14, `docs/float-determinism.md`).
 6. Implement `enginefuncs_t` in census order: the used slots first, the rest as logging stubs that fail loudly. Report coverage as "N of 159 implemented".
 7. Host the C-ABI game DLL (the 32-bit build loads i386 `cs_server.so` with `libloading`), keeping the 159/50/5 tables.
 8. Sign-on, snapshots (`svc_packetentities` and deltas against acknowledged frames), user messages, `clc_move` to `PM_Move`, reliable messages.
@@ -468,6 +479,7 @@ Update it at every stop. A session that crashes must be resumable from this file
 | D11 | Game page host (**decided 2026-12-07, owner**) | The Rust version's game page goes on `<site-origin>` in the project zone (already allowed by the asset CORS rules) |
 | D12 | S0.5 pmove record (**decided 2026-12-07, owner**) | Record every world query inside `PM_Init`/`PM_Move` (all `playermove_t` callbacks, their arguments, results and order, the entity lists, hull and surface information, randomness, time, side effects, game state carried between calls) in a versioned format (v2, `docs/pmove-format.md`), so movement can be tested deterministically without a BSP loader or collision engine and replay can detect divergence. v1 and the golden fixtures stay. Long term: interchangeable world-query backends (C engine through FFI, recorded replay, native Rust; `docs/world-query.md`). Replay is built in S2, and it does not replace map-based integration tests |
 | D13 | Movement coverage before closing S0.5 (**decided 2026-12-07, owner**) | Record-and-replay architecture and the three interchangeable world-query backends approved. Close the recording gaps first: a coverage matrix, short targeted sessions (no long headless sessions), v2 validated against v1, gaps listed as confirmed or assumed, floating-point differences documented (strict bit-for-bit comparison kept; numerical-divergence diagnostic mode planned for S2), the hidden-counter verification for S2 documented. Replay itself and any Rust movement or collision code stay in S2. Done: `docs/movement-coverage.md`, `docs/float-determinism.md`, `docs/pmove-format.md` |
+| D14 | Floating-point baseline for S2 (**decided 2026-12-07, owner**) | `csrs-pmove` adopts standard IEEE 754 semantics (no fast-math, no contraction, no x87 emulation unless testing shows a meaningful need), so that the native server and the wasm client can share one movement implementation. Three references are kept apart: the **x87 original** ReGameDLL (historical behaviour, all S0.5 goldens preserved), an **SSE2** ReGameDLL built with only the floating-point flags changed (strict bit-for-bit numerical target), and the **original wasm client** (prediction compatibility; parity with SSE2 not assumed until measured). Instructions and the run-time FP environment are verified, not assumed. Done: `refs/README.md`, `docs/float-determinism.md`, `scripts/build-ref.sh`, `scripts/pm-replay.sh` |
 
 ---
 
