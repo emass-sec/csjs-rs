@@ -1,0 +1,91 @@
+# Reference builds (S2)
+
+Three references define "correct" movement for the Rust port (decision D14, `BUILD-PLAN.md`):
+
+| Reference | What it is | Used for |
+|---|---|---|
+| **x87 original** | The server image's own `cs_server.so` and `xash`, unchanged | Historical server behaviour. All S0.5 golden recordings |
+| **SSE2** | The same source and build, with only the floating-point flags changed | Numerical parity of the Rust translation: strict bit-for-bit target for `csrs-pmove` |
+| **WebAssembly client** | The browser client's own movement code (`cs16-client/pm_shared/`), built with Emscripten | Client-side prediction. Parity with the SSE2 server is **not demonstrated** (`docs/float-determinism.md`) |
+
+Everything here is a local build from the fork's unmodified source (`~/code/csjs`, read-only). No binary, assembly
+file or recording is committed: they live in the gitignored `target/refs/` and `e2e/s05/out/`.
+
+## How they are built
+
+`scripts/build-ref.sh <regamedll|engine> <x87|sse2>`:
+
+- Build image `csrs-ref-build` (`build-image.Dockerfile`): the same base and packages as the build stage of the fork's
+  `server/Dockerfile`, with apt pinned to `snapshot.debian.org` at 2026-11-28 (the day the server image was built). The
+  live bookworm archive no longer resolves that package set (`linux-libc-dev:i386` is not installable, checked
+  2026-12-07). Compiler: GCC 12.2.0-14+deb12u1, the version recorded in both binaries' `.comment` strings.
+- The source is mounted read-only, copied inside the container to the path the server image used, and built with the
+  image's exact commands: CMake for ReGameDLL (`server/Dockerfile:22-31`), waf for the engine (`:8-20`). Offline.
+- `x87` adds nothing. `sse2` adds only `-mfpmath=sse -msse2 -ffp-contract=off -fno-fast-math` (`SSE2_FLAGS`).
+  `-ffp-contract=off` and `-fno-fast-math` restate defaults that matter: no contraction into fused multiply-add,
+  no value-changing optimisations.
+- ReGameDLL stamps its build time with `date` (`regamedll/version/appversion.sh:121-124`); a `date` wrapper in the
+  container returns the server image's build time, so builds are reproducible.
+
+## What was verified (2026-12-07)
+
+| Check | ReGameDLL | Engine |
+|---|---|---|
+| x87 control build equals the server image's binary | **byte-identical**, sha256 `32da0f80...` | **byte-identical**, sha256 `f6620f63...` |
+| SSE2 build | sha256 `c60874df...`; rebuilt, byte-identical | sha256 `ef17efa2...`; built three times, same hash |
+| Flags on every compile command | `compile_commands.json` | `waf build -v` log |
+| `__FLT_EVAL_METHOD__` with the build's flags | x87 2 (excess precision), SSE2 0 | x87 2, SSE2 0 |
+| `-mfpmath` / `-ffp-contract` | x87 387 / fast; SSE2 sse / off | x87 387; SSE2 sse |
+
+**Instructions.** `refs/fp-census.py` counts floating-point instructions in the compiler's own assembly output
+(`-S` with each file's exact compile command; nothing is disassembled):
+
+| Build | Files | x87 arithmetic | x87 load/store | SSE scalar | SSE packed | FMA | libm calls |
+|---|---|---:|---:|---:|---:|---:|---:|
+| ReGameDLL x87 | movement (`pm_shared.cpp`, `pm_math.cpp`, `pm_debug.cpp`) | 762 | 2,408 | 0 | 42 | 0 | 21 |
+| ReGameDLL SSE2 | movement | **0** | 55 | 772 | 42 | 0 | 21 |
+| ReGameDLL SSE2 | whole library (156 files) | **0** | 1,698 | 12,537 | 57 | 0 | 406 |
+| Engine x87 | collision and world queries (`pm_trace.c`, `pm_surface.c`, `sv_pmove.c`, `world.c`, `sv_world.c`, `sv_phys.c`, `mod_bmodel.c`, `xash3d_mathlib.c`) | 1,621 | 5,326 | 0 | 11 | 0 | 40 |
+| Engine SSE2 | same files | **0** | 43 | 1,648 | 11 | 0 | 40 |
+| Engine SSE2 | whole engine (220 files) | **0** | 151 | 3,612 | 93 | 0 | 96 |
+
+What the counts show:
+- The SSE2 builds have no x87 arithmetic at all. The remaining x87 loads and stores are the i386 calling convention:
+  a function returns `float` or `double` in an x87 register, so the value passes through it. These moves do not
+  change a value that is already `float` or `double`.
+- **The x87 builds are not purely x87.** With `-msse3` (ReGameDLL) or `-march=pentium-m` (engine), GCC vectorises a
+  few vector additions and multiplications into packed SSE (`addps`, `mulps`), which round every element to single
+  precision. Both builds have the same number of them (42 in the movement files).
+- The movement code calls the **single-precision** libm functions `sincosf`, `sqrtf`, `atan2f`, `acosf`, `powf` (and
+  `sqrt` once). Both builds call the same glibc in the same process, so libm adds no difference between them.
+- The x87 engine changes the x87 control word in place (`fnstcw` 2, `fldcw` 8 in the focus files), the usual GCC pattern
+  for float-to-integer truncation without SSE3's `fisttp` [inferred from the pattern], and restores it right after.
+- `cvtss2sd`/`mulsd` in the SSE2 movement code mark the places where the C source promotes `float` to `double`
+  (double constants such as `1000.0`). The Rust port must promote at exactly these places.
+
+**Floating-point environment at run time.** The spy records the x87 control word and MXCSR in every new recording
+(STREAM_INFO `fpenv` lines), and `pm-replay` reports its own. Live server, both libraries: `x87_cw=0x037f` (extended
+precision, round to nearest, exceptions masked), `mxcsr=0x1f80` (round to nearest, no flush-to-zero, no
+denormals-are-zero), unchanged for the whole session. Neither the engine nor ReGameDLL source changes it (no `fldcw`,
+`fesetround`, `_mm_setcsr` or similar outside compiler-generated truncation, checked with ripgrep).
+
+## Recordings
+
+`e2e/s05/scenario.sh` with `GAMELIB=`, `ENGINE=`, `REFERENCE=` (labels in `reference.txt` and STREAM_INFO):
+
+| Folder (`e2e/s05/out/`) | Reference | Contents |
+|---|---|---|
+| `cov-*`, `session*` | x87 original (unlabelled, recorded before labels existed) | S0.5 goldens, read-only, hashes in `private/s05/x87-goldens.sha256` |
+| `sse2-cov-basics`, `-ladders`, `-oilrig`, `-shallow-water` | `sse2` | the four coverage scenarios with the SSE2 library |
+| `x87-fpenv-basics` | `x87-original` | C1 again with the current spy, for the labels and the `fpenv` lines |
+| `reask-x87engine-*`, `reask-sse2engine-*` | `x87-original`, `x87-lib+sse2-engine` | re-ask sessions: the x87 recordings' world queries asked again through the image engine (0 of 148,512 differ) and the SSE2 engine (2,174 differ); `docs/float-determinism.md`, "Engine" |
+| `attempt1-reask-*` | as above | first attempt, superseded: models that appear only in the visible-entity list were not collected, so many calls were skipped |
+
+## Tools
+
+- `scripts/pm-replay.sh <lib|image> <pmove-v2.bin> <out-prefix>`: replays a recording through a library with the
+  recorded world answers (`crates/csrs-spy/src/bin/pm-replay.rs`). Strict result plus ULP and absolute-error diagnostics.
+- `REASK=<pmove-v2.bin> e2e/s05/scenario.sh ...`: asks a recording's world queries again through the running engine
+  (`crates/csrs-spy/src/ffi_reask.rs`); with `ENGINE=` another engine build.
+- `python3 -I refs/fp-census.py [--focus=...] target/refs/<build>/asm ...`: the instruction census.
+- `experiments/libm-parity/`: glibc's `sinf`/`cosf` against the Rust `libm` crate, exhaustively and on the recordings.

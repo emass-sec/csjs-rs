@@ -1,6 +1,36 @@
 # STATUS (resume point)
 
-Updated: 2026-12-07, session 7. **A0 signed off by you (2026-12-07). Stage S0.5 (spy shim) closed**, including D12 (every
+Updated: 2026-12-07, session 8. **S2 references built (D14), not committed.** S0.5 is committed and pushed (`59ac855` on
+`stage/a0`).
+
+Done this session:
+- **Reference builds.** x87 ReGameDLL and x87 engine rebuilt byte-identical to the server image. SSE2 builds of both, reproducible
+  (`refs/README.md`, `scripts/build-ref.sh`).
+- **Instruction census and run-time environment.** The SSE2 builds have no x87 arithmetic. The FP environment is recorded per
+  session.
+- **Recordings.** SSE2 recordings of C1-C4 (`sse2-cov-*`), plus a labelled x87 recording (`x87-fpenv-basics`). The S0.5 goldens are
+  unchanged: 17 of 17 hashes match `private/s05/x87-goldens.sha256`.
+- **Offline replay tool** (`scripts/pm-replay.sh`):
+  - each library on its own recordings: bit for bit;
+  - x87 against SSE2 with identical inputs: 6 path differences in 33,675 calls, at two thresholds (duck completion, footstep speed);
+    the rest is last-bit drift.
+- **Re-ask of world queries** (`docs/float-determinism.md`, "Engine"):
+  - the image engine reproduces 148,512 of 148,512 answers;
+  - the SSE2 engine differs in 2,174 traces, including 8 traces on de_aztec that hit a different surface;
+  - so collision needs its own SSE2 reference.
+- **`experiments/libm-parity/`.** glibc's `sinf`/`cosf` and the Rust `libm` crate differ by 1 ULP on about 0.1% of inputs. That
+  touches 0.56% of recorded commands. One shared `sinf`/`cosf` for native and wasm still has to be chosen and verified.
+- **Docs.** `docs/float-determinism.md` rewritten with the measurements. `docs/pmove-format.md`: replay status, `PM_StuckTouch`,
+  unrecorded freezetime cvars, known divergences. `docs/world-query.md`, `BUILD-PLAN.md` (S2 status, D14), `docs/sources.md`.
+
+Open:
+- **Client parity is not demonstrated.** Plan in `docs/float-determinism.md`, "Client". It needs Emscripten in a container.
+- **Free-run drift** (replayed state fed forward) is not measured.
+- **Math functions.** The `sinf`/`cosf` implementation for `csrs-pmove` is still to be chosen: a port of glibc's algorithm,
+  measured against glibc exhaustively, is the recommendation. `atan2f`, `acosf` and `powf` are not measured yet.
+- **SSE2 recordings with both SSE2 builds** (library and engine) are not made yet; they are one runner call each.
+
+Session 7 (2026-12-07): **A0 signed off by you (2026-12-07). Stage S0.5 (spy shim) closed**, including D12 (every
 world query in `PM_Move`, format v2) and D13 (movement coverage before closing): `docs/s05-results.md`, `docs/golden-messages.md`,
 `docs/pmove-format.md`, `docs/world-query.md`, `docs/movement-coverage.md`, `docs/float-determinism.md`; the headless-browser
 issue stays open as its own item in `docs/headless-browser-memory.md`. Not yet committed, branch `stage/a0`.
@@ -98,6 +128,10 @@ Done, in order:
   about 4,460 are the archive being written into `/rodir` (0 bytes read); **639 files were actually read** (514 `cstrike`,
   123 `valve`, 2 root `.so`; by type 299 wav, 142 mdl, 76 spr, 40 txt, 38 tga, 31 wad, 4 so, 2 gam, 2 ttf, 1 bsp, ...).
   The base list must use files with bytes read > 0 (or the hook must record read-mode opens only).
+
+## Decisions recorded in session 8
+- D14 (2026-12-07): IEEE floating point for `csrs-pmove`, three references (x87 original, SSE2, wasm client), strict bit-for-bit
+  against SSE2, no x87 emulation without a demonstrated need (`BUILD-PLAN.md` section 12, `docs/float-determinism.md`).
 
 ## Decisions recorded in session 7
 - D12 (2026-12-07): S0.5 records every world query in a versioned format; replay later, in S2, alongside map-based tests (`BUILD-PLAN.md` section 12).

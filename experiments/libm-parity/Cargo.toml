@@ -1,0 +1,21 @@
+[package]
+name = "libm-parity"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-or-later"
+
+[dependencies]
+libm = "0.2"
+csrs-spy = { path = "../../crates/csrs-spy" }
+
+[profile.release]
+opt-level = 3
+
+[[bin]]
+name = "libm-parity"
+path = "src/main.rs"
+
+[[bin]]
+name = "angle-vectors"
+path = "src/angle_vectors.rs"

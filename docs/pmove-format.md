@@ -160,7 +160,7 @@ the stream**.
   wading step, nothing for a skipped one, or another surface's sound (or the tile step's `RandomLong(0, 4)`, :251) for a step that
   is not wading.
 
-**Checked now (S0.5), without any movement code.** `experiments/s05-hidden-counters/check.py` rebuilds both counters from those bits
+**Checked in S0.5, without any movement code.** `experiments/s05-hidden-counters/check.py` rebuilds both counters from those bits
 and predicts every use in a stream:
 
 | Recording | Stuck checks | Predicted, time rounded to `float` | Predicted, time kept as `double` | Wading steps | Skip pattern mismatches |
@@ -187,9 +187,16 @@ comparison (`real_t` is `float` in this build; `docs/float-determinism.md`). The
 5. **Corpus gaps to close in S2**: a longer wading session with two players stepping in turn (the counter is shared); a stream with a
    map change inside one process (the counters must survive it); client-side recordings for index 1 of `rgStuckCheckTime`.
 
-## How a replay should use it (deferred to S2)
+**Verified by full replay (S2, 2026-12-07).** `pm-replay` runs each stream from its start, so the library rebuilds both counters
+itself. Before each call it compares the library's `rgStuckLast` with the recorded value (a difference would count as a logic
+difference, and is then resynchronised); there was none. The image's own library replays all five x87 recordings with 33,675 of
+33,675 calls identical, including every stuck check and footstep. The SSE2 library does the same on its four recordings (21,242 of
+21,242).
 
-This section describes the design only. The replay itself is built in S2, not now.
+## How a replay should use it
+
+Built in S2 for the C library (2026-12-07): `crates/csrs-spy/src/bin/pm-replay.rs`, run with `scripts/pm-replay.sh`. It follows the
+rules below for a `cs_server.so`; the Rust movement code will use the same recorded backend. Results: `docs/float-determinism.md`.
 
 - Run the movement code under test once per recorded call, **in stream order from the start of the stream**, starting from
   STATE_BEFORE and ENTITIES.
@@ -203,8 +210,23 @@ This section describes the design only. The replay itself is built in S2, not no
   ordinal, the expected and actual function and the first differing field. That is the divergence point.
 - At CALL_END, the backend checks that every expected query was consumed. It then compares the code's STATE_AFTER with the recorded
   one: player state, touch list.
-- Side effects are compared, not performed.
+- Side effects are compared, not performed, with one exception: `PM_StuckTouch` changes the struct. The engine's version
+  (`engine/common/pm_trace.c:849-864`) returns early if the entity is already in the touch list or the list is full. Otherwise it
+  copies the player's velocity into the trace's `deltavelocity`, sets its `ent` and appends the trace to the touch list. A backend must do the same, or the touch count after the call is wrong. `pm-replay` does.
+- **Inputs not in the recording.** The cvars `mp_freezetime_duck` and `mp_freezetime_jump` (`game.cpp:175-176`, default 1) are read
+  inside `PM_Move` (:2124, :2695). A replay assumes the defaults, which all recorded sessions used.
 
 Replay checks the movement code against the original. It does not test collision: the recorded answers come from the C engine's
 collision code. Map-based integration tests (the Rust collision engine and BSP loader against a real map, and finally the unmodified
 client) remain required. See `docs/world-query.md`.
+
+## Known divergences from the historical server
+
+Where the Rust movement code (IEEE arithmetic, the SSE2 reference) is **expected** to behave differently from the x87 server image.
+They were measured with identical inputs; the details are in `docs/float-determinism.md`. Strict tests run against the SSE2
+reference. Against x87 recordings, these calls are reported, not hidden.
+
+| Where | x87 server | IEEE / SSE2 | Seen in |
+|---|---|---|---|
+| `PM_Duck` completion, `flDuckTime / 1000.0 <= 1.0 - TIME_TO_DUCK` (:2164) at `flDuckTime == 600` | false: the duck completes one command later | true | C1 seq 1621, 4919, 7820; C2 seq 1309 |
+| `PM_UpdateStepSound`, `speed <= 150.0` (:395) when the extended-precision speed is just above 150 | normal step (300 ms) | slow step (400 ms) | C3 seq 2265, 2295 |

@@ -1,6 +1,6 @@
 # World queries: one interface, three backends (design)
 
-Status: **design** (recalled/inferred: not implemented), **approved by you 2026-12-07 (D13)**. Written 2026-12-07 with the S0.5 world-query recording
+Status: **design** (the Rust trait is not implemented; the replay backend and the re-ask check exist for the C code, S2), **approved by you 2026-12-07 (D13)**. Written 2026-12-07 with the S0.5 world-query recording
 (`docs/pmove-format.md`). What exists today: the recorder and the format (`crates/csrs-spy`). Everything below is for S2 and later.
 
 ## Why
@@ -36,7 +36,7 @@ pub trait World {
 pub trait Effects {                     // side effects: performed live, compared in replay
     fn play_sound(&mut self, s: &Sound);
     fn particle(&mut self, p: &Particle);
-    fn stuck_touch(&mut self, hitent: EntIndex, t: &Trace);
+    fn stuck_touch(&mut self, hitent: EntIndex, t: &Trace);   // also changes the move state, see the notes
     fn playback_event(&mut self, e: &Event);
 }
 
@@ -50,6 +50,9 @@ Notes:
 - The hull is an explicit argument. In C it is the implicit `usehull` field, which the recording keeps per query for exactly this reason.
 - Entity references are indices into the call's entity lists, never pointers. The recording stores pointers inside the lists as list
   and index.
+- `stuck_touch` is not only an effect: the engine appends the trace to the player's touch list (`engine/common/pm_trace.c:849-864`,
+  `docs/pmove-format.md`). Every backend, including replay, must change the move state the same way. Found when the first replay
+  reported a touch count of 0 where the recording had 1 (verified 2026-12-07).
 - `Entropy` keeps randomness and time out of the movement code. That is what makes a move replayable and a server testable.
 - The texture-type table (`materials.txt`) is plain data loaded at initialisation, not a world query. The Rust movement code takes it
   as a table. The recording keeps its hash and the lines read, so a test can check it has the same table.
@@ -67,6 +70,11 @@ The same recordings serve two purposes:
   question than ReGameDLL did.
 - **World under test, questions recorded.** The native collision backend answers the recorded questions. A divergence means the
   collision code answered differently than the C engine. This check does not need the movement code at all.
+
+The second use already runs against the C engine (`REASK=` in `e2e/s05/scenario.sh`, `crates/csrs-spy/src/ffi_reask.rs`). It asks
+the recorded questions again, either through the image's engine or through an SSE2 build of it. The image's engine gives identical
+answers. The SSE2 engine differs in the last bits of some traces. The native Rust collision code should therefore be compared bit
+for bit with the **SSE2 engine**, and with the x87 engine only for diagnosis (D14, `docs/float-determinism.md`).
 
 ## What replay is not
 
