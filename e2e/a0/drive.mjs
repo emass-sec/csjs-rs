@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // One visit in headless Chromium with a persistent profile (IndexedDB and HTTP cache
 // survive between visits). Env: VISIT (name), PROFILE (dir), QUERY (page query string),
-// ACTIONS (space-separated: wait:<s> key:<Key> hold:<Key>:<s> mouse:<s> (hold the left button)
+// ACTIONS (space-separated: wait:<s> key:<Key> hold:<Key>[+<Key>..]:<s> mouse:<s> (hold the left button)
 // cmd:<console command> (only works while the console is open) con:<console command> (opens the
 // in-game menu and the console, submits, closes both) mark:<text>; "_" in commands becomes a space unless the command contains "%", then it is URI-decoded),
+// shot:<name> (screenshot to /out/<name>.png), pred:<label> (prediction report so far, PREDICTION=1), mem:<label> (wasm memory sizes; PREDICTION=1 captures them),
 // STAY (seconds to stay after the actions), DEADLINE (hard stop in seconds), FIND (comma-separated file names to look for in the
 // browser's filesystem at the end, e.g. files the engine downloaded itself).
 // Asset bytes are counted in the browser (responses under the page's assets= URL), so runs
@@ -17,9 +18,19 @@ let zipBytes = 0;
 const server = await serve(8080, size => { zipBytes += size; out({ kind: "valve-zip-served", bytes: size }); });
 const context = await chromium.launchPersistentContext(process.env.PROFILE, {
   viewport: { width: 800, height: 600 },
-  args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
+  args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", ...(process.env.CHROME_LOG === "1" ? ["--enable-logging=stderr", "--v=0"] : [])],
 });
 const page = context.pages()[0] ?? await context.newPage();
+// PREDICTION=1: keep a handle on the wasm memory. This client build does not export HEAPU8 (reading it
+// aborts the engine), so the instance's exported memory is captured as the page instantiates it; the
+// client itself is not changed.
+if (process.env.PREDICTION === "1") await page.addInitScript(() => {
+  const mems = globalThis.__csrsMemories = [];
+  const keep = r => { const inst = r?.instance ?? r; for (const v of Object.values(inst?.exports ?? {})) if (v instanceof WebAssembly.Memory) mems.push(v); return r; };
+  const inst = WebAssembly.instantiate, stream = WebAssembly.instantiateStreaming;
+  WebAssembly.instantiate = function (...a) { return inst.apply(this, a).then(keep); };
+  if (stream) WebAssembly.instantiateStreaming = function (...a) { return stream.apply(this, a).then(keep); };
+});
 let playable = false, failed = false, playableCount = 0;
 const assetBase = new URLSearchParams(process.env.QUERY ?? "").get("assets");
 // Per URL: the bytes that came over the network (0 for responses served from the browser cache,
@@ -49,7 +60,7 @@ page.on("console", msg => {
   const text = msg.text();
   if (!text.startsWith("E2E ")) return;
   const ev = JSON.parse(text.slice(4));
-  if (ev.kind === "console" && !/asset|manifest|game files|valve\.zip|resource|cache|Evicted|download|SHA-256|map/i.test(ev.line)) return;
+  if (ev.kind === "console" && process.env.CONSOLE_ALL !== "1" && !/asset|manifest|game files|valve\.zip|resource|cache|Evicted|download|SHA-256|map/i.test(ev.line)) return;
   out(ev);
   if (ev.kind === "playable") { playable = true; playableCount++; }
   if (["error", "start-failed"].includes(ev.kind)) failed = true;
@@ -65,16 +76,114 @@ const started = Date.now();
 await page.goto(`http://localhost:8080/?${process.env.QUERY}`);
 while (!playable && !failed && Date.now() - started < 300_000) await sleep(0.5);
 out({ kind: "visit-playable", ok: playable, seconds: +((Date.now() - started) / 1000).toFixed(1) });
+// PREDICTION=1: record the client's prediction corrections (S1). With cl_showerror 1 and developer 1
+// the engine writes each one to an on-screen notify slot, not to the console log
+// (engine/client/dll_int/cl_pmove.c:211-222: slots 10-13 in turn, text "^1prediction error:^7 %.3f units"
+// above 0.5 units, "^3player teleported:^7 ..." above 64). The recorder finds those slots in the wasm heap
+// once the first line has been written (notify_t is 268 bytes: a 256-byte string, the float expiry time,
+// rgba, int; engine/client/console.c:133-139), then polls them every 10 ms. A slot whose expiry time
+// changed holds a new line. Lines written before the slots were found are lost, except the last four.
+async function startPredictionRecorder() {
+  await page.evaluate(() => {
+    const mem = globalThis.__csrsMemories?.at(-1);
+    const m = { get HEAPU8() { return new Uint8Array(mem.buffer); } };
+    if (!mem) throw new Error("no wasm memory captured");
+    const rec = globalThis.__csrsPred = { found: null, foundAt: null, scans: 0, events: [], lastExpire: new Map(), polls: 0, burst4: 0, frames: 0 };
+    const t0 = performance.now();
+    const SLOT = 268, line = /^\^([13])(prediction error|player teleported):\^7 ([0-9.]+) units/;
+    const text = (h, a) => { let e = a; while (e < a + 256 && h[e]) e++; return new TextDecoder().decode(h.subarray(a, e)); };
+    // Incremental scan: 4 MB per 20 ms tick, so the engine's frames are never held up; after a full
+    // pass without a hit, the next pass starts 5 s later. Time spent is recorded (scanMs, maxTickMs).
+    const CHUNK = 4 << 20;
+    let pos = 0;
+    rec.scanMs = 0; rec.maxTickMs = 0; rec.heapBytes = 0;
+    const tick = () => {
+      if (rec.found) return;
+      const s0 = performance.now();
+      const h = m.HEAPU8; rec.heapBytes = h.length;
+      const end = Math.min(h.length, pos + CHUNK);
+      const dv = new DataView(h.buffer);
+      const sub = h.subarray(pos, end); // bounded search: indexOf never runs past this chunk
+      for (let k = sub.indexOf(0x5e); k !== -1; k = sub.indexOf(0x5e, k + 1)) {
+        const i = pos + k;
+        if ((h[i + 1] === 0x31 || h[i + 1] === 0x33) && h[i + 2] === 0x70 && i + 260 < h.length) {
+          const x = dv.getFloat32(i + 256, true);
+          // A notify slot is followed by a plausible expiry time (engine seconds, a few ahead).
+          if (x > 0 && x < 1e6 && line.test(text(h, i))) {
+            const all = []; for (let j = -3; j <= 3; j++) all.push(i + j * SLOT);
+            rec.found = all; rec.foundAt = +((performance.now() - t0) / 1000).toFixed(1);
+            break;
+          }
+        }
+      }
+      const dt = performance.now() - s0; rec.scanMs += dt; rec.maxTickMs = Math.max(rec.maxTickMs, dt);
+      if (rec.found) return;
+      if (end >= h.length) { pos = 0; rec.scans++; setTimeout(tick, 5000); } else { pos = end; setTimeout(tick, 20); }
+    };
+    const poll = () => {
+      if (!rec.found) return;
+      const h = m.HEAPU8, dv = new DataView(h.buffer); rec.polls++;
+      let changed = 0;
+      for (const a of rec.found) {
+        const t = text(h, a), mm = line.exec(t);
+        if (!mm) continue;
+        const exp = dv.getFloat32(a + 256, true);
+        if (rec.lastExpire.get(a) === exp) continue;
+        rec.lastExpire.set(a, exp); changed++;
+        rec.events.push({ t: +((performance.now() - t0) / 1000).toFixed(2), kind: mm[1] === "1" ? "error" : "teleport", units: Number(mm[3]), expire: exp });
+      }
+      if (changed >= 4) rec.burst4++; // four new lines between two polls: some may have been overwritten
+    };
+    const frame = () => { rec.frames++; requestAnimationFrame(frame); }; requestAnimationFrame(frame);
+    setTimeout(tick, 20);
+    setInterval(poll, 10);
+  });
+}
+// pred:<label> reports the lines since the previous report (segment) and all lines so far (total).
+async function predictionReport() {
+  return page.evaluate(() => {
+    const r = globalThis.__csrsPred; if (!r) return { recorder: "absent" };
+    const stats = evs => {
+      const errs = evs.filter(e => e.kind === "error").map(e => e.units).sort((a, b) => a - b);
+      const q = p => errs.length ? errs[Math.min(errs.length - 1, Math.floor(p * errs.length))] : null;
+      return { errors: errs.length, teleports: evs.filter(e => e.kind === "teleport").length,
+        over1: errs.filter(u => u > 1).length, over4: errs.filter(u => u > 4).length, over16: errs.filter(u => u > 16).length,
+        p50: q(0.5), p95: q(0.95), max: errs.length ? errs[errs.length - 1] : null, sum: +errs.reduce((a, b) => a + b, 0).toFixed(3) };
+    };
+    const from = r.reported ?? 0; r.reported = r.events.length;
+    const framesFrom = r.framesReported ?? 0; r.framesReported = r.frames;
+    return { slotsFound: !!r.found, foundAt: r.foundAt, scans: r.scans, scanMs: Math.round(r.scanMs), maxTickMs: +r.maxTickMs.toFixed(1),
+      heapBytes: r.heapBytes, polls: r.polls, frames: r.frames, burst4: r.burst4,
+      segment: { frames: r.frames - framesFrom, ...stats(r.events.slice(from)), events: r.events.slice(from, from + 2000) },
+      total: stats(r.events) };
+  }).catch(e => ({ error: String(e) }));
+}
 if (playable) {
   await page.click("canvas").catch(() => undefined);
+  if (process.env.PREDICTION === "1") await startPredictionRecorder().catch(e => out({ kind: "prediction-recorder-failed", error: String(e) }));
   for (const action of (process.env.ACTIONS ?? "").split(" ").filter(Boolean)) {
     out({ kind: "action", action, at: +((Date.now() - started) / 1000).toFixed(1) });
     const [verb, ...rest] = action.split(":");
     const arg = rest.join(":");
     if (verb === "wait") await sleep(Number(arg));
     else if (verb === "key") { await page.keyboard.press(arg); await sleep(1); }
-    else if (verb === "hold") { const [key, s] = arg.split(":"); await page.keyboard.down(key); await sleep(Number(s)); await page.keyboard.up(key); }
+    else if (verb === "hold") { const [key, s] = arg.split(":"); const keys = key.split("+"); for (const k of keys) await page.keyboard.down(k); await sleep(Number(s)); for (const k of keys.reverse()) await page.keyboard.up(k); }
     else if (verb === "mark") out({ kind: "mark", text: arg.replaceAll("_", " ") });
+    else if (verb === "shot") await page.screenshot({ path: `/out/${arg}.png` }).catch(e => out({ kind: "shot-failed", error: String(e) }));
+    else if (verb === "mem") out({ kind: "mem", label: arg, ...(await page.evaluate(() => ({ wasm: (globalThis.__csrsMemories ?? []).map(m => m.buffer.byteLength), jsHeap: performance.memory?.usedJSHeapSize })).catch(e => ({ error: String(e) }))) });
+    else if (verb === "stack") {
+      // Debugging a hung page: pause it through the DevTools protocol and log the call stack (function names and
+      // script locations only), then resume.
+      const cdp = await context.newCDPSession(page);
+      const paused = new Promise(r => cdp.once("Debugger.paused", r));
+      await cdp.send("Debugger.enable");
+      await cdp.send("Debugger.pause");
+      const ev = await Promise.race([paused, sleep(20).then(() => null)]);
+      out({ kind: "stack", label: arg, frames: ev ? ev.callFrames.slice(0, 40).map(f => `${f.functionName || "?"} @${f.url.split("/").pop()}:${f.location.lineNumber}:${f.location.columnNumber}`) : "pause timed out" });
+      await cdp.send("Debugger.resume").catch(() => undefined);
+      await cdp.detach().catch(() => undefined);
+    }
+    else if (verb === "pred") out({ kind: "prediction", label: arg, ...(await predictionReport()) });
     else if (verb === "mouse") { await page.mouse.down(); await sleep(Number(arg)); await page.mouse.up(); }
     else if (verb === "cmd" || verb === "con") {
       // CSJS_ConsoleEdit does nothing while the console is closed (engine/client/console.c), so
@@ -95,6 +204,7 @@ if (playable) {
     if (failed) break;
   }
   await sleep(Number(process.env.STAY ?? 10));
+  if (process.env.PREDICTION === "1") out({ kind: "prediction", label: "end", ...(await predictionReport()) });
 }
 const find = (process.env.FIND ?? "").split(",").filter(Boolean);
 if (find.length) {

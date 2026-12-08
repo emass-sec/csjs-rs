@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-abi"
+version = "0.1.0"
+description = "The Xash3D engine <-> game-library C ABI as #[repr(C)] Rust types, with layout assertions (S1, D1)"
+edition.workspace = true
+license.workspace = true
+rust-version = "1.84"
+publish = false
+
+[dependencies]

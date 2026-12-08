@@ -52,6 +52,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "csrs-abi"
+version = "0.1.0"
+
+[[package]]
 name = "csrs-assets"
 version = "0.1.0"
 dependencies = [
@@ -62,6 +66,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "csrs-game-thin"
+version = "0.1.0"
+dependencies = [
+ "csrs-abi",
+ "csrs-pmove",
+]
+
+[[package]]
 name = "csrs-math"
 version = "0.1.0"
 
@@ -69,6 +81,7 @@ version = "0.1.0"
 name = "csrs-pmove"
 version = "0.1.0"
 dependencies = [
+ "csrs-abi",
  "csrs-math",
 ]
 
@@ -83,6 +96,7 @@ dependencies = [
 name = "csrs-spy"
 version = "0.1.0"
 dependencies = [
+ "csrs-abi",
  "csrs-pmove-dll",
  "serde_json",
  "sha2",

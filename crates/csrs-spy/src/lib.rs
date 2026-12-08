@@ -11,7 +11,7 @@
 //! Output goes to `$CSRS_SPY_OUT` (default `/out`): `census.tsv`, `messages.jsonl`, `usermsgs.tsv`,
 //! `pmove.bin`, `pmove-v2.bin`, `spy.log`. The FFI layer is built for i686 Linux only; the recording logic is
 //! target-independent and unit-tested on the host.
-pub mod names;
+pub use csrs_abi::names;
 pub mod compare;
 pub mod coverage;
 pub mod director;

@@ -75,3 +75,18 @@ too.
   recorded.
 - Later stages that need long headless sessions with firing (S1 checks, S4 "no prediction errors in 10 min") must fix or avoid this
   first. Today's workaround is short runs with a memory limit per browser, so the machine stays usable.
+
+## Addendum (S1, 2026-12-08): the same kill after a level change
+
+- **What happens.** After `changelevel`, the headless client stops producing frames 12-30 s later. The cgroup
+  out-of-memory killer then stops `chrome-headless`, with 1.9-2.3 GB anonymous memory in `journalctl -k`.
+- **Measured** [verified]:
+  - the wasm heap stays at 256 MB;
+  - JavaScript keeps answering while frames stop;
+  - a DevTools pause during the stall lands in an idle event listener, not in the engine;
+  - Chromium's own log shows nothing before the kill;
+  - a 7 GB cap only delays it.
+- **Not the game library.** It happens with the Rust library and with ReGameDLL (`e2e/s1/out/mapchange-*`,
+  `docs/s1-results.md`). The ReGameDLL client survived a 45 s wait only while it sat in the team menu.
+- **Cause still unknown.** The growth is outside the wasm heap, in the renderer or GPU (SwiftShader) side [inferred].
+- **Workaround in `e2e/s1/run.sh`.** Move right after the change (about 10 s of movement on the second map).

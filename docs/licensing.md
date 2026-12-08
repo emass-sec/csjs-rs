@@ -155,14 +155,21 @@ The CSJS fork vendors ReGameDLL in `game/cs16-client/3rdparty/ReGameDLL_CS` with
    - It falls under the "mirrors HLSDK interface structures" paragraph of NOTICE (Valve SDK terms), plus GPL-3.0-or-later
      for the two Xash3D headers whose layouts it uses (`physint.h`'s physics interface, and `cvardef.h`'s `cvar_t`).
      GPL-3.0-or-later is this repo's licence anyway.
-5. **What is easier [inferred].** Files with no Valve or Quake ancestry are clean MIT after the transition: ReGameDLL's
+5. **The S1 game library [inferred].** `crates/csrs-game-thin` follows ReGameDLL's `dlls/client.cpp`
+   (`AddToFullPack`, `CreateBaseline`, `UpdateClientData`, `GetHullBounds`, `SetupVisibility`), the spawn fields of
+   `player.cpp` and the light styles of `world.cpp` closely. It is treated like `csrs-pmove`: derived from code of
+   Valve ancestry, under the SDK's free-distribution condition, named in NOTICE. File headers [verified, read
+   2026-12-08]: `player.cpp` carries the GPL-2.0-or-later header with the Half-Life exception (`player.cpp:1-27`);
+   `client.cpp` and `world.cpp` carry no licence header, like `pm_shared.cpp`, so ReGameDLL's MIT LICENSE plus the
+   SDK terms are what applies to them.
+6. **What is easier [inferred].** Files with no Valve or Quake ancestry are clean MIT after the transition: ReGameDLL's
    own additions, such as its API layer, `REGAMEDLL_ADD` features and later contributors' fixes. The rules code in
    `dlls/` mostly descends from Valve's CS, as `pm_shared.cpp` does, so the same constraint will apply to S5.
 
 ### Attribution actions taken (2026-12-08)
 
 - `NOTICE`, "Derived code": now names the upstream commit range, the GPL-2.0-or-later headers of the movement headers,
-  the reverse-engineering provenance, and `csrs-abi`.
+  the reverse-engineering provenance, `csrs-abi` and `csrs-game-thin` (S1).
 - `licenses/regamedll/LICENSE` (MIT text) stays. The GPL-2.0 text that the old headers refer to is not added: we
   distribute under GPL-3.0-or-later, whose text is `LICENSE` [inferred: GPL-2.0-or-later code may be conveyed under a
   later version].
