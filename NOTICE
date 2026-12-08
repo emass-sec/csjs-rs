@@ -32,13 +32,25 @@ Derived code
 crates/csrs-pmove is a translation into Rust of ReGameDLL_CS's player
 movement code (regamedll/pm_shared/pm_shared.cpp and the vector helpers of
 pm_shared/pm_math.cpp and common/mathlib.h), as carried in the CS16Client
-source tree (3rdparty/ReGameDLL_CS). Those files carry no licence header of
-their own; ReGameDLL_CS's LICENSE is MIT, Copyright (c) 2015-2025
-ReGameDLL_CS Contributors, and its text is at licenses/regamedll/LICENSE. The
-movement code itself derives from the Half-Life SDK's player movement, so the
-Half-Life 1 SDK terms below apply as well. The crate is distributed under
-GPL-3.0-or-later. A provenance review with git blame is planned before stage
-S4 (BUILD-PLAN.md, D7).
+source tree (3rdparty/ReGameDLL_CS). Those files are byte-identical to
+upstream ReGameDLL_CS (pm_shared.cpp as of commits d3fc7ac..b088984,
+2025-03-28 to 2026-08-28). pm_shared.cpp and pm_math.cpp carry no licence
+header; the movement headers (pm_shared.h, pm_defs.h, pm_movevars.h,
+pm_materials.h, pm_info.h) and common/mathlib.h still carry GPL-2.0-or-later
+headers with a Half-Life linking exception. ReGameDLL_CS's LICENSE is MIT
+since July 2025, Copyright (c) 2015-2025 ReGameDLL_CS Contributors; its text
+is at licenses/regamedll/LICENSE. ReGameDLL_CS describes itself as reverse
+engineered from Valve's Counter-Strike game library, and its movement code
+derives from the Half-Life SDK's player movement, so the Half-Life 1 SDK
+terms below apply as well. The crate is distributed under
+GPL-3.0-or-later. The file-level review is in docs/licensing.md, section 4.
+
+crates/csrs-abi mirrors the layouts and function-table order of the engine
+and game-library interface (Half-Life SDK headers as carried in Xash3D FWGS:
+eiface.h, progdefs.h, edict.h, entity_state.h, weaponinfo.h, custom.h,
+const.h; Xash3D's physint.h, GPL-3.0-or-later; Quake's cvardef.h,
+GPL-2.0-or-later). It contains no code from those headers beyond the
+interface definitions themselves.
 
 Half-Life 1 SDK
 ---------------

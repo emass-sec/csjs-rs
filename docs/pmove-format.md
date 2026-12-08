@@ -187,6 +187,25 @@ comparison (`real_t` is `float` in this build; `docs/float-determinism.md`). The
 5. **Corpus gaps to close in S2**: a longer wading session with two players stepping in turn (the counter is shared); a stream with a
    map change inside one process (the counters must survive it); client-side recordings for index 1 of `rgStuckCheckTime`.
 
+**Which of these checks have actually run (audited 2026-12-08, against the code and the result files).** Replay parity
+shows that the movement code **asked the same questions and produced the same observable state**. It does not show
+that the two counters held the right value at every call. A counter error with no visible effect yet would pass.
+
+| Check | State | Evidence |
+|---|---|---|
+| 1. Model check over the corpus | **Partly done.** `experiments/s05-hidden-counters/check.py` ran once by hand on the five x87 recordings of S0.5: 1,283 stuck checks and 16 wading steps predicted, 0 mismatches. **Not done:** it is not a routine test, it does not write the checkpoint table, and it was not run on the SSE2 recordings (`sse2-cov-*`, `sse2full-cov-*`) | `experiments/s05-hidden-counters/README.md` |
+| 2. Replay check (a counter error shows up as a query divergence) | **Done** for the C libraries (x87 and SSE2) and for the Rust library: full-stream replay of all 12 recordings, every stuck check and footstep at the recorded ordinal | `docs/s2-results.md`, below |
+| 3. State comparison at every call against the checkpoint table | **Not done.** No checkpoint table exists, and the Rust library's `PmState` counters (`stuck_check_time`, `skip_step`) are not exposed to pm-replay. The only hidden state compared at every call is `rgStuckLast`, which ReGameDLL exports | `crates/csrs-spy/src/bin/pm-replay.rs:649-654` |
+| 4. Seeding the counters for a mid-stream replay | **Not done.** Only full-stream replay is valid, and pm-replay only does that | |
+| 5a. Two players wading in turn (the counter is process-wide) | **Not recorded.** C4 has 16 wading steps from one player | |
+| 5b. A map change inside one process (the counters must survive it) | **Not recorded.** Every recording is one map | |
+| 5c. Client-side recordings (`rgStuckCheckTime[..][1]`) | **Not recorded.** The server only runs index 0. The client's copy is a different library (`experiments/client-parity/`), replayed per call | |
+
+Checks 1 (as a routine test with a checkpoint table), 3, 4 and 5a-5c are **outstanding**. They do not block S1. In S1,
+the counters live in the game library's movement state, which persists for the life of the process across players,
+connections and map changes, as the C statics do. S1's test plan includes a map change in one process
+(`docs/s1-results.md`).
+
 **Verified by full replay (S2, 2026-12-07).** `pm-replay` runs each stream from its start, so the library rebuilds both counters
 itself. Before each call it compares the library's `rgStuckLast` with the recorded value (a difference would count as a logic
 difference, and is then resynchronised); there was none. The image's own library replays all five x87 recordings with 33,675 of

@@ -1,8 +1,18 @@
 # STATUS (resume point)
 
-Updated: 2026-12-08, session 10. **S2: Rust movement implemented. Exit criteria 1 and 2 met, criterion 3 waits for S1.
-End of stage: your decisions below.** Sessions 9 and 10 are not committed (session 8 is: `2ca37fd` on `stage/a0`, not
-pushed).
+Updated: 2026-12-08, session 11. **S2: implementation complete, live integration validation pending (D17). Stage S1 in
+progress on branch `stage/s1`.** Git (D17, no history rewritten): `main` = `stage/a0` = `59ac855` (A0 + S0.5); S2 on
+`stage/s2` (`2ca37fd`, `df6b123` sessions 9-10, then the D17 docs commit); S1 on `stage/s1`. Nothing pushed.
+
+Session 11 (2026-12-08), after your decisions (D17, `BUILD-PLAN.md` section 12):
+- Sessions 9 and 10 committed as `df6b123` on `stage/s2`. Before the commit: tests passed (`scripts/test-math.sh`,
+  `scripts/test-pmove.sh` on x86_64, i686 and wasm32; workspace `cargo test`), hygiene was clean on 81 files, and the diff was reviewed.
+- Docs:
+  - `BUILD-PLAN.md`: S2 status, S1 tasks amended (task 6: `csrs-pmove` directly; tasks 8-9 new), git rule 7, D7, D17.
+  - `docs/world-query.md`: rewritten to the implemented interface.
+  - `docs/pmove-format.md`: hidden-counter audit (checks 1, 3, 4 and 5 outstanding).
+  - `docs/licensing.md` section 4: the file-level ReGameDLL review. `NOTICE` updated.
+- Next: S1 (`csrs-abi`, `csrs-game-thin`).
 
 Session 10 (2026-12-08), after your approval of `csrs-math` (D16):
 - **`crates/csrs-math`.** The Arm port, finished as approved. Golden-value regression tests (55 edge inputs, a 2^20
