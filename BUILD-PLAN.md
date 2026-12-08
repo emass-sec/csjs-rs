@@ -108,7 +108,9 @@ csjs-rs/
     csrs-spy/                S0.5 cdylib shim that wraps the real cs_server.so and logs
     csrs-capture/            WebSocket capture proxy (bin)
     csrs-game-thin/          S1 cdylib: thin Rust game library
-    csrs-pmove/              S2 Rust pmove + parity harness
+    csrs-math/               S2 deterministic sinf/cosf/sincosf (Arm port; MIT OR Apache-2.0 WITH LLVM-exception)
+    csrs-pmove/              S2 Rust pmove (parity harness: csrs-spy's pm-replay)
+    csrs-pmove-dll/          S2 csrs-pmove behind GetEntityAPI, for pm-replay and S1
     csrs-bitio/ -lzss/ -netchan/ -delta/ -msg/ -signon/     S3 protocol crates
     csrs-bsp/ csrs-world/    BSP hulls, clipnodes, traces (S4)
     csrs-engine/             S4 host: loop, transport, clients, enginefuncs, hosts a C-ABI game DLL
@@ -265,7 +267,29 @@ on four maps (`docs/movement-coverage.md`).
 
 ### S2. Rust pmove with a parity harness  (`crates/csrs-pmove`)
 
-**Status (2026-12-07): references and harness ready, no Rust movement code yet.** D14 answers task 1:
+**Status (2026-12-08, session 10): Rust movement implemented; exit criteria 1 and 2 met, criterion 3 waits for S1.**
+Results: `docs/s2-results.md`.
+- `crates/csrs-math` (D16) and `crates/csrs-pmove`, plus `crates/csrs-pmove-dll`, which puts the movement code behind the
+  game-library ABI.
+- **SSE2 reference:** 21,346 of 21,346 recorded calls bit-identical, natively (i686) and in wasm32.
+- **x87 recordings:** only the 6 known path divergences. The per-call reports are identical files for the Rust and the
+  SSE2 C library.
+- **Paths no recording reaches:** checked against the C by reading.
+- **Routine tests:** `scripts/test-pmove.sh` (x86_64, i686, wasm32). Parity run: `scripts/s2-parity.sh`.
+- **Task 5:** the canonical variant is the reference server's ReGameDLL as compiled. Applied, **for your confirmation**.
+- **FMA:** no compiler flags needed.
+
+Earlier (session 9): the primary strict reference is C1-C4 recorded with the SSE2 library **and** the SSE2 engine
+(`e2e/s05/out/sse2full-cov-*`, D15), replayed bit for bit by the SSE2 library. Task 2 is answered by measurement
+(`docs/math-functions.md`):
+- movement calls one transcendental function, `sincosf`;
+- glibc 2.36's equals Arm optimized-routines' on all 2^32 inputs, and so does a Rust port of it;
+- the browser client's movement code computes exactly what the SSE2 server computes, natively and in wasm. The only
+  exception is the 0.5% of calls where musl's `sinf`/`cosf` differ from glibc's by 1 ULP: numeric only, never a different
+  path (`experiments/client-parity/`).
+- The shared `csrs-math` crate with Arm's `sinf`/`cosf`/`sincosf`: approved (D16) and built.
+
+D14 answers task 1:
 - **Numerical baseline.** `csrs-pmove` uses IEEE semantics and is tested bit for bit against the **SSE2 reference build**.
 - **Diagnostic comparisons.** Results are also compared against the x87 original and, later, the wasm client.
 - **References.** `refs/README.md`.
@@ -480,6 +504,8 @@ Update it at every stop. A session that crashes must be resumable from this file
 | D12 | S0.5 pmove record (**decided 2026-12-07, owner**) | Record every world query inside `PM_Init`/`PM_Move` (all `playermove_t` callbacks, their arguments, results and order, the entity lists, hull and surface information, randomness, time, side effects, game state carried between calls) in a versioned format (v2, `docs/pmove-format.md`), so movement can be tested deterministically without a BSP loader or collision engine and replay can detect divergence. v1 and the golden fixtures stay. Long term: interchangeable world-query backends (C engine through FFI, recorded replay, native Rust; `docs/world-query.md`). Replay is built in S2, and it does not replace map-based integration tests |
 | D13 | Movement coverage before closing S0.5 (**decided 2026-12-07, owner**) | Record-and-replay architecture and the three interchangeable world-query backends approved. Close the recording gaps first: a coverage matrix, short targeted sessions (no long headless sessions), v2 validated against v1, gaps listed as confirmed or assumed, floating-point differences documented (strict bit-for-bit comparison kept; numerical-divergence diagnostic mode planned for S2), the hidden-counter verification for S2 documented. Replay itself and any Rust movement or collision code stay in S2. Done: `docs/movement-coverage.md`, `docs/float-determinism.md`, `docs/pmove-format.md` |
 | D14 | Floating-point baseline for S2 (**decided 2026-12-07, owner**) | `csrs-pmove` adopts standard IEEE 754 semantics (no fast-math, no contraction, no x87 emulation unless testing shows a meaningful need), so that the native server and the wasm client can share one movement implementation. Three references are kept apart: the **x87 original** ReGameDLL (historical behaviour, all S0.5 goldens preserved), an **SSE2** ReGameDLL built with only the floating-point flags changed (strict bit-for-bit numerical target), and the **original wasm client** (prediction compatibility; parity with SSE2 not assumed until measured). Instructions and the run-time FP environment are verified, not assumed. Done: `refs/README.md`, `docs/float-determinism.md`, `scripts/build-ref.sh`, `scripts/pm-replay.sh` |
+| D15 | S2 references and math functions (**decided 2026-12-07, owner**) | (1) Commit the S2 reference work. (2) Record C1-C4 with the SSE2 ReGameDLL **and** the SSE2 Xash3D engine; these recordings are the **primary strict numerical parity reference**, and every x87 recording is preserved. (3) Strict bit-for-bit comparison with numerical divergence diagnostics stays; no x87 emulation and no blanket floating-point tolerance exceptions. (4) The final `sinf`/`cosf` implementation waits for the client-parity experiment; preference: one deterministic implementation shared by the native Rust server and the wasm client. If an algorithm is ported, port the permissively licensed upstream Arm optimized-routines (MIT or Apache-2.0 with LLVM exception), not glibc (LGPL-2.1-or-later), keeping all attribution and licence notices. (5) Emscripten image approved, pinned by version and digest. Done: recordings `sse2full-cov-*`, `experiments/math-parity/`, `experiments/client-parity/`, findings and proposal in `docs/math-functions.md` (the `csrs-math` crate: approved, D16) |
+| D16 | `csrs-math` and the S2 scope (**decided 2026-12-08, owner**) | `csrs-math` becomes the small shared deterministic math crate: the validated Rust port of Arm's `sinf`, `cosf`, `sincosf`, with the upstream licence notices, attribution and source revision kept. The exhaustive parity tests stay as reproducible validation tools, and a lightweight regression suite runs routinely. Results must be bit-for-bit equal on the supported native and wasm targets, with no compiler optimisation or platform implementation allowed to change them. `csrs-pmove` builds on it. `atan2f`, `acosf` and `powf` are deferred to the stages that need them; the scope is not expanded. The x87, SSE2 and wasm reference recordings are preserved. The client's prediction-only paths and cumulative movement drift are documented and handled in the client and integration test stages; they do not block S2. Proceed with the Rust movement code and the parity harness. Done: `crates/csrs-math`, `crates/csrs-pmove`, `crates/csrs-pmove-dll`, `docs/s2-results.md` |
 
 ---
 

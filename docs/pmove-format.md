@@ -226,6 +226,9 @@ Where the Rust movement code (IEEE arithmetic, the SSE2 reference) is **expected
 They were measured with identical inputs; the details are in `docs/float-determinism.md`. Strict tests run against the SSE2
 reference. Against x87 recordings, these calls are reported, not hidden.
 
+The Rust port (S2, 2026-12-08) diverges from the x87 recordings in exactly these 6 calls and in no other path; its per-call
+reports equal the SSE2 C library's (`docs/s2-results.md`).
+
 | Where | x87 server | IEEE / SSE2 | Seen in |
 |---|---|---|---|
 | `PM_Duck` completion, `flDuckTime / 1000.0 <= 1.0 - TIME_TO_DUCK` (:2164) at `flDuckTime == 600` | false: the duck completes one command later | true | C1 seq 1621, 4919, 7820; C2 seq 1309 |

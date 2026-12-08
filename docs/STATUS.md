@@ -1,34 +1,70 @@
 # STATUS (resume point)
 
-Updated: 2026-12-07, session 8. **S2 references built (D14), not committed.** S0.5 is committed and pushed (`59ac855` on
-`stage/a0`).
+Updated: 2026-12-08, session 10. **S2: Rust movement implemented. Exit criteria 1 and 2 met, criterion 3 waits for S1.
+End of stage: your decisions below.** Sessions 9 and 10 are not committed (session 8 is: `2ca37fd` on `stage/a0`, not
+pushed).
 
-Done this session:
-- **Reference builds.** x87 ReGameDLL and x87 engine rebuilt byte-identical to the server image. SSE2 builds of both, reproducible
-  (`refs/README.md`, `scripts/build-ref.sh`).
-- **Instruction census and run-time environment.** The SSE2 builds have no x87 arithmetic. The FP environment is recorded per
-  session.
-- **Recordings.** SSE2 recordings of C1-C4 (`sse2-cov-*`), plus a labelled x87 recording (`x87-fpenv-basics`). The S0.5 goldens are
-  unchanged: 17 of 17 hashes match `private/s05/x87-goldens.sha256`.
-- **Offline replay tool** (`scripts/pm-replay.sh`):
-  - each library on its own recordings: bit for bit;
-  - x87 against SSE2 with identical inputs: 6 path differences in 33,675 calls, at two thresholds (duck completion, footstep speed);
-    the rest is last-bit drift.
-- **Re-ask of world queries** (`docs/float-determinism.md`, "Engine"):
-  - the image engine reproduces 148,512 of 148,512 answers;
-  - the SSE2 engine differs in 2,174 traces, including 8 traces on de_aztec that hit a different surface;
-  - so collision needs its own SSE2 reference.
-- **`experiments/libm-parity/`.** glibc's `sinf`/`cosf` and the Rust `libm` crate differ by 1 ULP on about 0.1% of inputs. That
-  touches 0.56% of recorded commands. One shared `sinf`/`cosf` for native and wasm still has to be chosen and verified.
-- **Docs.** `docs/float-determinism.md` rewritten with the measurements. `docs/pmove-format.md`: replay status, `PM_StuckTouch`,
-  unrecorded freezetime cvars, known divergences. `docs/world-query.md`, `BUILD-PLAN.md` (S2 status, D14), `docs/sources.md`.
+Session 10 (2026-12-08), after your approval of `csrs-math` (D16):
+- **`crates/csrs-math`.** The Arm port, finished as approved. Golden-value regression tests (55 edge inputs, a 2^20
+  stride, and the exhaustive 2^32 test, ignored by default) pass on x86_64, i686 and wasm32 (`scripts/test-math.sh`).
+  `experiments/math-parity` tests the crate.
+- **`crates/csrs-pmove`.** The translation of ReGameDLL's `pm_shared.cpp`: a `#[repr(C)]` `playermove_t`, the `World`
+  trait, `PmState`, `GameInputs`. **`crates/csrs-pmove-dll`** puts it behind `GetEntityAPI` and exports `rgStuckLast`.
+- **Parity** (`scripts/s2-parity.sh`, `docs/s2-results.md`):
+  - SSE2 reference: 21,346 of 21,346 calls exact, natively and in wasm32.
+  - x87 recordings: only the 6 known path divergences.
+  - Per-call reports identical to the SSE2 C library's on every recording.
+  - The library imports no math functions.
+- **Unexercised paths** checked against the C by reading. One fix came from it: the stuck-offset index is now computed
+  as `size_t`, which matters only after 2^31 retries.
+- **Tests.** `scripts/test-pmove.sh`: a source scan, and a synthetic two-plane course whose pinned digest is equal on
+  x86_64, i686 and wasm32.
+- **Tools.** pm-replay feature `rust-pmove` (the Rust library linked in for Emscripten), `scripts/build-pmove-wasm.sh`,
+  `RUST=1 scripts/pm-replay-wasm.sh`.
+- **Docs.** `docs/s2-results.md` (new), `BUILD-PLAN.md` (S2 status, D16, layout), `docs/math-functions.md` (approved),
+  `NOTICE` (derived code: `csrs-pmove` from ReGameDLL, `csrs-math` from Arm), `licenses/regamedll/LICENSE` (new, MIT
+  text), `experiments/math-parity/README.md`, `docs/sources.md`.
 
-Open:
-- **Client parity is not demonstrated.** Plan in `docs/float-determinism.md`, "Client". It needs Emscripten in a container.
-- **Free-run drift** (replayed state fed forward) is not measured.
-- **Math functions.** The `sinf`/`cosf` implementation for `csrs-pmove` is still to be chosen: a port of glibc's algorithm,
-  measured against glibc exhaustively, is the recommendation. `atan2f`, `acosf` and `powf` are not measured yet.
-- **SSE2 recordings with both SSE2 builds** (library and engine) are not made yet; they are one runner call each.
+Your decisions (end of stage S2):
+1. **Canonical variant (S2 task 5):** the reference server's ReGameDLL as compiled (`docs/s2-results.md`). Confirm?
+2. **FMA:** no compiler flags are needed (`docs/s2-results.md`). Noted, nothing to decide unless you disagree.
+3. **Commit** sessions 9 and 10 (scripts/hygiene.sh to run first)?
+4. **Next:** S1 (the Rust game library, where S2's criterion 3 is checked), or something else first.
+
+Open (not blockers for S2, D16): the client's prediction-only paths and cumulative drift (S4); `atan2f`, `acosf`, `powf`
+(when needed); S2 criterion 3 (after S1).
+
+Session 9 (2026-12-07):
+- **Commit** of the 31 session 8 files (your decision 1): `2ca37fd`, hygiene clean.
+- **Primary strict reference (your decision 4).** C1-C4 recorded with the SSE2 library **and** the SSE2 engine
+  (`e2e/s05/out/sse2full-cov-*`, label `sse2-lib+sse2-engine`). Streams valid, v1 = v2 in all 21,342 `PM_Move` calls, and the
+  SSE2 library replays them bit for bit (21,346 of 21,346 calls). The x87 library on them: 4 path differences, all with the
+  duck-completion signature of session 8 (query 3: `PM_TestPlayerPosition` in the SSE2 run; seq 1715, 5019, 7920 in C1,
+  1309 in C2). The x87 goldens are untouched: 17 of 17 hashes match.
+- **Math functions** (`experiments/math-parity/`, `docs/math-functions.md`):
+  - movement calls only `sincosf` (130,050 calls, counted by an LD_PRELOAD shim);
+  - glibc 2.36's `sinf`/`cosf`/`sincosf` (i386, the server's) equal Arm optimized-routines upstream and a throwaway Rust port
+    of it on all 2^32 inputs;
+  - 64-bit glibc differs on 12/22 inputs on this CPU (its FMA variant);
+  - the Rust `libm` crate and the client's musl differ on about 0.7% of inputs.
+  - wasm: the port and Arm's C give the same digests on wasm32 as on i686. Emscripten's musl and the deployed
+    `xash.wasm` exports equal the Rust `libm` crate on every input. `powf`: Arm = glibc = deployed on 2^28 samples.
+- **Client parity** (`experiments/client-parity/`, your decision 3: Emscripten 4.0.23 pinned by digest):
+  - the client's movement code computes exactly what the SSE2 server computes, apart from the libm. Native SSE2: 21,343
+    exact plus 3 texture-name buffer byte cases. Wasm: 113 numeric calls, all from musl's `sinf`/`cosf`, no path differences;
+  - wasm and native-with-musl reports are byte-identical, call by call;
+  - the client build was reproduced byte for byte (`__DATE__` pinned), and its movement objects are the ones replayed.
+- **Tools**: pm-replay builds for `wasm32-unknown-emscripten` (static library, varargs callbacks); `fpenv` handles wasm;
+  `scripts/pm-replay.sh` takes `PM_REPLAY_DOCKER`; `scripts/pm-replay-wasm.sh`.
+- **Docs**: `docs/math-functions.md` (new: findings and proposal), `docs/float-determinism.md` (Math library, Client),
+  `refs/README.md`, `BUILD-PLAN.md` (S2 status, D15), `docs/sources.md`, `NOTICE` and
+  `licenses/arm-optimized-routines/LICENSE`.
+
+Open then: your approval of `csrs-math` (given 2026-12-08, D16); free-run drift, the client's `server == 0` paths and
+the live prediction check (S4); `atan2f`, `acosf`, `powf` (deferred, D16).
+
+Session 8 (2026-12-07): S2 references built (D14), committed in `2ca37fd`: x87 and SSE2 reference builds, instruction
+census, pm-replay, re-ask of world queries, `experiments/libm-parity/`, `docs/float-determinism.md` rewritten.
 
 Session 7 (2026-12-07): **A0 signed off by you (2026-12-07). Stage S0.5 (spy shim) closed**, including D12 (every
 world query in `PM_Move`, format v2) and D13 (movement coverage before closing): `docs/s05-results.md`, `docs/golden-messages.md`,
@@ -128,6 +164,12 @@ Done, in order:
   about 4,460 are the archive being written into `/rodir` (0 bytes read); **639 files were actually read** (514 `cstrike`,
   123 `valve`, 2 root `.so`; by type 299 wav, 142 mdl, 76 spr, 40 txt, 38 tga, 31 wad, 4 so, 2 gam, 2 ttf, 1 bsp, ...).
   The base list must use files with bytes read > 0 (or the hook must record read-mode opens only).
+
+## Decisions recorded in session 9
+- D15 (2026-12-07): commit the S2 work; SSE2 library + SSE2 engine recordings are the primary strict reference, x87
+  recordings preserved; strict comparison, no x87 emulation, no blanket tolerance; the `sinf`/`cosf` choice waits for client
+  parity, one shared implementation preferred, a port only from permissive upstream Arm with notices; Emscripten image
+  approved, pinned (`BUILD-PLAN.md` section 12).
 
 ## Decisions recorded in session 8
 - D14 (2026-12-07): IEEE floating point for `csrs-pmove`, three references (x87 original, SSE2, wasm client), strict bit-for-bit

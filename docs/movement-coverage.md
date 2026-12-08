@@ -184,6 +184,10 @@ Of the 30 callbacks in `playermove_t`:
 
 ## Not exercised
 
+S2 (2026-12-08): the Rust port's handling of every path below was compared with the C by reading, statement by statement
+(`docs/s2-results.md`, "Paths the recordings do not reach"). That is a check by reading, not a recording; the plans below
+still stand.
+
 | What | Where | Why not | Plan |
 |---|---|---|---|
 | Water jump (`PM_WaterJump`; `path:waterjump`) | :3265, check at `PM_CheckWaterJump` | `PM_CheckWaterJump` ran (434 calls in C3) but never found a ledge: needs a wall at waist height with free space at eye height at the water surface. Tried: open water on `as_oilrig`, the channel on `de_survivor` (placements blocked, scenario dropped), shallow water on `de_aztec` | S2: find a ledge with a map scan (water leaves next to walkable faces) and add a segment; until then, assumed from code reading |

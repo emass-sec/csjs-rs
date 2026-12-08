@@ -12,19 +12,28 @@
 //!   pm-replay --lib <cs_server.so> --stream <pmove-v2.bin> [--report <file.md>] [--tsv <file.tsv>]
 //!             [--keep <n logic calls to list>] [--max-calls <n>] [--name <stream name for the report>]
 //! Exit status: 0 when every call is exact (strict pass), 1 when any call differs, 2 on errors.
+//!
+//! Built for `wasm32-unknown-emscripten` (experiments/client-parity), the library is linked in
+//! statically instead of loaded: it must define `GiveFnptrsToDll`, `GetEntityAPI` and
+//! `rgStuckLast`, and `--lib` names the file only for the report's hash. The library is the
+//! client's C movement code, or with feature `rust-pmove` the Rust port (`csrs-pmove-dll`).
 
-#[cfg(not(all(target_arch = "x86", target_os = "linux")))]
+// With feature `rust-pmove` the Rust movement library provides the statically linked symbols.
+#[cfg(feature = "rust-pmove")]
+use csrs_pmove_dll as _;
+
+#[cfg(not(any(all(target_arch = "x86", target_os = "linux"), target_os = "emscripten")))]
 fn main() {
     eprintln!("pm-replay loads a 32-bit game library: build it for i686-unknown-linux-gnu (scripts/pm-replay.sh)");
     std::process::exit(2);
 }
 
-#[cfg(all(target_arch = "x86", target_os = "linux"))]
+#[cfg(any(all(target_arch = "x86", target_os = "linux"), target_os = "emscripten"))]
 fn main() {
     std::process::exit(imp::main());
 }
 
-#[cfg(all(target_arch = "x86", target_os = "linux"))]
+#[cfg(any(all(target_arch = "x86", target_os = "linux"), target_os = "emscripten"))]
 mod imp {
     use core::ffi::{c_char, c_int, c_void, CStr};
     use std::collections::BTreeMap;
@@ -38,13 +47,24 @@ mod imp {
     use csrs_spy::stream::{self, Ent, Event, RecCall};
     use csrs_spy::{fpenv, names};
 
+    #[cfg(target_os = "linux")]
     extern "C" {
         fn dlopen(file: *const c_char, mode: c_int) -> *mut c_void;
         fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
         fn dlerror() -> *const c_char;
     }
+    #[cfg(target_os = "linux")]
     const RTLD_NOW: c_int = 2;
+    #[cfg(target_os = "linux")]
     const RTLD_LOCAL: c_int = 0;
+    // The statically linked library (experiments/client-parity/adapter.cpp and the client's
+    // movement code).
+    #[cfg(target_os = "emscripten")]
+    extern "C" {
+        fn GiveFnptrsToDll(funcs: *const usize, globals: *mut u8);
+        fn GetEntityAPI(table: *mut usize, version: c_int) -> c_int;
+        static mut rgStuckLast: [u8; 256];
+    }
 
     // ---- the engine side: everything the library may call outside the playermove callbacks ----
 
@@ -274,14 +294,16 @@ mod imp {
         a.str(cstr(fmt));
         expect(f, a);
     }
-    // Variadic in C; cdecl lets the callee read only the first argument.
-    unsafe extern "C" fn q_con_nprintf(_idx: c_int, fmt: *const c_char) {
+    // Variadic in C. On i386, cdecl lets the callee read only the first arguments. On wasm, a
+    // variadic call passes one extra pointer to the argument area, and an indirect call traps
+    // unless the callee's signature has it too.
+    unsafe extern "C" fn q_con_nprintf(_idx: c_int, fmt: *const c_char, #[cfg(target_os = "emscripten")] _va: *mut c_void) {
         con(Fn::ConNPrintf, fmt)
     }
-    unsafe extern "C" fn q_con_dprintf(fmt: *const c_char) {
+    unsafe extern "C" fn q_con_dprintf(fmt: *const c_char, #[cfg(target_os = "emscripten")] _va: *mut c_void) {
         con(Fn::ConDPrintf, fmt)
     }
-    unsafe extern "C" fn q_con_printf(fmt: *const c_char) {
+    unsafe extern "C" fn q_con_printf(fmt: *const c_char, #[cfg(target_os = "emscripten")] _va: *mut c_void) {
         con(Fn::ConPrintf, fmt)
     }
     unsafe extern "C" fn q_sys_float_time() -> f64 {
@@ -748,16 +770,21 @@ mod imp {
     #[allow(clippy::too_many_arguments)]
     unsafe fn run(lib_path: &str, lib_sha: &str, stream_path: &str, data: &[u8], report_path: Option<String>, tsv_path: Option<String>, keep: usize, max_calls: usize) -> i32 {
         let env_before = fpenv::read();
-        let cpath = CString::new(lib_path).unwrap();
-        let h = dlopen(cpath.as_ptr(), RTLD_NOW | RTLD_LOCAL);
-        if h.is_null() {
-            eprintln!("dlopen {lib_path}: {}", CStr::from_ptr(dlerror()).to_string_lossy());
-            return 2;
-        }
-        let sym = |n: &CStr| dlsym(h, n.as_ptr());
-        let give = sym(c"GiveFnptrsToDll");
-        // ReGameDLL exports GetEntityAPI only (`dlls/cbase.cpp:275`; its GetEntityAPI2 is not exported).
-        let api = sym(c"GetEntityAPI");
+        #[cfg(target_os = "linux")]
+        let (give, api, stuck_last) = {
+            let cpath = CString::new(lib_path).unwrap();
+            let h = dlopen(cpath.as_ptr(), RTLD_NOW | RTLD_LOCAL);
+            if h.is_null() {
+                eprintln!("dlopen {lib_path}: {}", CStr::from_ptr(dlerror()).to_string_lossy());
+                return 2;
+            }
+            let sym = |n: &CStr| dlsym(h, n.as_ptr());
+            // ReGameDLL exports GetEntityAPI only (`dlls/cbase.cpp:275`; its GetEntityAPI2 is not exported).
+            (sym(c"GiveFnptrsToDll"), sym(c"GetEntityAPI"), sym(c"rgStuckLast") as *mut u8)
+        };
+        #[cfg(target_os = "emscripten")]
+        let (give, api, stuck_last) =
+            (GiveFnptrsToDll as *mut c_void, GetEntityAPI as *mut c_void, core::ptr::addr_of_mut!(rgStuckLast) as *mut u8);
         if give.is_null() || api.is_null() {
             eprintln!("{lib_path}: GiveFnptrsToDll or GetEntityAPI not exported");
             return 2;
@@ -777,7 +804,7 @@ mod imp {
             eprintln!("the library's function table has no PM_Move or PM_Init");
             return 2;
         }
-        let lib = Lib { pm_init: core::mem::transmute(pm_init), pm_move: core::mem::transmute(pm_move), stuck_last: sym(c"rgStuckLast") as *mut u8 };
+        let lib = Lib { pm_init: core::mem::transmute(pm_init), pm_move: core::mem::transmute(pm_move), stuck_last };
         let after_load = TRAPS.iter().map(|t| t.load(Ordering::Relaxed)).collect::<Vec<_>>();
         let env_loaded = fpenv::read();
 

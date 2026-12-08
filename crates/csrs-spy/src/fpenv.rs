@@ -17,8 +17,19 @@ pub fn read() -> (u16, u32) {
     (cw, mx)
 }
 
+/// WebAssembly has no floating-point environment: every operation rounds to nearest, with no
+/// flush-to-zero and no precision control. Reported as (0, 0), which no x87 control word can be
+/// (bit 6 always reads as 1).
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+pub fn read() -> (u16, u32) {
+    (0, 0)
+}
+
 /// What the two registers mean for floating-point results.
 pub fn describe(cw: u16, mxcsr: u32) -> String {
+    if cw == 0 && mxcsr == 0 {
+        return "none (WebAssembly: IEEE 754 round to nearest, no flush-to-zero, no precision control)".to_string();
+    }
     let pc = match (cw >> 8) & 3 {
         0 => "single (24-bit)",
         2 => "double (53-bit)",

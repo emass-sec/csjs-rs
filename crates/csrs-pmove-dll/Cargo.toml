@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-pmove-dll"
+version = "0.1.0"
+description = "csrs-pmove behind the game-library ABI (GetEntityAPI), for pm-replay and the S1 library"
+edition.workspace = true
+license.workspace = true
+rust-version = "1.84"
+publish = false
+
+[lib]
+# cdylib: the game library pm-replay loads (i686). rlib: linked into pm-replay built for Emscripten
+# (feature rust-pmove of csrs-spy), which has no dlopen. staticlib: for a C host.
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+csrs-pmove = { path = "../csrs-pmove" }

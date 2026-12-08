@@ -8,11 +8,10 @@ repository is licensed under the GNU General Public License, version 3 or
 
 Projects studied and interoperated with
 ---------------------------------------
-This repository contains no source code copied from the projects below. The
-documents describe their behaviour in our own words and cite file paths and
-line numbers. They are listed because the experiments load, link against or
-follow the interfaces of these projects, and future code in this repository is
-expected to be derived from some of them.
+The documents describe the behaviour of the projects below in our own words
+and cite file paths and line numbers. They are listed because the experiments
+load, link against or follow the interfaces of these projects. Code in this
+repository derived from them is named in "Derived code" below.
 
 - Xash3D FWGS engine: GPL-3.0-or-later. https://github.com/FWGS/xash3d-fwgs
 - ReGameDLL_CS: MIT (LICENSE file, since July 2025). Many of its source files
@@ -28,6 +27,19 @@ expected to be derived from some of them.
 - CSJS (the stack this study is based on): "Based on CSJS by LK",
   https://github.com/lklacar/csjs-core. No CSJS integration code is included.
 
+Derived code
+------------
+crates/csrs-pmove is a translation into Rust of ReGameDLL_CS's player
+movement code (regamedll/pm_shared/pm_shared.cpp and the vector helpers of
+pm_shared/pm_math.cpp and common/mathlib.h), as carried in the CS16Client
+source tree (3rdparty/ReGameDLL_CS). Those files carry no licence header of
+their own; ReGameDLL_CS's LICENSE is MIT, Copyright (c) 2015-2025
+ReGameDLL_CS Contributors, and its text is at licenses/regamedll/LICENSE. The
+movement code itself derives from the Half-Life SDK's player movement, so the
+Half-Life 1 SDK terms below apply as well. The crate is distributed under
+GPL-3.0-or-later. A provenance review with git blame is planned before stage
+S4 (BUILD-PLAN.md, D7).
+
 Half-Life 1 SDK
 ---------------
 Code in this repository that mirrors Half-Life SDK interface structures, such
@@ -36,6 +48,17 @@ code, is also subject to Valve's Half-Life 1 SDK license. That license allows
 copying, modification and distribution only free of charge, and requires its
 text to be included. It is provided at licenses/valve-hl1-sdk/LICENSE.
 Half Life 1 SDK Copyright (c) Valve Corp.
+
+Arm optimized-routines
+----------------------
+crates/csrs-math (src/sincosf.rs) is a translation into Rust of Arm
+optimized-routines' single-precision sine and cosine (math/scalar/ha/sinf.c,
+cosf.c, sincosf.c, math/scalar/sincosf.h, sincosf_data.c) at commit
+414526d7a12976a70f882082ed25d8c8752fea35. The crate keeps the upstream
+license, MIT OR Apache-2.0 WITH LLVM-exception, Copyright (c) 2018-2026 Arm
+Limited; experiments/math-parity tests it. The license text is at
+licenses/arm-optimized-routines/LICENSE and in crates/csrs-math/LICENSE.
+https://github.com/ARM-software/optimized-routines
 
 Game files and trademarks
 -------------------------
