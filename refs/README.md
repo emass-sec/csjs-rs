@@ -76,7 +76,8 @@ denormals-are-zero), unchanged for the whole session. Neither the engine nor ReG
 | Folder (`e2e/s05/out/`) | Reference | Contents |
 |---|---|---|
 | `cov-*`, `session*` | x87 original (unlabelled, recorded before labels existed) | S0.5 goldens, read-only, hashes in `private/s05/x87-goldens.sha256` |
-| `sse2-cov-basics`, `-ladders`, `-oilrig`, `-shallow-water` | `sse2` | the four coverage scenarios with the SSE2 library |
+| **`sse2full-cov-basics`, `-ladders`, `-oilrig`, `-shallow-water`** | **`sse2-lib+sse2-engine`** | **the primary strict reference (D15)**: the four coverage scenarios with the SSE2 library **and** the SSE2 engine (2026-12-07). Streams valid, v1 = v2 in all 21,342 `PM_Move` calls; the SSE2 library replays them bit for bit (21,346 of 21,346 calls) |
+| `sse2-cov-basics`, `-ladders`, `-oilrig`, `-shallow-water` | `sse2` | the four coverage scenarios with the SSE2 library and the image's (x87) engine; superseded as the strict reference by `sse2full-cov-*`, kept |
 | `x87-fpenv-basics` | `x87-original` | C1 again with the current spy, for the labels and the `fpenv` lines |
 | `reask-x87engine-*`, `reask-sse2engine-*` | `x87-original`, `x87-lib+sse2-engine` | re-ask sessions: the x87 recordings' world queries asked again through the image engine (0 of 148,512 differ) and the SSE2 engine (2,174 differ); `docs/float-determinism.md`, "Engine" |
 | `attempt1-reask-*` | as above | first attempt, superseded: models that appear only in the visible-entity list were not collected, so many calls were skipped |
@@ -89,3 +90,7 @@ denormals-are-zero), unchanged for the whole session. Neither the engine nor ReG
   (`crates/csrs-spy/src/ffi_reask.rs`); with `ENGINE=` another engine build.
 - `python3 -I refs/fp-census.py [--focus=...] target/refs/<build>/asm ...`: the instruction census.
 - `experiments/libm-parity/`: glibc's `sinf`/`cosf` against the Rust `libm` crate, exhaustively and on the recordings.
+- `experiments/math-parity/`: glibc, Arm optimized-routines, the Rust `libm` crate, Emscripten's musl and the deployed engine's
+  libm over all 2^32 inputs; the LD_PRELOAD shim that swaps pm-replay's libm (`PM_REPLAY_DOCKER`).
+- `experiments/client-parity/`, `scripts/pm-replay-wasm.sh`: the browser client's movement code natively and in wasm behind
+  pm-replay.

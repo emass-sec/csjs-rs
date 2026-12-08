@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0 WITH LLVM-exception
+# Platform math and fused multiply-add would break bit-for-bit equality across targets.
+disallowed-methods = [
+  { path = "f32::mul_add", reason = "fused multiply-add rounds once: the C code rounds twice" },
+  { path = "f64::mul_add", reason = "fused multiply-add rounds once: the C code rounds twice" },
+  { path = "f32::sin", reason = "platform libm: differs by target" },
+  { path = "f32::cos", reason = "platform libm: differs by target" },
+  { path = "f32::sin_cos", reason = "platform libm: differs by target" },
+  { path = "f64::sin", reason = "platform libm: differs by target" },
+  { path = "f64::cos", reason = "platform libm: differs by target" },
+  { path = "f64::sin_cos", reason = "platform libm: differs by target" },
+]

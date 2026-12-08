@@ -204,3 +204,59 @@ Local, read-only; same fork state as above.
   SSE2 engine (`reask-*`). Outputs under `target/` and `e2e/s05/out/` (gitignored).
 - crates.io: `libm` 0.2.16 (fetched 2026-12-07 for `experiments/libm-parity/`; lockfile kept with the experiment). Run in
   `csjs-public-server` against its glibc 2.36-9+deb12u14 (`libc6:i386`, read with `dpkg -l` in the image).
+
+## Read, built and run in session 9 (math functions, client parity, D15), 2026-12-07
+
+- **Arm optimized-routines**, <https://github.com/ARM-software/optimized-routines>, cloned 2026-12-07 into the gitignored
+  `target/ext/aor` at commit `414526d7a12976a70f882082ed25d8c8752fea35` (2026-12-04). `LICENSE` (MIT OR Apache-2.0 WITH
+  LLVM-exception; copied to `licenses/arm-optimized-routines/LICENSE`); `config.mk.dist`; `math/Dir.mk`; `math/math_config.h`
+  (`TOINT_INTRINSICS`, `HAVE_FAST_FMA`, `WANT_EXPERIMENTAL_MATH`, `USE_GLIBC_ABI`); `math/scalar/sincosf.h`, `sincosf_data.c`,
+  `ha/sinf.c`, `ha/cosf.c`, `ha/sincosf.c`, `ha/powf.c`, `ha/powf_log2_data.c`, `ha/exp2f_data.c`, `pa/acosf.c`, `pa/asinf_data.c`,
+  `pa/atan2f.c`, `pa/atanf_data.c`, `math_errf.c`. Built (unchanged) with gcc and emcc; `sinf`/`cosf`/`sincosf` translated to Rust in
+  `experiments/math-parity/src/port.rs`.
+- **glibc 2.36**, <https://ftp.gnu.org/gnu/glibc/glibc-2.36.tar.xz>, sha256 `1c959fea240906226062cb4b1e7ebce71a9f0e3c0836c09e7e3423d434fcfe75`,
+  downloaded 2026-12-07 into `target/ext` (gitignored). Read: `sysdeps/i386/i686/fpu/multiarch/s_sinf.c`, `s_sinf-sse2.c`,
+  `s_sincosf.c`, `e_powf.c`, `Makefile` (SSE2 variants and their flags); `sysdeps/i386/fpu/e_acosf.S`, `e_atan2f.S` (file names
+  only: x87 assembly sources); `sysdeps/ieee754/flt-32/s_sinf.c`, `s_cosf.c`, `s_sincosf.c`, `s_sincosf.h`, `s_sincosf_data.c`,
+  `sincosf_poly.h`, `e_powf.c`, `e_powf_log2_data.c`, `math_config.h` (diffed against Arm's with comments stripped). LGPL-2.1-or-later:
+  read for comparison only, nothing copied.
+- **Emscripten**: `emscripten/emsdk:4.0.23`, pulled 2026-12-07 (your approval), digest
+  `sha256:86537645c51e44899812d29820ee3b64b96c321ebb2aba4416a04ceeb1bcde62`, `emcc` 4.0.23 (`7a5d93b5`), Node 22.16.0. Read inside it:
+  `src/settings.js:623` (`JS_MATH = false`), `tools/system_libs.py:1060-1105`, `system/lib/libc/musl/VERSION` (1.2.5),
+  `system/lib/libc/musl/src/math/sinf.c`, `powf.c` (headers: FreeBSD origin, Arm origin).
+- **Rust**: 1.100.0 (`0ef1bc386`, 2026-11-09), the version of `rust:1-bookworm`; installed with rustup 2026-12-07 into the local
+  image `csrs-emsdk-rust` with `wasm32-unknown-emscripten`, and `wasm32-unknown-unknown` added to the local image `csrs-rust-wasm`.
+  `libm` 0.2.16 source headers (`src/math/sinf.rs`, `acosf.rs`, `powf.rs`: FreeBSD origin; `Cargo.toml`: MIT,
+  repository `rust-lang/compiler-builtins`).
+- **Fork** (`~/code/csjs`, read-only): `game/client/Dockerfile:1-33` (emsdk 4.0.23; client build commands, repeated by
+  `experiments/client-parity/rebuild-client.sh`); `.dockerignore`; `game/engine/engine/wscript:297-320` (`-sMAIN_MODULE=1`);
+  `game/cs16-client/CMakeLists.txt:37-47` (`-sSIDE_MODULE=1`), `cl_dll/CMakeLists.txt:13-70` (sources, include paths, defines);
+  `pm_shared/pm_shared.h:88-139`, `pm_shared.cpp:52`, `:386-405`, `:1515-1542`, `:2030`, `:2660`, `:2832`, `:3197`, `:3237`;
+  `pm_shared/pm_math.cpp:24-33`, `:214`, `:379-384`. ReGameDLL (`game/cs16-client/3rdparty/ReGameDLL_CS/regamedll/`):
+  `pm_shared/pm_shared.cpp:6`, `:352-370`, `:1055-1080`, `:1698-1775`, `:2260`, `:2970`, `:3146`; `pm_shared/pm_math.cpp:12-49`,
+  `:199-208`, `:357-376`; `dlls/game.cpp:196`, `:493`.
+- **Deployed client files** (`game/client/dist/runtime/`): `client_emscripten_wasm32.wasm` sha256 `800222dc…`, `xash.wasm`
+  `92c10274…`. Read: their import and export tables (`WebAssembly.Module.imports/exports`) and the client's section table and
+  four differing data bytes. Run: `xash.wasm`'s exported `sinf`, `cosf`, `sincosf`, `acosf`, `atan2f`, `powf`, with every import
+  stubbed and no engine code executed. Nothing was disassembled or decompiled.
+- **Built**: the client, byte-identical to the deployed file with `SOURCE_DATE_EPOCH` 2026-11-28 (`rebuild-client.sh`);
+  `client_pm.so` (GCC 12.2, SSE2) and `libclient_pm.a` (em++ 4.0.23) from the client's movement files; pm-replay for
+  `wasm32-unknown-emscripten`; the math-parity binaries for i686, x86_64, wasm32 (emcc) and `wasm32-unknown-unknown`.
+- **Recorded**: C1-C4 with `GAMELIB=` the SSE2 ReGameDLL and `ENGINE=` the SSE2 engine, `REFERENCE=sse2-lib+sse2-engine`
+  (`e2e/s05/out/sse2full-cov-*`, gitignored).
+
+## Read, built and run in session 10 (S2 movement port, D16), 2026-12-08
+
+- **ReGameDLL in the fork** (`~/code/csjs/game/cs16-client/3rdparty/ReGameDLL_CS/`, read-only): `LICENSE` (MIT, copied
+  unchanged to `licenses/regamedll/LICENSE`); `regamedll/pm_shared/pm_shared.cpp` read in full (1-3581) and translated into
+  `crates/csrs-pmove/src/movement.rs`. Lines checked for the paths no recording reaches: `:171-322`, `:375-496`, `:645-814`,
+  `:1060-1078`, `:1605-1614`, `:1639`, `:1736-1759`, `:1893-1900`, `:1929`, `:2001-2101`, `:2123-2132`, `:2379-2543`,
+  `:2587-2812`, `:2817-2890`, `:3004-3072`, `:3185`, `:3219`. Entry points and globals: `:13`, `:3180-3193`, `:3538-3541`.
+  `extra/cssdk/pm_shared/pm_shared.h:57`, `:65-68` and `extra/cssdk/game_shared/bot/nav.h:137` (constant types).
+  `g_onladder` searched with grep across the whole `regamedll/` tree.
+- **Built**: `csrs-pmove-dll` for `i686-unknown-linux-gnu` (local image `csrs-rust-i686`; session 10 build sha256 `2cd4eb3b…`)
+  and pm-replay with feature `rust-pmove` for `wasm32-unknown-emscripten` (local image `csrs-emsdk-rust`, Emscripten 4.0.23).
+  `csrs-math` and `csrs-pmove` tests on x86_64 (`rust:1-bookworm`, Rust 1.100.0), i686 and wasm32 (Node).
+- **Run**: pm-replay on the 12 coverage recordings (`sse2full-cov-*`, `sse2-cov-*`, `cov-*`, gitignored), with the Rust
+  library and with the SSE2 reference `target/refs/regamedll-sse2/cs_server.so`. `nm -D` on the Rust library (its symbol
+  table only). Nothing was disassembled or decompiled.

@@ -1,6 +1,8 @@
 # Floating point: x87, SSE2 and the Rust movement code (S2 measurements)
 
-Status: rewritten 2026-12-07 with measurements. It replaces the S0.5 note, which predicted these effects from the code without
+Status: rewritten 2026-12-07 with measurements; session 9 (same day) added the SSE2-library-plus-SSE2-engine recordings
+(the primary strict reference, D15), the math-function measurements and the client-parity results
+(`docs/math-functions.md`, `experiments/math-parity/`, `experiments/client-parity/`). It replaces the S0.5 note, which predicted these effects from the code without
 measuring them. Every number below is **verified** (built, run or measured in this session), unless it is marked
 **inferred** or **recalled**. Line numbers refer to ReGameDLL `pm_shared/pm_shared.cpp` unless a file is named. Builds and tools:
 `refs/README.md`.
@@ -20,8 +22,8 @@ There are three references:
 | Reference | Binary | Comparison | Role |
 |---|---|---|---|
 | **x87 original** | the server image's `cs_server.so` and `xash` | diagnostic | historical server behaviour; all S0.5 goldens |
-| **SSE2** | the same source, with `-mfpmath=sse -msse2 -ffp-contract=off -fno-fast-math` | **strict, bit for bit** | numerical parity of the Rust translation |
-| **WebAssembly client** | `cs16-client/pm_shared/`, built with Emscripten | to be measured | client-side prediction. **Parity with the SSE2 server is not demonstrated** |
+| **SSE2** | the same source, with `-mfpmath=sse -msse2 -ffp-contract=off -fno-fast-math`; library **and** engine (D15). Recordings `sse2full-cov-*` | **strict, bit for bit** | numerical parity of the Rust translation |
+| **WebAssembly client** | `cs16-client/pm_shared/`, built with Emscripten 4.0.23 | measured (session 9) | client-side prediction. **Equal to the SSE2 server except where musl's `sinf`/`cosf` differ from glibc's**: 113 of 21,342 calls, numeric only ("Client" below) |
 
 ## Summary of the measurements
 
@@ -45,7 +47,9 @@ There are three references:
      - nothing else.
    - **What differs.** Mostly last bits. However, 8 traces in 4 calls hit a different surface.
    - **Consequence.** An SSE2 engine reference is needed once Rust answers world queries itself. Details are in "Engine" below.
-4. **The math library matters for wasm parity.**
+4. **The math library is the only measured cause of client/server differences** (session 9). Movement calls one
+   transcendental function, `sincosf`. glibc 2.36's equals Arm optimized-routines' on all 2^32 inputs; a Rust port of it
+   does too; the browser client's musl does not ("Math library", "Client"). Earlier estimate:
    - **glibc against musl.** glibc's `sinf`/`cosf` (both server references, on i386 and x86_64 alike) and the Rust `libm` crate (a
      musl port, used by Rust on wasm) differ by 1 ULP on about 0.1% of inputs in [-2π, 2π].
    - **Effect on the recordings.** 0.4-0.6% of recorded calls feed such an input to `AngleVectors`.
@@ -264,45 +268,62 @@ image's glibc 2.36 (`libm.so.6`; the library imports `sincosf@GLIBC_2.1`, read f
   angles alone. Those calls would fail the strict SSE2 comparison if the port used the `libm` crate. The count is a bound on this
   cause only: `atan2f`, `acosf` and `powf` were not measured.
 
-**What this means for the D14 goal (one implementation, native and wasm).**
-- **Wasm.** Rust's `f32::sin` uses glibc on `x86_64-unknown-linux-gnu`, but the `libm` crate on `wasm32-unknown-unknown`
-  [recalled]. The original client is built with Emscripten, whose C library is musl-based [recalled], so it most likely computes
-  like the `libm` crate [inferred, not run].
-- **Native.** So `std` alone would make the native Rust server match the SSE2 server, but not its own wasm build.
-- **Recommended for `csrs-pmove`:** one explicit implementation of `sinf`/`cosf` on every target, chosen by measurement:
-  1. **A Rust port of glibc's algorithm.** glibc's current `sinf`/`cosf` come from Arm's optimized-routines project, which is
-     MIT/Apache-2.0 licensed [recalled; check the source and license before relying on it]. It would match the SSE2 reference bit
-     for bit, natively and in wasm. To verify: the exhaustive comparison above, against glibc, must give 0 differences.
-  2. **The `libm` crate everywhere.** Simpler, and probably closer to the original client. The SSE2 strict comparison then needs a
-     documented exception for the 0.5% of calls above, which weakens it. Not preferred.
-- **The other functions.** `atan2f`, `acosf` and `powf` need the same treatment. They are rarer in the movement code (one to two
-  call sites each). Measure them on the recorded inputs before choosing.
+**Session 9: all candidates measured** (`docs/math-functions.md` has the tables; `experiments/math-parity/`).
+- **Only `sincosf` matters for movement.** Over 21,346 replayed calls the movement code made 130,050 `sincosf` calls and
+  none to `sinf`, `cosf`, `acosf`, `atan2f` or `powf` (LD_PRELOAD shim). `powf` sits behind `mp_stamina_restore_rate > 0`
+  (default 0); `atan2f` and `acosf` are never called.
+- **glibc is Arm's algorithm, verified, not assumed.** On SSE2 CPUs glibc 2.36 i386 dispatches `sinf`/`cosf`/`sincosf` to its
+  generic C code built with SSE2, which is Arm's. The sources match line for line. Over all 2^32 inputs, glibc, Arm upstream
+  (built here) and a throwaway Rust port of Arm's code give identical results. glibc's i386 `acosf`/`atan2f` are x87
+  assembly and differ from Arm's.
+- **The client's libm is musl's FreeBSD-derived code.** It differs from glibc by 1 ULP on about 0.7% of all inputs (sine
+  28.8 M, cosine 27.6 M of 4.29 G). The Rust `libm` crate is the same algorithm.
+- **Effect.** With the libm swapped, the SSE2 server library gives 113 numeric calls (Rust `libm` crate) or none (Arm, the
+  Rust port). No libm choice changed a path.
+- **Proposal**: a shared `csrs-math` crate with the Rust port of Arm's `sinf`/`cosf`/`sincosf`, exhaustively verified
+  against glibc (`docs/math-functions.md`, section 5). **Waiting for your approval.**
 
-## Client: parity is not demonstrated
+## Client: measured (session 9)
 
-**Why it cannot be assumed.**
-- The client's movement code is a different source: `cs16-client/pm_shared/pm_shared.cpp` has 3,248 lines, against ReGameDLL's
-  3,581, and a whitespace-insensitive diff shows 6,829 changed lines.
-- It is compiled by Emscripten (clang) to WebAssembly, with a different math library.
+Full method and tables: `experiments/client-parity/README.md`.
 
-**What the source shows.**
-- The duck and footstep thresholds exist there too, with the same expressions: `pm_shared.cpp:1936` (`TIME_TO_DUCK` 0.4 at
-  `pm_shared.h:70`) and `:428`.
-- WebAssembly rounds every operation, so in both cases the client would take the **SSE2** branch, not the x87 one [inferred from
-  the code and the wasm semantics, not run].
-- `AngleVectors` casts to `float` before `sin` (`pm_math.cpp:22-23`), like ReGameDLL. If Emscripten's `sinf` behaves like the
-  `libm` crate, the client's view vectors differ from the server's in about 0.5% of commands for that reason alone (see "Math
-  library"; inferred, not run).
+**Why it could not be assumed.** The client's movement code is a different source (`cs16-client/pm_shared/pm_shared.cpp`,
+3,248 lines, against ReGameDLL's 3,581; a whitespace-insensitive diff shows 6,829 changed lines). It is compiled by
+Emscripten (clang) to WebAssembly, with a different math library.
 
-**Plan, before the claim is made** (proposed as part of S2; it needs Emscripten in a container, which is a decision for later):
-1. **Client source, native SSE2.** Build `cs16-client/pm_shared` as a 32-bit SSE2 library behind the same replay harness, and
-   replay the SSE2 recordings. Differences then come from the **source**: the client is a different version of the movement code.
-2. **Client source, wasm.** Build the same files with Emscripten and replay the same recordings, from a small Node host that feeds
-   the recorded answers. Differences between steps 1 and 2 come from the **compiler and the math library**.
-3. **Rust `csrs-pmove` on wasm.** Replay the same recordings. That test shows whether one Rust implementation gives the same results
-   natively and in the browser: the D14 goal.
-4. **Live check (S4).** Use the unmodified browser client against the original server and against an SSE2 server, and count
-   prediction corrections. This answers whether any of the above is visible in play.
+**How it was measured.** The client's three movement files run unchanged behind pm-replay, on the primary recordings:
+- natively, with GCC 12.2 and the SSE2 flags;
+- natively, with the libm swapped by the LD_PRELOAD shim;
+- in wasm, built with Emscripten 4.0.23 and the client's own flags, with pm-replay itself built for
+  `wasm32-unknown-emscripten`.
+
+The structure layouts are identical on i386 and wasm32. The client build was reproduced byte for byte (`__DATE__` pinned),
+and its movement objects are the ones linked into the wasm replay.
+
+| Movement code | libm | Exact | Numeric | Path |
+|---|---|---:|---:|---:|
+| SSE2 server library | glibc | 21,346 | 0 | 0 |
+| client, native SSE2 | glibc | 21,343 | 0 | 3* |
+| client, native SSE2 | Rust `libm` crate (musl's algorithm) | 21,230 | 113 | 3* |
+| client, wasm (deployed objects) | Emscripten musl | 21,230 | 113 | 3* |
+
+\* Stale bytes after the NUL of the texture-name buffer: the client copies with `strcpy`
+(`cs16-client/pm_shared/pm_shared.cpp:401`), ReGameDLL with `Q_strlcpy` (`pm_shared.cpp:367`). Not movement.
+
+**Answer.**
+- **Same results apart from libm.** Apart from `sinf`/`cosf`, the client computes exactly what the SSE2 server computes on
+  C1-C4.
+- **Compiler and target change nothing.** The wasm and native-with-musl reports are byte-identical, call by call. Compiling
+  with clang to WebAssembly instead of GCC to SSE2 makes no measurable difference here.
+- **The duck and footstep thresholds follow the SSE2 branch.** They take the SSE2 branch in the client too. No call on these
+  recordings differed in path.
+- **Size of the libm difference.** It touches 0.53% of `PM_Move` calls. View vectors differ by at most 2 ULP, velocity by
+  at most 3.1e-5 units/s, and the origin never differs.
+
+**Still open.**
+- The client's prediction-only paths (`server == 0`) are not exercised by server recordings.
+- Free-run drift is not measured.
+- The live check (S4) is still to do: count prediction corrections with the unmodified client.
 
 ## Limits of these measurements
 
