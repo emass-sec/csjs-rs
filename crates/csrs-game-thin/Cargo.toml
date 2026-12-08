@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-game-thin"
+version = "0.1.0"
+description = "S1 thin game library: join, spawn, walk, jump, duck and the basic HUD, with csrs-pmove, behind the HLSDK C ABI"
+edition.workspace = true
+license.workspace = true
+rust-version = "1.84"
+publish = false
+
+[lib]
+# cdylib: the cs_server.so the engine loads with -dll (i686). rlib: for tests and tools.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+csrs-abi = { path = "../csrs-abi" }
+csrs-pmove = { path = "../csrs-pmove" }

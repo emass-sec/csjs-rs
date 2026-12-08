@@ -52,6 +52,16 @@ const.h; Xash3D's physint.h, GPL-3.0-or-later; Quake's cvardef.h,
 GPL-2.0-or-later). It contains no code from those headers beyond the
 interface definitions themselves.
 
+crates/csrs-game-thin (stage S1) is written for this repository, but parts of
+it follow ReGameDLL_CS's dlls/client.cpp, player.cpp and world.cpp closely
+enough to be treated as derived from them: the networked-state functions
+(AddToFullPack, CreateBaseline, UpdateClientData, GetHullBounds,
+SetupVisibility), the player spawn fields, the order of the HUD messages, the
+user-message names and sizes, the signon weapon list (as recorded from the
+reference server) and the fourteen light-style patterns of world.cpp. The same
+ReGameDLL_CS and Half-Life 1 SDK terms as for crates/csrs-pmove apply; the
+crate is distributed under GPL-3.0-or-later.
+
 Half-Life 1 SDK
 ---------------
 Code in this repository that mirrors Half-Life SDK interface structures, such

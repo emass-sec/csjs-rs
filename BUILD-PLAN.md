@@ -249,6 +249,15 @@ on four maps (`docs/movement-coverage.md`).
 
 ### S1. Thin A: a Rust game library, the client joins and walks  (`crates/csrs-abi`, `crates/csrs-game-thin`)
 
+**Status (2026-12-08, session 11): exit criteria met; awaiting your review.** Results: `docs/s1-results.md`.
+- The unmodified browser client joins `de_dust2` on the Rust library and plays: 300 s of scripted movement with 0
+  prediction corrections and 0 teleports (18,043 frames). The ReGameDLL session with the same input also had 0 errors.
+- The 8 golden messages pass (2 situational differences). The client copes without the game's delta encoders.
+- `csrs-abi` carries 711 generated layout assertions.
+- A map change in one process works, and its recordings replay exactly. The headless browser is killed for memory 12-30 s
+  after any level change, with either library, so the second map was checked for about 10 s.
+- Found by the comparison and fixed: the CS rules' movement cvars (`sv_accelerate 5`, `sv_stopspeed 75`, `sv_maxspeed 900`, ...).
+
 **Builds on:** the stub in `experiments/rust-gamedll-stub` (already loads and creates entities) and `csrs-pmove` (S2).
 
 **Scope (D17).** Join, spawn, walk, jump, duck and the basic HUD only. No weapons, economy, rounds or game rules. The
@@ -296,8 +305,9 @@ later stages.
 
 ### S2. Rust pmove with a parity harness  (`crates/csrs-pmove`)
 
-**Status (2026-12-08): implementation complete (D17); live integration validation pending.** Exit criteria 1 and 2 are met.
-Criterion 3, the live walk without rubber-banding, is measured in S1.
+**Status (2026-12-08): complete.** Exit criteria 1 and 2 were met in session 10. Criterion 3, the live walk without
+rubber-banding, was met in S1 (session 11): 0 prediction corrections in 300 s with `csrs-pmove` in the server
+(`docs/s1-results.md`).
 Results: `docs/s2-results.md`.
 - `crates/csrs-math` (D16) and `crates/csrs-pmove`, plus `crates/csrs-pmove-dll`, which puts the movement code behind the
   game-library ABI.

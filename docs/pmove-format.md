@@ -198,13 +198,13 @@ that the two counters held the right value at every call. A counter error with n
 | 3. State comparison at every call against the checkpoint table | **Not done.** No checkpoint table exists, and the Rust library's `PmState` counters (`stuck_check_time`, `skip_step`) are not exposed to pm-replay. The only hidden state compared at every call is `rgStuckLast`, which ReGameDLL exports | `crates/csrs-spy/src/bin/pm-replay.rs:649-654` |
 | 4. Seeding the counters for a mid-stream replay | **Not done.** Only full-stream replay is valid, and pm-replay only does that | |
 | 5a. Two players wading in turn (the counter is process-wide) | **Not recorded.** C4 has 16 wading steps from one player | |
-| 5b. A map change inside one process (the counters must survive it) | **Not recorded.** Every recording is one map | |
+| 5b. A map change inside one process (the counters must survive it) | **Recorded and replayed (S1, 2026-12-08).** Two live sessions span `changelevel de_dust2` in one process: the Rust library's (3,472 calls) replays exactly through the SSE2 C library, and ReGameDLL's (5,918 calls, x87) gives identical per-call reports through the Rust and the SSE2 C libraries. Both rebuild the counters from the stream start, so a counter error across the change would show as a query divergence. Short: about 10 s of movement on the second map (a browser memory limit). `PM_Init` runs once per process, not per map | `docs/s1-results.md`, "Map change"; `target/s1/replay/` |
 | 5c. Client-side recordings (`rgStuckCheckTime[..][1]`) | **Not recorded.** The server only runs index 0. The client's copy is a different library (`experiments/client-parity/`), replayed per call | |
 
-Checks 1 (as a routine test with a checkpoint table), 3, 4 and 5a-5c are **outstanding**. They do not block S1. In S1,
-the counters live in the game library's movement state, which persists for the life of the process across players,
-connections and map changes, as the C statics do. S1's test plan includes a map change in one process
-(`docs/s1-results.md`).
+Checks 1 (as a routine test with a checkpoint table), 3, 4, 5a and 5c are **outstanding**; 5b is covered by replay but
+short. In S1 the counters live in the game library's movement state, which persists for the life of the process across
+players, connections and map changes, as the C statics do (`docs/s1-results.md`). Replay parity, including across the
+level change, is evidence about the observable queries, not proof that every internal counter value matched.
 
 **Verified by full replay (S2, 2026-12-07).** `pm-replay` runs each stream from its start, so the library rebuilds both counters
 itself. Before each call it compares the library's `rgStuckLast` with the recorded value (a difference would count as a logic

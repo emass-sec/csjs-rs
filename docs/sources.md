@@ -260,3 +260,32 @@ Local, read-only; same fork state as above.
 - **Run**: pm-replay on the 12 coverage recordings (`sse2full-cov-*`, `sse2-cov-*`, `cov-*`, gitignored), with the Rust
   library and with the SSE2 reference `target/refs/regamedll-sse2/cs_server.so`. `nm -D` on the Rust library (its symbol
   table only). Nothing was disassembled or decompiled.
+
+## Read, built and run in session 11 (D17 follow-up and S1), 2026-12-08
+
+- **Licensing review (D17)**: upstream ReGameDLL_CS cloned read-only into the scratch area at commit `6433fac`
+  (https://github.com/rehlds/ReGameDLL_CS, read 2026-12-08) and compared file by file with the fork's vendored copy
+  (closest upstream state `2195b47`); `git log` of the MIT transition commit `aef0be9`; Valve's HL1 SDK `LICENSE`
+  (https://github.com/ValveSoftware/halflife/blob/master/LICENSE, read 2026-12-08, last changed 2019-06-06). Findings in
+  `docs/licensing.md` section 4.
+- **Engine** (`~/code/csjs/game/engine/engine/`, fork `f648675`, read-only):
+  - `server/sv_game.c`: `SV_PEntityOfEntIndex` `:42-60`; `SV_AllocPrivateData` `:1078-1130`; `pfnIndexOfEdict`
+    `:3365-3373` (raises `Host_Error` for a pointer outside the array); `pfnPvAllocEntPrivateData` `:2923-2936`;
+    `SV_ParseEdict` `:4940-5040` (the "angle" key, custom entities); `SV_LoadFromFile` `:5050-5095`; the library load
+    sequence `:5194-5320` (`GiveFnptrsToDll`, `GetNewDLLFunctions`, `GetEntityAPI2` then `GetEntityAPI`).
+  - `server/sv_phys.c:2101-2130` (`SV_InitPhysicsAPI`, `Server_GetPhysicsInterface`), `:23` (its signature).
+  - `server/sv_pmove.c:197`, `:390`, `:521`, `:549`, `:632-639`, `:975-991` (player index, `onground`, touch list).
+  - `server/sv_client.c:2632-2830` and `:3075-3140` (client commands; entity tools `ent_fire`, gated by
+    `sv_enttools_enable`, used as the prediction recorder's positive control).
+  - `client/dll_int/cl_pmove.c:24-26`, `:195-235` (`cl_showerror` output); `client/console.c:106`, `:133-139`,
+    `:1135-1170` (`notify_t`, `Con_NPrintf`); `common/xash3d_types.h:12` (`MAX_STRING`).
+- **ReGameDLL in the fork** (read-only): `dlls/world.cpp:367-472` (light styles, `sv_zmax`, `skyname`, `MaxRange`);
+  `dlls/client.cpp` (`ServerActivate` `:3866-3867`; `AddToFullPack`, `CreateBaseline`, `UpdateClientData`,
+  `GetHullBounds`, `SetupVisibility`, `CmdEnd`); `dlls/player.cpp` (`Spawn`, `UpdateClientData`); licence headers of
+  `client.cpp`, `player.cpp`, `world.cpp`.
+- **Built**: `csrs-abi` layout assertions from clang record-layout dumps for i386 and wasm32 (`crates/csrs-abi/layout/run.sh`,
+  `rust:1-bookworm` with clang); `csrs-game-thin` for `i686-unknown-linux-gnu` (`scripts/build-game-thin.sh`).
+- **Run**: the S1 live sessions (`e2e/s1/run.sh`, outputs gitignored): the Rust library and the image's ReGameDLL, each with
+  one headless browser client; spy runs of both for the message comparison (`e2e/s1/golden-check.py`, which also reads the
+  private S0.5 session 4 and 5 recordings). `nm -D` on the Rust library (its symbol table only). Nothing was disassembled
+  or decompiled.

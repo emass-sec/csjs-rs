@@ -1,18 +1,47 @@
 # STATUS (resume point)
 
-Updated: 2026-12-08, session 11. **S2: implementation complete, live integration validation pending (D17). Stage S1 in
-progress on branch `stage/s1`.** Git (D17, no history rewritten): `main` = `stage/a0` = `59ac855` (A0 + S0.5); S2 on
-`stage/s2` (`2ca37fd`, `df6b123` sessions 9-10, then the D17 docs commit); S1 on `stage/s1`. Nothing pushed.
+Updated: 2026-12-08, session 11. **S1 complete (exit criteria met), awaiting your review. S2 complete** (its live
+criterion was met in S1). Git (D17, no history rewritten): `main` = `stage/a0` = `59ac855` (A0 + S0.5); S2 on `stage/s2`
+(`2ca37fd`, `df6b123`, `af46da1`); S1 on `stage/s1` (branched from `af46da1`, committed at the end of session 11).
+Nothing pushed.
 
 Session 11 (2026-12-08), after your decisions (D17, `BUILD-PLAN.md` section 12):
-- Sessions 9 and 10 committed as `df6b123` on `stage/s2`. Before the commit: tests passed (`scripts/test-math.sh`,
-  `scripts/test-pmove.sh` on x86_64, i686 and wasm32; workspace `cargo test`), hygiene was clean on 81 files, and the diff was reviewed.
-- Docs:
-  - `BUILD-PLAN.md`: S2 status, S1 tasks amended (task 6: `csrs-pmove` directly; tasks 8-9 new), git rule 7, D7, D17.
-  - `docs/world-query.md`: rewritten to the implemented interface.
-  - `docs/pmove-format.md`: hidden-counter audit (checks 1, 3, 4 and 5 outstanding).
-  - `docs/licensing.md` section 4: the file-level ReGameDLL review. `NOTICE` updated.
-- Next: S1 (`csrs-abi`, `csrs-game-thin`).
+- **Before S1.**
+  - Sessions 9 and 10 were committed as `df6b123` after tests, hygiene and a diff review. The D17 docs were committed as
+    `af46da1`: `BUILD-PLAN.md` (S2 status, S1 tasks amended, git rule 7), `docs/world-query.md` (as built),
+    `docs/pmove-format.md` (hidden-counter audit), `docs/licensing.md` section 4 and `NOTICE`.
+- **S1** (`docs/s1-results.md`):
+  - **`crates/csrs-abi`** (D1): ABI types and tables, 711 generated layout assertions (i386 = wasm32), 51 constant checks.
+    `csrs-pmove` and `csrs-spy` use it. S2 parity was re-run after the move and is unchanged: 21,346 of 21,346 strict-reference
+    calls exact, wasm identical.
+  - **`crates/csrs-game-thin`**: all 50 `DLL_FUNCTIONS`, `csrs-pmove` with live cvars, stamina rejected, process-lifetime
+    movement state, `catch_unwind` at every entry point, validated edicts and counts. `unsafe` code is in `lib.rs` and `engine.rs` only.
+  - **Live** (unmodified engine and browser client, de_dust2):
+    - joins in 7 s; health HUD; `status` lists the player;
+    - **300 s of movement: 0 prediction errors, 0 teleports** (18,043 frames). The ReGameDLL session with the same input
+      also had 0 errors. A positive control (the engine lifting the player by 10 and 100 units) is seen in every run;
+    - 8 of 8 golden messages pass, with 2 situational differences;
+    - the client copes without the game's delta encoders.
+  - **Fixed after the comparison**: the CS rules' movement cvars (`sv_accelerate 5`, `sv_friction 4`, `sv_stopspeed 75`;
+    `sv_gravity 800`, `sv_maxspeed 900`, `sv_stepsize 18`). The engine defaults had made walking accelerate twice as fast.
+  - **Map change**: works and replays exactly across the change (`docs/pmove-format.md` check 5b). The headless browser
+    is killed for memory 12-30 s after any level change, with either library (`docs/headless-browser-memory.md`,
+    addendum), so the second map was checked for about 10 s.
+  - **Tools**: `scripts/build-game-thin.sh`, `e2e/s1/run.sh`, `e2e/s1/golden-check.py`, `e2e/s1/pm-segments.py`. The
+    prediction recorder, screenshots and debug verbs were added to `e2e/a0/drive.mjs`.
+  - **Docs**: `docs/s1-results.md` (new), `BUILD-PLAN.md` (S1 and S2 status), `docs/pmove-format.md`,
+    `docs/headless-browser-memory.md`, `docs/licensing.md` (`csrs-game-thin`), `NOTICE`, `docs/sources.md`.
+
+Your decisions (end of stage S1):
+1. **Review S1** (`docs/s1-results.md`). Accept the two limits as reported: the map change was checked for about 10 s,
+   and rubber-banding was judged from the corrections, not by eye?
+2. **Merge** (git rule 7): `stage/s2` into `main` now that its live criterion has passed, then `stage/s1`? And push?
+   (Nothing is pushed.)
+3. **Next** (the plan's question): S3 (protocol crates), or first extend S1 (weapons, a second player, entity ownership)?
+4. Optional: install `clippy` in the build images (a network download inside a container) so lints run routinely.
+
+Open: the headless browser's memory growth (harness, not the server); the client's prediction-only paths and cumulative
+drift (S4); `atan2f`, `acosf`, `powf` (when needed); `docs/pmove-format.md` checks 1, 3, 4, 5a and 5c.
 
 Session 10 (2026-12-08), after your approval of `csrs-math` (D16):
 - **`crates/csrs-math`.** The Arm port, finished as approved. Golden-value regression tests (55 edge inputs, a 2^20
@@ -35,14 +64,8 @@ Session 10 (2026-12-08), after your approval of `csrs-math` (D16):
   `NOTICE` (derived code: `csrs-pmove` from ReGameDLL, `csrs-math` from Arm), `licenses/regamedll/LICENSE` (new, MIT
   text), `experiments/math-parity/README.md`, `docs/sources.md`.
 
-Your decisions (end of stage S2):
-1. **Canonical variant (S2 task 5):** the reference server's ReGameDLL as compiled (`docs/s2-results.md`). Confirm?
-2. **FMA:** no compiler flags are needed (`docs/s2-results.md`). Noted, nothing to decide unless you disagree.
-3. **Commit** sessions 9 and 10 (scripts/hygiene.sh to run first)?
-4. **Next:** S1 (the Rust game library, where S2's criterion 3 is checked), or something else first.
-
 Open (not blockers for S2, D16): the client's prediction-only paths and cumulative drift (S4); `atan2f`, `acosf`, `powf`
-(when needed); S2 criterion 3 (after S1).
+(when needed); S2 criterion 3 (met in S1, session 11).
 
 Session 9 (2026-12-07):
 - **Commit** of the 31 session 8 files (your decision 1): `2ca37fd`, hygiene clean.
