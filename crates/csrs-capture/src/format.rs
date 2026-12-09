@@ -91,6 +91,16 @@ impl<W: Write> Writer<W> {
 
 /// Reads a whole capture. Errors name the byte offset of the bad record.
 pub fn read_all(bytes: &[u8]) -> Result<Vec<Record>, String> {
+    match read_prefix(bytes)? {
+        (out, None) => Ok(out),
+        (_, Some(e)) => Err(e),
+    }
+}
+
+/// Reads the records before the first bad one: for a capture whose writer died (the VM restarted
+/// during `cap1`, and its last page was lost). Returns the records and, if the file did not end
+/// cleanly, why reading stopped. A bad file header is still an error.
+pub fn read_prefix(bytes: &[u8]) -> Result<(Vec<Record>, Option<String>), String> {
     if bytes.len() < 12 || &bytes[..8] != MAGIC {
         return Err("not a capture file (magic)".into());
     }
@@ -101,20 +111,34 @@ pub fn read_all(bytes: &[u8]) -> Result<Vec<Record>, String> {
     let mut out = Vec::new();
     let mut at = 12;
     while at < bytes.len() {
-        let head = bytes.get(at..at + RECORD_HEAD).ok_or(format!("truncated record head at offset {at}"))?;
-        let kind = Kind::from_u8(head[0]).ok_or(format!("unknown kind {} at offset {at}", head[0]))?;
-        let dir = match head[1] {
-            0 => Dir::ToServer,
-            1 => Dir::ToClient,
-            d => return Err(format!("unknown direction {d} at offset {at}")),
-        };
-        let conn = u32::from_le_bytes(head[2..6].try_into().unwrap());
-        let t_us = u64::from_le_bytes(head[6..14].try_into().unwrap());
-        let len = u32::from_le_bytes(head[14..18].try_into().unwrap()) as usize;
-        let start = at + RECORD_HEAD;
-        let data = bytes.get(start..start + len).ok_or(format!("truncated record data at offset {at}"))?;
-        out.push(Record { kind, dir, conn, t_us, data: data.to_vec() });
-        at = start + len;
+        match record_at(bytes, at) {
+            Ok((r, next)) => {
+                out.push(r);
+                at = next;
+            }
+            Err(e) => return Ok((out, Some(e))),
+        }
     }
-    Ok(out)
+    Ok((out, None))
+}
+
+fn record_at(bytes: &[u8], at: usize) -> Result<(Record, usize), String> {
+    let head = bytes.get(at..at + RECORD_HEAD).ok_or(format!("truncated record head at offset {at}"))?;
+    // The proxy never writes an all-zero head (connections count from 1, and an Open record holds
+    // the peer). Zeros are a page the writer never got to disk: the file's size grew, its data didn't.
+    if head.iter().all(|&b| b == 0) {
+        return Err(format!("zero-filled bytes from offset {at} (data lost when the writer died)"));
+    }
+    let kind = Kind::from_u8(head[0]).ok_or(format!("unknown kind {} at offset {at}", head[0]))?;
+    let dir = match head[1] {
+        0 => Dir::ToServer,
+        1 => Dir::ToClient,
+        d => return Err(format!("unknown direction {d} at offset {at}")),
+    };
+    let conn = u32::from_le_bytes(head[2..6].try_into().unwrap());
+    let t_us = u64::from_le_bytes(head[6..14].try_into().unwrap());
+    let len = u32::from_le_bytes(head[14..18].try_into().unwrap()) as usize;
+    let start = at + RECORD_HEAD;
+    let data = bytes.get(start..start + len).ok_or(format!("truncated record data at offset {at}"))?;
+    Ok((Record { kind, dir, conn, t_us, data: data.to_vec() }, start + len))
 }

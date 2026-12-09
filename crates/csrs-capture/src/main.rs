@@ -8,11 +8,13 @@ const USAGE: &str = "usage:
   csrs-capture proxy --listen <addr:port> --upstream <host:port> -o <file.cap>
       Forward every TCP connection on --listen to --upstream, unchanged, and record the
       WebSocket messages of both directions in <file.cap> (keep it under private/).
-  csrs-capture summary <file.cap>
+  csrs-capture summary <file.cap> [--prefix]
       Per connection and direction: datagrams by header class (out-of-band, split,
       compressed, netchan), bytes, out-of-band commands, protocol errors.
-  csrs-capture dump <file.cap> [--conn <n>] [--limit <n>]
-      One line per record with the first bytes (default limit 200).";
+  csrs-capture dump <file.cap> [--conn <n>] [--limit <n>] [--prefix]
+      One line per record with the first bytes (default limit 200).
+  --prefix (summary, dump): read the records before the first bad one, for a capture whose
+      writer died, and say on stderr where reading stopped.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -29,9 +31,16 @@ fn opt<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
 }
 
-fn read(path: &str) -> Result<Vec<format::Record>, String> {
+fn read(path: &str, args: &[String]) -> Result<Vec<format::Record>, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    format::read_all(&bytes).map_err(|e| format!("{path}: {e}"))
+    if !args.iter().any(|a| a == "--prefix") {
+        return format::read_all(&bytes).map_err(|e| format!("{path}: {e}"));
+    }
+    let (records, stop) = format::read_prefix(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    if let Some(e) = stop {
+        eprintln!("csrs-capture: {path}: read {} records, then stopped: {e}", records.len());
+    }
+    Ok(records)
 }
 
 fn run(args: &[String]) -> Result<(), String> {
@@ -42,7 +51,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         Some("summary") => {
             let path = args.get(1).ok_or(USAGE)?;
-            print!("{}", summary::summary(&read(path)?));
+            print!("{}", summary::summary(&read(path, args)?));
             Ok(())
         }
         Some("dump") => {
@@ -50,7 +59,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let num = |n: &str| opt(args, n).map(|v| v.parse::<u64>().map_err(|e| format!("{n}: {e}"))).transpose();
             let conn = num("--conn")?.map(|c| c as u32);
             let limit = num("--limit")?.unwrap_or(200) as usize;
-            print!("{}", summary::dump(&read(path)?, conn, limit));
+            print!("{}", summary::dump(&read(path, args)?, conn, limit));
             Ok(())
         }
         _ => Err(USAGE.into()),

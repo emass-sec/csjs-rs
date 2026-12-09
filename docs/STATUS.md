@@ -1,7 +1,36 @@
 # STATUS (resume point)
 
-Updated: 2026-12-08, session 12. **S1 and S2 closed (D18). `stage/s2` and `stage/s1` merged into `main`
-(fast-forward). S3 started on `stage/s3`.** Nothing pushed.
+Updated: 2026-12-09, session 13. **S3 in progress on `stage/s3`.** S1 and S2 closed and merged into `main` (D18).
+Nothing pushed.
+
+Session 13 (2026-12-09), resuming D18 after another crash:
+- **Recovery.** Session 12's attempt crashed during the first reference capture (`cap1`): the WSL VM restarted at
+  22:05. Found afterwards:
+  - `crates/csrs-bitio` written but uncommitted (now reviewed and tested);
+  - the `csrs-s3` Docker network (removed);
+  - a `cap1` capture cut off by a lost page.
+- **Root cause of the VM restarts, found** [verified, Windows event log]: the Windows **host** ran out of commit.
+  - Event 2004 at 22:05:22 and at 21:43:27 matches this crash and the session 12 one.
+  - The host has a fixed 256 MB pagefile. A Windows desktop application unrelated to this project grows to
+    6-20 GB. The VM-side watchdog cannot see host commit.
+  - Details: `docs/headless-browser-memory.md`, session 13 addendum.
+  - **Owner's choice, not changed by me:** a larger or system-managed pagefile, or closing that application before
+    browser runs.
+- **Harness.** `e2e/s3/capture.sh` now has a host free-commit watchdog (floor 3000 MB) and a start check (10000
+  MB). Logs are `sync`ed.
+- **`csrs-capture --prefix`** salvages truncated captures. The reader rejects zero-filled heads. 13 tests.
+- **`cap1` salvaged:** 7,520 records, about 140 s, both clients, up to firing and reload. No kills, round end or
+  level change.
+- **`crates/csrs-bitio` (S3 task 2a):**
+  - 12 tests;
+  - clippy clean;
+  - its claims about engine spill and pad bits checked against `net_buffer.c`/`.h`
+    (`docs/s3-results.md`).
+- **Next action:** the full reference capture, `cap2`:
+  `GAME_DATA=~/code/csjs/website/public/game-data STAGE=~/code/csjs-rs/csrs-a0-stage VALVE_ZIP=~/code/csjs/website/public/valve.zip e2e/s3/capture.sh cap2`.
+  - If the session dies: check `uptime`, remove the `csrs-s3` network and containers, and read
+    `private/s3/cap2/mem.log` (column 3 is host free commit) and `watchdog.log`.
+  - Then: decode `cap2` and `cap1` by hand (the oracle), then `csrs-lzss`, `csrs-netchan`.
 
 Session 12 (2026-12-08), after your decisions (D18, `BUILD-PLAN.md` section 12):
 - **Recovery.** The previous attempt at this session crashed: the whole WSL VM restarted at about 21:45 during a live

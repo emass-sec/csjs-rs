@@ -373,7 +373,9 @@ D14 answers task 1:
 
 ### S3. Protocol crates checked against real traffic  (`csrs-capture`, `csrs-bitio/-lzss/-netchan/-delta/-msg/-signon`)
 
-**Status: started 2026-12-08 (D18), branch `stage/s3`.** Results go in `docs/s3-results.md`.
+**Status: started 2026-12-08 (D18), branch `stage/s3`.** Results go in `docs/s3-results.md`. Done so far: task 1
+(capture proxy) and the bit buffer of task 2 (`csrs-bitio`). The first capture, `cap1`, was cut short by a VM restart.
+The cause was host commit exhaustion, not the server (`docs/headless-browser-memory.md`, session 13).
 
 **Scope (D18).** S3 is about the protocol, not game rules: S1 is **not** extended with weapons or rules. The traffic that
 the protocol crates must parse comes from the **original ReGameDLL server** (the unmodified `csjs-public-server` image).
@@ -386,6 +388,7 @@ fired, damage and kills, round end and restart, chat, a map change. These sessio
 
 Because of the headless browser memory problem (`docs/headless-browser-memory.md`), captures are short, scripted
 sessions (a few minutes each) with a per-browser memory cap and a host-memory watchdog, not one long session.
+On WSL the watchdog must watch the Windows host's free commit, not only the VM's `MemAvailable` (session 13).
 
 **Tasks**
 1. **Capture proxy first:** a Rust WebSocket proxy between the browser and the native server that logs each binary frame with direction and

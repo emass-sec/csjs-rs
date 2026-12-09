@@ -22,13 +22,18 @@
 #   second sign-on), and both clients rejoin.
 #
 # The headless browsers' memory grows while firing (docs/headless-browser-memory.md): each browser is
-# capped, and a watchdog stops both browsers when the VM's MemAvailable falls below WATCH_FLOOR_MB.
+# capped, and a watchdog stops both browsers when the VM's MemAvailable falls below WATCH_FLOOR_MB, or
+# when the Windows host's free commit (FreeVirtualMemory) falls below HOST_FLOOR_MB. The second is
+# the one that matters on WSL: the VM restarts happened when the *host* ran out of commit while the
+# VM still reported gigabytes available (Windows event 2004, docs/headless-browser-memory.md).
+# The run refuses to start when the host's free commit is below HOST_START_MB.
 #
 # Usage: GAME_DATA=... STAGE=... VALVE_ZIP=... e2e/s3/capture.sh <run-name>
 # Needs: scripts/build-spy.sh (SPY=1), scripts/cargo.sh build --release -p csrs-capture -p csrs-assets,
 #        e2e/a0/prepare.sh (the client copy in e2e/a0/work).
 # Output: private/s3/<run-name>/ (gitignored; captures can hold file-transfer bytes): capture.cap,
-#         spy/, server.log, terrorist.jsonl, counter.jsonl, proxy.log, mem.log, run.txt.
+#         spy/, server.log, terrorist.jsonl, counter.jsonl, proxy.log, mem.log (epoch, VM MemAvailable MB,
+#         host free commit MB), hostmem.log, run.txt.
 set -e
 { # one block: sh parses the whole script before running it, so editing it mid-run is safe
 : "${GAME_DATA:?}"; : "${STAGE:?}"; : "${VALVE_ZIP:?}"
@@ -37,33 +42,51 @@ HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"; A0="$R
 OUT="$ROOT/private/s3/$RUN"; NET=csrs-s3; LIB="$ROOT/target/i686-unknown-linux-gnu/release"
 BIN="$ROOT/target/release"
 BROWSER_MEM="${BROWSER_MEM:-4000m}"; WATCH_FLOOR_MB="${WATCH_FLOOR_MB:-2000}"; STAY="${STAY:-15}"
+HOST_FLOOR_MB="${HOST_FLOOR_MB:-3000}"; HOST_START_MB="${HOST_START_MB:-10000}"
 [ -e "$OUT" ] && { echo "$OUT exists: choose another run name" >&2; exit 1; }
 [ -x "$BIN/csrs-capture" ] && [ -x "$BIN/csrs-assets" ] || { echo "build first: scripts/cargo.sh build --release -p csrs-capture -p csrs-assets" >&2; exit 1; }
 [ "$SPY" = 1 ] && { [ -f "$LIB/libcsrs_spy.so" ] || { echo "build the spy first: scripts/build-spy.sh" >&2; exit 1; }; }
+# Host commit (WSL only): one long-lived powershell prints "epoch free_commit_MB free_phys_MB" each second.
+host_free() { tail -n 1 "$OUT/hostmem.log" 2>/dev/null | tr -d '\r' | awk 'NF == 3 {print $2}'; }
+HOSTPS_CMD='$ErrorActionPreference="Stop"; for($i=0;$i -lt 1200;$i++){ $o=Get-CimInstance Win32_OperatingSystem; "{0} {1} {2}" -f [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(),[int]($o.FreeVirtualMemory/1024),[int]($o.FreePhysicalMemory/1024); Start-Sleep -Milliseconds 1000 }'
 mkdir -p "$OUT/spy" "$OUT/terrorist" "$OUT/counter"
+if command -v powershell.exe >/dev/null 2>&1; then
+  powershell.exe -NoProfile -Command "$HOSTPS_CMD" > "$OUT/hostmem.log" 2>/dev/null & HOSTPS=$!
+  sleep 3; h=$(host_free)
+  [ -n "$h" ] || { echo "host memory sampler gave no value" >&2; kill "$HOSTPS"; exit 1; }
+  if [ "$h" -lt "$HOST_START_MB" ]; then
+    echo "host free commit $h MB is below HOST_START_MB=$HOST_START_MB: close memory-heavy Windows programs first" >&2
+    kill "$HOSTPS"; exit 1
+  fi
+else
+  echo "no powershell.exe: host commit watchdog off (not WSL?)" >&2
+fi
 dll=/csjs/cs_server.so; [ "$SPY" = 1 ] && dll=/gamelib/libcsrs_spy.so
-printf 'spy=%s\nimage=%s\ngit_head=%s\nbrowser_mem=%s\nwatch_floor_mb=%s\n' "$SPY" \
+printf 'spy=%s\nimage=%s\ngit_head=%s\nbrowser_mem=%s\nwatch_floor_mb=%s\nhost_floor_mb=%s\nhost_free_at_start_mb=%s\n' "$SPY" \
   "$(docker image inspect csjs-public-server --format '{{.Id}}' | cut -c8-19)" "$(git -C "$ROOT" rev-parse --short HEAD)" \
-  "$BROWSER_MEM" "$WATCH_FLOOR_MB" > "$OUT/run.txt"
+  "$BROWSER_MEM" "$WATCH_FLOOR_MB" "$HOST_FLOOR_MB" "${h:-none}" > "$OUT/run.txt"
 
 docker network inspect "$NET" >/dev/null 2>&1 || docker network create --internal "$NET" >/dev/null
 PLAYERS="csrs-s3-terrorist csrs-s3-counter"
 cleanup() {
   [ -n "${WATCH:-}" ] && kill "$WATCH" 2>/dev/null
+  [ -n "${HOSTPS:-}" ] && kill "$HOSTPS" 2>/dev/null
   docker stop -t 3 $PLAYERS csrs-s3-proxy csrs-s3-server csrs-s3-assets >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-# Watchdog: the VM restarted during a browser run (session 12); stop the browsers before memory runs out.
+# Watchdog: the VM restarted during browser runs (sessions 6, 12, 13); stop the browsers before memory
+# runs out, in the VM or on the host. `sync` keeps the logs if the VM dies anyway (cap1 lost its tail).
 ( while :; do
-    a=$(awk '/^MemAvailable/ {print int($2 / 1024)}' /proc/meminfo)
-    echo "$(date +%s) $a" >> "$OUT/mem.log"
-    if [ "$a" -lt "$WATCH_FLOOR_MB" ]; then
-      echo "watchdog: MemAvailable $a MB below $WATCH_FLOOR_MB MB, stopping the browsers" | tee -a "$OUT/watchdog.log" >&2
+    a=$(awk '/^MemAvailable/ {print int($2 / 1024)}' /proc/meminfo); h=$(host_free)
+    echo "$(date +%s) $a ${h:--}" >> "$OUT/mem.log"
+    if [ "$a" -lt "$WATCH_FLOOR_MB" ] || { [ -n "$h" ] && [ "$h" -lt "$HOST_FLOOR_MB" ]; }; then
+      echo "watchdog: VM MemAvailable $a MB (floor $WATCH_FLOOR_MB), host free commit ${h:--} MB (floor $HOST_FLOOR_MB): stopping the browsers" | tee -a "$OUT/watchdog.log" >&2
       docker stop -t 1 $PLAYERS >/dev/null 2>&1 || true
     fi
+    sync
     sleep 1
   done ) & WATCH=$!
 
@@ -121,6 +144,7 @@ docker logs csrs-s3-server 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$OUT/server.log" 
 rm -rf "$OUT/terrorist/profile" "$OUT/counter/profile"
 grep -h '"visit-playable"\|"visit-end"\|"mark"\|"kind":"error"\|start-failed\|pageerror\|"deadline"' "$OUT"/*.jsonl | cut -c1-200 || true
 cat "$OUT/watchdog.log" 2>/dev/null || true
-echo "min MemAvailable (MB): $(sort -k2 -n "$OUT/mem.log" | head -1 | cut -d' ' -f2)"
+echo "min VM MemAvailable (MB): $(sort -k2 -n "$OUT/mem.log" | head -1 | cut -d' ' -f2)"
+echo "min host free commit (MB): $(awk '$3 != "-"' "$OUT/mem.log" | sort -k3 -n | head -1 | cut -d' ' -f3)"
 exit
 }

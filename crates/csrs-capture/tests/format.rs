@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The capture file format: write, read back, and reject damaged files (synthetic records only).
 
-use csrs_capture::format::{read_all, Dir, Kind, Record, Writer, MAGIC};
+use csrs_capture::format::{read_all, read_prefix, Dir, Kind, Record, Writer, MAGIC};
 
 fn sample() -> Vec<Record> {
     vec![
@@ -43,4 +43,30 @@ fn damaged_files_are_rejected_with_the_offset() {
     let mut v = bytes.clone();
     v[12] = 0xee;
     assert!(read_all(&v).unwrap_err().contains("kind"));
+}
+
+#[test]
+fn prefix_reader_keeps_the_records_before_a_lost_tail() {
+    let mut w = Writer::new(Vec::new()).unwrap();
+    for r in sample() {
+        w.write(&r).unwrap();
+    }
+    let bytes = w.into_inner().unwrap();
+    // A clean file: everything, no stop reason, same as read_all.
+    assert_eq!(read_prefix(&bytes).unwrap(), (sample(), None));
+    // The writer died: the last record is cut short.
+    let (got, stop) = read_prefix(&bytes[..bytes.len() - 3]).unwrap();
+    assert_eq!(got, sample()[..sample().len() - 1]);
+    assert!(stop.unwrap().contains("truncated"));
+    // The file grew but its last page never reached the disk, so it reads back as NUL bytes (cap1).
+    // Zero heads would otherwise parse as empty Open records of connection 0.
+    let mut v = bytes.clone();
+    v.extend_from_slice(&[0; 18 * 3 + 7]);
+    let (got, stop) = read_prefix(&v).unwrap();
+    assert_eq!(got, sample());
+    let stop = stop.unwrap();
+    assert!(stop.contains("zero-filled") && stop.contains(&format!("offset {}", bytes.len())), "{stop}");
+    assert!(read_all(&v).unwrap_err().contains("zero-filled"));
+    // A bad header is still an error.
+    assert!(read_prefix(b"NOTACAPT\x01\0\0\0").is_err());
 }
