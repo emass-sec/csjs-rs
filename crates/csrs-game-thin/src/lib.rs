@@ -9,6 +9,7 @@
 //! - this file: the exports the engine looks up, and one `extern "C"` function per table slot;
 //!   each converts raw pointers into checked values and runs the body inside [`guard`];
 //! - `engine.rs`: every call into the engine and every access to engine memory.
+//!
 //! The other modules are safe Rust.
 //!
 //! **Panics.** Unwinding across `extern "C"` is undefined in older Rust and an abort in newer
@@ -324,14 +325,16 @@ unsafe extern "C" fn setup_visibility(view: *mut Edict, client: *mut Edict, pvs:
     let sets = guard_edict("SetupVisibility", None, client, |e, _, client| {
         let target = e.edict(view).unwrap_or(client);
         if client.read(|v| v.flags & csrs_abi::consts::FL_PROXY != 0) {
-            return Some((core::ptr::null_mut(), core::ptr::null_mut()));
+            // SAFETY: null is "no set".
+            let none = unsafe { engine::VisSet::from_engine(core::ptr::null_mut()) };
+            return Some((none, none));
         }
         let org = target.read(net::view_origin);
         Some((e.set_fat_pvs(org), e.set_fat_pas(org)))
     });
     if let Some((v, a)) = sets {
-        *pvs = v;
-        *pas = a;
+        *pvs = v.raw();
+        *pas = a.raw();
     }
 }
 
@@ -357,6 +360,8 @@ unsafe extern "C" fn add_to_full_pack(
     set: *mut u8,
 ) -> c_int {
     let Some(state) = state.as_mut() else { return 0 };
+    // SAFETY: the engine's set for this frame (or null).
+    let set = engine::VisSet::from_engine(set);
     guard("AddToFullPack", 0, |e, _| {
         let (Some(ent), Some(host)) = (e.edict(ent), e.edict(host)) else { return 0 };
         let is_host = ent == host;

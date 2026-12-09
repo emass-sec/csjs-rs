@@ -172,7 +172,7 @@ fn census(dir: &Path) {
             (n > 0).then(|| (n, format!("{} `{}`", f[0], f[1])))
         })
         .collect();
-    used.sort_by(|a, b| b.0.cmp(&a.0));
+    used.sort_by_key(|u| core::cmp::Reverse(u.0));
     println!("| slot | calls |\n|---|---:|");
     for (n, name) in used {
         println!("| {name} | {n} |");

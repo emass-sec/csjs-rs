@@ -11,7 +11,8 @@ run() { image=$1; shift
   docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/src/target/.cargo-home \
     -e CARGO_NET_OFFLINE=true -v "$ROOT:/src" -w /src "$@" "$image" sh -c "$CMD"; }
 echo "== x86_64"
-CMD="if cargo clippy -V >/dev/null 2>&1; then cargo clippy -q -p csrs-pmove -p csrs-pmove-dll --all-targets -- -D warnings; else echo 'clippy: not in this image, skipped'; fi; cargo test -q -p csrs-pmove" run rust:1-bookworm
+# Lints: scripts/clippy.sh (D18).
+CMD="cargo test -q -p csrs-pmove" run rust:1-bookworm
 echo "== i686"
 CMD="cargo test -q -p csrs-pmove --target i686-unknown-linux-gnu" run csrs-rust-i686
 echo "== wasm32-unknown-emscripten (node)"

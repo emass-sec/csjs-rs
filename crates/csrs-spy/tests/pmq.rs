@@ -25,7 +25,7 @@ fn entity_list_bounds_match_the_measured_offsets() {
     assert_eq!(L::VISENTS + L::MAX_PHYSENTS * L::PHYSENT_SIZE, pm::CMD);
     assert_eq!(L::TOUCHINDEX, pm::NUMTOUCH + 4);
     assert_eq!(L::TOUCHINDEX + L::MAX_TOUCH * L::PMTRACE_SIZE, pm::PHYSINFO);
-    assert_eq!(L::MODEL_HULLS + L::MAX_MAP_HULLS * L::HULL_SIZE <= 392, true);
+    const _: () = assert!(L::MODEL_HULLS + L::MAX_MAP_HULLS * L::HULL_SIZE <= 392);
 }
 
 #[test]

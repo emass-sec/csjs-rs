@@ -185,9 +185,9 @@ mod tests {
     #[test]
     fn golden_weapon_list() {
         // Three of the 29 rows of the golden table; the rest are checked live (S1 comparison).
-        assert_eq!(wire_bytes(&weapon_list(&weapon("weapon_ak47"))), hex("77 65 61 70 6f 6e 5f 61 6b 34 37 00 02 5a ff ff 00 01 1c 00"));
-        assert_eq!(wire_bytes(&weapon_list(&weapon("weapon_knife"))), hex("77 65 61 70 6f 6e 5f 6b 6e 69 66 65 00 ff ff ff ff 02 01 1d 00"));
-        assert_eq!(wire_bytes(&weapon_list(&weapon("weapon_m249"))), hex("77 65 61 70 6f 6e 5f 6d 32 34 39 00 03 c8 ff ff 00 04 14 00"));
+        assert_eq!(wire_bytes(&weapon_list(weapon("weapon_ak47"))), hex("77 65 61 70 6f 6e 5f 61 6b 34 37 00 02 5a ff ff 00 01 1c 00"));
+        assert_eq!(wire_bytes(&weapon_list(weapon("weapon_knife"))), hex("77 65 61 70 6f 6e 5f 6b 6e 69 66 65 00 ff ff ff ff 02 01 1d 00"));
+        assert_eq!(wire_bytes(&weapon_list(weapon("weapon_m249"))), hex("77 65 61 70 6f 6e 5f 6d 32 34 39 00 03 c8 ff ff 00 04 14 00"));
         assert_eq!(WEAPON_LIST.len(), 29);
         // Sent in weapon-id order, 1..=30 without 2 (the unused id), as the reference server does.
         let ids: Vec<i32> = WEAPON_LIST.iter().map(|w| w.fields[6]).collect();

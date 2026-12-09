@@ -399,8 +399,9 @@ unsafe fn teleport(d: &mut Director, i: usize, target: &Target, yaw: Option<f32>
     let ed = d.players[i].ed;
     let here: [f32; 3] = v(ed, V_ORIGIN);
     let mut what = String::new();
-    // (candidates, check against players too)
-    let (cands, players_count): (Vec<([f32; 3], Option<f32>)>, bool) = match target {
+    // (candidates: a position and an optional yaw; check against players too)
+    type Candidates = Vec<([f32; 3], Option<f32>)>;
+    let (cands, players_count): (Candidates, bool) = match target {
         Target::Home => (vec![(d.players[i].home, Some(d.players[i].home_yaw))], true),
         Target::Pos(p) => (vec![(*p, None)], true),
         Target::Near { player, offset } => match d.player(player) {

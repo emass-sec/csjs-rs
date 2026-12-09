@@ -82,6 +82,22 @@ pub unsafe fn cstr_string(p: *const c_char) -> String {
     String::from_utf8_lossy(&cstr_bytes(p)).into_owned()
 }
 
+/// A PVS or PAS bit set owned by the engine: from `pfnSetFatPVS`/`pfnSetFatPAS`, or the `set`
+/// argument the engine passes to `AddToFullPack`. Null means "no set" (everything visible).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct VisSet(*mut u8);
+
+impl VisSet {
+    /// # Safety
+    /// `p` must be null or a visibility set the engine handed to the library for this frame.
+    pub unsafe fn from_engine(p: *mut u8) -> Self {
+        VisSet(p)
+    }
+    pub fn raw(self) -> *mut u8 {
+        self.0
+    }
+}
+
 /// An `edict_t` handed to the library by the engine: non-null, and its index checked against
 /// `globalvars_t::maxEntities` at creation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -397,21 +413,22 @@ impl Engine {
             *last = 0;
         }
     }
-    pub fn set_fat_pvs(&self, org: Vec3) -> *mut u8 {
+    pub fn set_fat_pvs(&self, org: Vec3) -> VisSet {
         // SAFETY: one 3-float array; the engine returns its own static buffer (or null).
-        self.f.pfnSetFatPVS.map_or(core::ptr::null_mut(), |f| unsafe { f(org.as_ptr()) })
+        VisSet(self.f.pfnSetFatPVS.map_or(core::ptr::null_mut(), |f| unsafe { f(org.as_ptr()) }))
     }
-    pub fn set_fat_pas(&self, org: Vec3) -> *mut u8 {
+    pub fn set_fat_pas(&self, org: Vec3) -> VisSet {
         // SAFETY: as for set_fat_pvs.
-        self.f.pfnSetFatPAS.map_or(core::ptr::null_mut(), |f| unsafe { f(org.as_ptr()) })
+        VisSet(self.f.pfnSetFatPAS.map_or(core::ptr::null_mut(), |f| unsafe { f(org.as_ptr()) }))
     }
     /// `pfnCheckVisibility`; a null set means "everything visible" (as the engine treats it).
-    pub fn check_visibility(&self, e: EdictPtr, set: *mut u8) -> bool {
-        if set.is_null() {
+    pub fn check_visibility(&self, e: EdictPtr, set: VisSet) -> bool {
+        if set.0.is_null() {
             return true;
         }
-        // SAFETY: validated edict and the engine's own visibility set from this frame.
-        self.f.pfnCheckVisibility.map_or(true, |f| unsafe { f(e.raw(), set) != 0 })
+        // SAFETY: validated edict and a set the engine produced (`VisSet` has no safe constructor
+        // from an arbitrary pointer).
+        self.f.pfnCheckVisibility.is_none_or(|f| unsafe { f(e.raw(), set.0) != 0 })
     }
 }
 
