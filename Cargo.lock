@@ -66,6 +66,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "csrs-capture"
+version = "0.1.0"
+
+[[package]]
 name = "csrs-game-thin"
 version = "0.1.0"
 dependencies = [
