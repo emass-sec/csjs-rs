@@ -718,6 +718,8 @@ pub unsafe fn record_call(p: *mut u8, entry: u8, server: i32, time: f32, call: i
     let c = CALL.lock().unwrap().take();
     CUR = core::ptr::null_mut();
     note_fpenv(seq, "after");
+    // Indexing, not `iter`: a reference to a `static mut` is what the index avoids.
+    #[allow(clippy::needless_range_loop)]
     for i in 0..CALLBACKS {
         if ORIG[i] != 0 {
             core::ptr::write_unaligned(p.add(pmq::FNS[i].3) as *mut usize, ORIG[i]);

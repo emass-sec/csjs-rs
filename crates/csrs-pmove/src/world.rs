@@ -54,6 +54,7 @@ pub trait World {
     fn physinfo_value_first_byte(&mut self, pm: &mut PlayerMove, key: &CStr) -> u8;
     fn random_long(&mut self, pm: &mut PlayerMove, lo: c_int, hi: c_int) -> c_int;
     fn sys_float_time(&mut self, pm: &mut PlayerMove) -> f64;
+    #[allow(clippy::too_many_arguments)] // `PM_PlaySound`'s own arguments
     fn play_sound(&mut self, pm: &mut PlayerMove, channel: c_int, sample: &CStr, volume: f32, attenuation: f32, flags: c_int, pitch: c_int);
     fn con_printf(&mut self, pm: &mut PlayerMove, fmt: &CStr, args: ConArgs);
     fn con_dprintf(&mut self, pm: &mut PlayerMove, fmt: &CStr, args: ConArgs);
@@ -137,11 +138,15 @@ impl World for Callbacks {
         let firstclipnode = unsafe { (*(ptr as *const Hull)).firstclipnode };
         HullRef { ptr, firstclipnode }
     }
+    // An opaque engine handle, passed back to the engine unchanged and never dereferenced here.
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     fn get_model_type(&mut self, pm: &mut PlayerMove, model: *mut c_void) -> c_int {
         let f = cb!(pm, PM_GetModelType);
         expose(pm);
         unsafe { f(model) }
     }
+    // An opaque engine handle, passed back to the engine unchanged and never dereferenced here.
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     fn get_model_bounds(&mut self, pm: &mut PlayerMove, model: *mut c_void, mins: &mut Vec3, maxs: &mut Vec3) {
         let f = cb!(pm, PM_GetModelBounds);
         expose(pm);
@@ -210,11 +215,15 @@ impl World for Callbacks {
         expose(pm);
         unsafe { f(path.as_ptr() as *mut c_char, usehunk, length) }
     }
+    // An opaque engine handle, passed back to the engine unchanged and never dereferenced here.
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     fn memfgets(&mut self, pm: &mut PlayerMove, file: *mut u8, size: c_int, pos: &mut c_int, buf: &mut [u8]) -> bool {
         let f = cb!(pm, memfgets);
         expose(pm);
         !unsafe { f(file, size, pos, buf.as_mut_ptr() as *mut c_char, buf.len() as c_int) }.is_null()
     }
+    // An opaque engine handle, passed back to the engine unchanged and never dereferenced here.
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     fn free_file(&mut self, pm: &mut PlayerMove, file: *mut u8) {
         let f = cb!(pm, COM_FreeFile);
         expose(pm);

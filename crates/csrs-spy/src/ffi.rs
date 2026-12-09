@@ -203,7 +203,7 @@ pub unsafe extern "C" fn GiveFnptrsToDll(engfuncs: *const usize, globals: *mut c
 
 #[no_mangle]
 pub unsafe extern "C" fn GetEntityAPI2(table: *mut usize, version: *mut c_int) -> c_int {
-    let Some(f) = core::mem::transmute::<_, Option<unsafe extern "C" fn(*mut usize, *mut c_int) -> c_int>>(real(c"GetEntityAPI2")) else {
+    let Some(f) = core::mem::transmute::<*mut c_void, Option<unsafe extern "C" fn(*mut usize, *mut c_int) -> c_int>>(real(c"GetEntityAPI2")) else {
         return GetEntityAPI(table, *version);
     };
     let ok = f(table, version);
@@ -215,7 +215,7 @@ pub unsafe extern "C" fn GetEntityAPI2(table: *mut usize, version: *mut c_int) -
 
 #[no_mangle]
 pub unsafe extern "C" fn GetEntityAPI(table: *mut usize, version: c_int) -> c_int {
-    let Some(f) = core::mem::transmute::<_, Option<unsafe extern "C" fn(*mut usize, c_int) -> c_int>>(real(c"GetEntityAPI")) else {
+    let Some(f) = core::mem::transmute::<*mut c_void, Option<unsafe extern "C" fn(*mut usize, c_int) -> c_int>>(real(c"GetEntityAPI")) else {
         server_print("neither GetEntityAPI2 nor GetEntityAPI found in the game library");
         return 0;
     };
@@ -227,6 +227,8 @@ pub unsafe extern "C" fn GetEntityAPI(table: *mut usize, version: c_int) -> c_in
 }
 
 unsafe fn wrap_dll_table(table: *mut usize) {
+    // Indexing, not `iter_mut`: a reference to a `static mut` is what the index avoids.
+    #[allow(clippy::needless_range_loop)]
     for i in 0..DLL_SLOTS {
         REAL_DLL[i] = *table.add(i);
     }

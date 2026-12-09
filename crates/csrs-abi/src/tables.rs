@@ -17,6 +17,8 @@
 //! value (`dlls/client.h:185`, `vec3_t` is `#define`d to `Vector` in `dlls/extdll.h:71`), which
 //! does not match this engine's call.
 #![allow(non_snake_case)]
+// The signatures are the C declarations, one field each; naming them would only hide the mirror.
+#![allow(clippy::type_complexity)]
 
 use core::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_ushort, c_void};
 

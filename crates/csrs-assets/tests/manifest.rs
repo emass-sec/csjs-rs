@@ -36,9 +36,9 @@ fn schema_and_model_agree() {
     let keys = |v: &Value| -> BTreeSet<String> { v.as_object().unwrap().keys().cloned().collect() };
     let ex = example();
     assert_eq!(keys(&schema["properties"]), keys(&ex), "top level");
-    let file_keys: BTreeSet<String> = ex["files"].as_object().unwrap().values().flat_map(|f| keys(f)).collect();
+    let file_keys: BTreeSet<String> = ex["files"].as_object().unwrap().values().flat_map(keys).collect();
     assert_eq!(keys(&schema["$defs"]["file"]["properties"]), file_keys, "file entry");
-    let map_keys: BTreeSet<String> = ex["maps"].as_object().unwrap().values().flat_map(|m| keys(m)).collect();
+    let map_keys: BTreeSet<String> = ex["maps"].as_object().unwrap().values().flat_map(keys).collect();
     assert_eq!(keys(&schema["properties"]["maps"]["additionalProperties"]["properties"]), map_keys, "map set");
     let required: Vec<&str> = schema["required"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
     assert_eq!(required, ["format", "build", "files"]);
@@ -72,9 +72,11 @@ fn format_and_build_are_required() {
     assert!(parse(&v).unwrap_err().contains("build"));
 }
 
+type Mutate = Box<dyn Fn(&mut Value)>;
+
 #[test]
 fn rejects_malformed_entries() {
-    let cases: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
+    let cases: Vec<(&str, Mutate)> = vec![
         ("unknown top-level field", Box::new(|v| v["extra"] = json!(1))),
         ("unknown file field", Box::new(|v| v["files"]["valve/gfx.wad"]["mtime"] = json!(0))),
         ("uppercase hash", Box::new(|v| v["files"]["valve/gfx.wad"]["sha256"] = json!("A".repeat(64)))),
