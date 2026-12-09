@@ -82,6 +82,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "csrs-lzss"
+version = "0.1.0"
+
+[[package]]
 name = "csrs-math"
 version = "0.1.0"
 

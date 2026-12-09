@@ -26,11 +26,37 @@ Session 13 (2026-12-09), resuming D18 after another crash:
   - clippy clean;
   - its claims about engine spill and pad bits checked against `net_buffer.c`/`.h`
     (`docs/s3-results.md`).
-- **Next action:** the full reference capture, `cap2`:
-  `GAME_DATA=~/code/csjs/website/public/game-data STAGE=~/code/csjs-rs/csrs-a0-stage VALVE_ZIP=~/code/csjs/website/public/valve.zip e2e/s3/capture.sh cap2`.
-  - If the session dies: check `uptime`, remove the `csrs-s3` network and containers, and read
-    `private/s3/cap2/mem.log` (column 3 is host free commit) and `watchdog.log`.
-  - Then: decode `cap2` and `cap1` by hand (the oracle), then `csrs-lzss`, `csrs-netchan`.
+- **`cap2`, the first complete reference capture**, with no VM restart:
+  - lowest host free commit 10,008 MB, and the watchdog never fired;
+  - T ran the whole scenario, including the level change;
+  - CT was kicked as idle at 192 s, because T's script was stalled by the browser slowdown after firing.
+    `mp_autokick 0` has been added for future runs;
+  - the spy saw 61 distinct user messages, including a kill (`DeathMsg`, CT kills T), `Damage`, round end and
+    restart, and chat.
+- **First decodes by hand:**
+  - the netchan **cookie is in use** (the browser client advertises it). Recommendation: implement it. This is
+    your decision (question 1 below);
+  - server sequences start at random values;
+  - 9 LZSS streams were found in fragments.
+- **`crates/csrs-lzss` (task 2b):**
+  - our own implementation, because the `lzss` crate uses an incompatible Okumura format;
+  - a byte-exact compressor mirroring the engine's matcher;
+  - 11 tests;
+  - not yet checked against the captured streams (that needs fragment reassembly).
+- **Next action: task 3, `csrs-netchan`.**
+  - Parse the cookie, `w1`/`w2`, qport (client to server only), the fragment headers of both streams, and
+    out-of-band `-1`/split `-2` packets.
+  - Reassemble fragment buffers.
+  - Check against `cap2`: 100 % of netchan packets parse, and every LZSS buffer decompresses and recompresses to
+    the captured bytes.
+  - Reference for sequence and ack: a server run with `net_showpackets` (log only) if needed.
+- **Machine state:** `private/s3/cap1`, `private/s3/cap2` (gitignored). No containers or networks left behind.
+
+Your decisions (session 13):
+1. **Cookie** (the plan's S3 question): implement `NET_EXT_NETCHAN_COOKIE` in the Rust side, as recommended? The
+   parser handles it either way, so this does not block task 3.
+2. **Host memory** (your machine, not changed by me): a system-managed or larger Windows pagefile, or closing the
+   growing desktop application before browser runs, would remove the cause of the VM restarts.
 
 Session 12 (2026-12-08), after your decisions (D18, `BUILD-PLAN.md` section 12):
 - **Recovery.** The previous attempt at this session crashed: the whole WSL VM restarted at about 21:45 during a live

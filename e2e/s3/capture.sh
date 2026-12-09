@@ -97,7 +97,7 @@ docker run -d -i --rm --name csrs-s3-server --network "$NET" -u "$(id -u):$(id -
 server_cmd() { docker exec csrs-s3-server sh -c 'printf "%s\n" "$1" > /proc/1/fd/0' _ "$1"; }
 sleep 6
 server_cmd "mp_startmoney 16000"; server_cmd "mp_roundtime 1"; server_cmd "mp_freezetime 2"
-server_cmd "mp_autoteambalance 0"; server_cmd "mp_limitteams 0"; server_cmd "sv_enttools_enable 1"; server_cmd "sv_restart 1"
+server_cmd "mp_autoteambalance 0"; server_cmd "mp_limitteams 0"; server_cmd "mp_autokick 0"; server_cmd "sv_enttools_enable 1"; server_cmd "sv_restart 1"
 
 docker run -d --rm --name csrs-s3-proxy --network "$NET" -u "$(id -u):$(id -g)" -v "$OUT:/out" \
   --mount "type=bind,src=$BIN/csrs-capture,dst=/csrs-capture,readonly" \
