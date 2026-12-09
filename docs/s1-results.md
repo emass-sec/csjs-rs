@@ -1,8 +1,12 @@
 # S1 results: a Rust game library, the unmodified client joins and walks
 
-Status: **S1 exit criteria met** (measured 2026-12-08, session 11), with two items reported as limits below:
-the map change is checked for about 10 seconds only, and "visible rubber-banding" is judged from the recorded
-corrections, not by a person watching. S2's open criterion 3 is **met**.
+Status: **closed** (2026-12-08, D18). The exit criteria were measured in session 11 and the owner accepted them with
+the two limits reported below:
+- the map change is checked for about 10 seconds only (headless testing limit);
+- "no rubber-banding" is **measured prediction consistency** (0 corrections logged by the client), **not a visual
+  confirmation**: nobody watched the sessions.
+
+S2's open criterion 3 is met in the same sense, as a measurement (S2 is closed too).
 
 Claim tags: **verified** (read in code, ran, measured), **inherited**, **inferred**.
 
@@ -32,9 +36,9 @@ Claim tags: **verified** (read in code, ran, measured), **inherited**, **inferre
 | Unmodified engine with `-dll` the Rust library; the browser client joins `de_dust2`, spawns, walks, jumps, ducks | **Met** [verified] | Playable 7 s after page load in every run. Spy runs: on map 1, 3,545 units walked, 3 jumps, 155 ducked calls; the spy's coverage tags show `jump` 3, `jump:ducked` 1, `duck:held` 180, `path:air` 174 |
 | HUD shows health; `status` lists the player | **Met** [verified] | Screenshots show health 100 and the radar. `status` lists `player` in every final run's server log |
 | 5 minutes with `cl_showerror 1` near zero; corrections recorded; compared with ReGameDLL | **Met** [verified]: 0 corrections in 300 s, as in the ReGameDLL session | See "Prediction corrections" below |
-| The eight golden HUD messages byte-identical, differences listed | **Met** [verified] | See "Golden messages": 8 of 8 pass; 2 situational differences |
+| The eight golden HUD messages byte-identical, differences listed | **Met, with 2 contextual differences** [verified] | See "Golden messages": 6 messages identical in every occurrence; `TeamInfo` and `ScoreInfo` differ at HUD initialisation, because the join flow differs |
 | "Client copes without the game delta encoders: yes/no" | **Yes** [verified] | See "Delta encoders" |
-| S2 criterion 3: the same walk shows no rubber-banding with `csrs-pmove` in the server | **Met** [verified, as a measurement]. 0 prediction errors and 0 teleports in 18,043 client frames of movement | Same session |
+| S2 criterion 3: the same walk shows no rubber-banding with `csrs-pmove` in the server | **Met as a measurement** [verified]: 0 prediction errors and 0 teleports in 18,043 client frames of movement. **Not visually confirmed** (headless, unwatched) | Same session |
 
 ## Prediction corrections (task 7, task 9)
 
@@ -94,10 +98,25 @@ sessions 4 and 5). Payloads are compared as the bytes the engine writes.
 
 All 84 user messages are registered in ReGameDLL's order, so every id is the reference id.
 
-Differences, both situational:
-- `TeamInfo` ONE `[1, "CT"]` and `ScoreInfo` ONE `[1, 0, 0, 0, 2]`. When the newcomer's HUD is initialised, this library
-  lists every player already in the game, the newcomer included, and the newcomer is already CT. In ReGameDLL the
-  newcomer is still unassigned at that point (it picks a team in the menu), so the same message carries `UNASSIGNED` / team 0.
+How to read the table: the check classes each **distinct** payload the Rust library sent (destination plus arguments).
+"Exact" means the same destination and bytes also occur in a reference recording, "same shape" means the same field
+layout with other values, "mismatch" means a different layout. "Pass" means no mismatch and every difference explained.
+It does **not** mean that every occurrence is byte-identical.
+
+- **Byte-identical in every occurrence** [verified]: `ResetHUD`, `InitHUD`, `Health`, `CurWeapon`, `WeaponList` (the
+  29-entry signon list, in order) and `SetFOV`.
+- **Contextual differences** [verified, 2026-12-08 from the two spy recordings]: `TeamInfo` and `ScoreInfo`. Each was
+  sent 6 times by the Rust library (3 distinct payloads, once per map). 4 occurrences match a reference payload with the
+  same destination. The other 2 are the `MSG_ONE` sent when the newcomer's HUD is initialised:
+
+  | Message | Rust, at HUD init (ONE) | ReGameDLL, at HUD init (ONE) | Why |
+  |---|---|---|---|
+  | `TeamInfo` | `[1, "CT"]` | `[1, "UNASSIGNED"]` | the Rust library puts every player on CT at connect. In ReGameDLL the newcomer is unassigned until it picks a team in the menu |
+  | `ScoreInfo` | `[1, 0, 0, 0, 2]` (team 2 = CT) | `[1, 0, 0, 0, 0]` | same cause: the team field |
+
+  ReGameDLL sends the same `CT` / team-2 bytes too, but later and to ALL, after the team pick. The differences follow
+  from the S1 scope (no team menu, D17). They are not encoding errors, and they go away when team selection is ported
+  (S5).
 
 Fixed during the session:
 - The signon WeaponList is sent in weapon-id order: S0.5's table was alphabetical, the recording is by id.
@@ -175,7 +194,10 @@ Every `extern "C"` function was reviewed against the risks below [verified, by r
 | Network-derived input | Client commands, user info and the connectionless packet are ignored in S1. `usercmd_t` reaches only the movement code, through the validated `playermove_t`. Entity-lump numbers parse to 0 on junk and reject NaN and infinities (unit-tested) |
 | Registered cvars | Leaked `Box<cvar_t>`: the engine keeps the pointer for the life of the process |
 
-Not done: `cargo clippy`. None of the local images has the component, and installing it would need a network download.
+Clippy (added after the review, D18): `scripts/clippy.sh` is clean with `-D warnings` on every workspace crate, for
+the host and for i686. The fixes were idiomatic rewrites, and `VisSet` now types the engine's visibility-set pointer.
+Each `#[allow]` carries its reason (C signatures mirrored as they are, upstream Arm idioms, opaque engine handles).
+Unit tests, `test-pmove.sh`, `test-math.sh` and the S2 parity run are unchanged after the fixes [verified].
 
 ## Known differences from ReGameDLL (S1 scope, by design or deferred)
 

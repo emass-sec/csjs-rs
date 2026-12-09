@@ -57,6 +57,9 @@ Anything past 2 is a bonus. Stop whenever the learning stops paying off.
    - The S2 commits (`2ca37fd` and the sessions 9-10 commit) are on `stage/s2`.
    - `stage/s1` branches from `stage/s2`, because S1 uses `csrs-pmove`.
    - `stage/s2` merges to `main` once its live criterion passes in S1, and `stage/s1` after that.
+     **Done 2026-12-08 (D18)**: both were fast-forward merges (`main` already contained both branches' history), so no
+     merge commit was needed and no commit was rewritten.
+   - From S3 on, a stage branch starts from `main` (`stage/s3`).
    - Nothing is pushed without your go-ahead.
 8. **Quote nothing long from the references.** Cite file and line, paraphrase.
 
@@ -100,6 +103,7 @@ You do **not** need Ghidra or any disassembler: every component that runs code i
 | Fuzzing | `cargo-fuzz` (nightly) | stage 3 |
 | Wasm host | `wasmtime`, Node 22 | stage 6 |
 | Debug | `strace`, `gdb` (i386), `hexdump` | in the container, not on the host |
+| Lints (D18) | `clippy` 0.1.100 in the local `csrs-rust-i686` image (Rust 1.100.0, from `rust:1-bookworm` `sha256:75d26c23…`) | `scripts/clippy.sh`: whole workspace (host target) plus the i686 crates, `-D warnings`, offline. The image's Dockerfile adds the component; an older local image gets it as one extra layer (needs the network once) |
 | Edge (optional) | `wrangler` | 6b only |
 | Browser | any Chromium with DevTools | A0 and every "client joins" check |
 
@@ -249,13 +253,19 @@ on four maps (`docs/movement-coverage.md`).
 
 ### S1. Thin A: a Rust game library, the client joins and walks  (`crates/csrs-abi`, `crates/csrs-game-thin`)
 
-**Status (2026-12-08, session 11): exit criteria met; awaiting your review.** Results: `docs/s1-results.md`.
+**Status: closed (2026-12-08, D18).** Measured in session 11 and accepted by you with the documented limits.
+Results: `docs/s1-results.md`.
 - The unmodified browser client joins `de_dust2` on the Rust library and plays: 300 s of scripted movement with 0
   prediction corrections and 0 teleports (18,043 frames). The ReGameDLL session with the same input also had 0 errors.
-- The 8 golden messages pass (2 situational differences). The client copes without the game's delta encoders.
+  This is **measured prediction consistency**. Nobody watched the headless runs, so the absence of visible rubber-banding
+  is not visually confirmed.
+- Golden messages: 6 of the 8 are byte-identical in every occurrence. `TeamInfo` and `ScoreInfo` differ in one context,
+  the `MSG_ONE` at HUD initialisation: the Rust library sends `CT` / team 2 where ReGameDLL sends `UNASSIGNED` / team 0,
+  because S1 has no team menu. The client copes without the game's delta encoders.
 - `csrs-abi` carries 711 generated layout assertions.
 - A map change in one process works, and its recordings replay exactly. The headless browser is killed for memory 12-30 s
-  after any level change, with either library, so the second map was checked for about 10 s.
+  after any level change, with either library, so the second map was checked for about 10 s (accepted as a headless
+  testing limit).
 - Found by the comparison and fixed: the CS rules' movement cvars (`sv_accelerate 5`, `sv_stopspeed 75`, `sv_maxspeed 900`, ...).
 
 **Builds on:** the stub in `experiments/rust-gamedll-stub` (already loads and creates entities) and `csrs-pmove` (S2).
@@ -305,9 +315,9 @@ later stages.
 
 ### S2. Rust pmove with a parity harness  (`crates/csrs-pmove`)
 
-**Status (2026-12-08): complete.** Exit criteria 1 and 2 were met in session 10. Criterion 3, the live walk without
-rubber-banding, was met in S1 (session 11): 0 prediction corrections in 300 s with `csrs-pmove` in the server
-(`docs/s1-results.md`).
+**Status: closed (2026-12-08, D18).** Exit criteria 1 and 2 were met in session 10. Criterion 3, the live walk without
+rubber-banding, was met in S1 (session 11) **as a measurement**: 0 prediction corrections in 300 s with `csrs-pmove` in
+the server (`docs/s1-results.md`). It was not confirmed by eye.
 Results: `docs/s2-results.md`.
 - `crates/csrs-math` (D16) and `crates/csrs-pmove`, plus `crates/csrs-pmove-dll`, which puts the movement code behind the
   game-library ABI.
@@ -362,6 +372,20 @@ D14 answers task 1:
 ---
 
 ### S3. Protocol crates checked against real traffic  (`csrs-capture`, `csrs-bitio/-lzss/-netchan/-delta/-msg/-signon`)
+
+**Status: started 2026-12-08 (D18), branch `stage/s3`.** Results go in `docs/s3-results.md`.
+
+**Scope (D18).** S3 is about the protocol, not game rules: S1 is **not** extended with weapons or rules. The traffic that
+the protocol crates must parse comes from the **original ReGameDLL server** (the unmodified `csjs-public-server` image).
+Two browser clients exercise what produces protocol variety: sign-on, team and class menus, buying, every weapon class
+fired, damage and kills, round end and restart, chat, a map change. These sessions are the oracle. The rules stay:
+- oracle first: the reference captures and their decodes come before any Rust decoder is trusted;
+- byte-for-byte comparisons: every message re-encodes to the captured bytes;
+- tests use synthetic fixtures only, generated in the test;
+- captures stay in `private/`, never committed.
+
+Because of the headless browser memory problem (`docs/headless-browser-memory.md`), captures are short, scripted
+sessions (a few minutes each) with a per-browser memory cap and a host-memory watchdog, not one long session.
 
 **Tasks**
 1. **Capture proxy first:** a Rust WebSocket proxy between the browser and the native server that logs each binary frame with direction and
@@ -547,13 +571,4 @@ Update it at every stop. A session that crashes must be resumable from this file
 | D15 | S2 references and math functions (**decided 2026-12-07, owner**) | (1) Commit the S2 reference work. (2) Record C1-C4 with the SSE2 ReGameDLL **and** the SSE2 Xash3D engine; these recordings are the **primary strict numerical parity reference**, and every x87 recording is preserved. (3) Strict bit-for-bit comparison with numerical divergence diagnostics stays; no x87 emulation and no blanket floating-point tolerance exceptions. (4) The final `sinf`/`cosf` implementation waits for the client-parity experiment; preference: one deterministic implementation shared by the native Rust server and the wasm client. If an algorithm is ported, port the permissively licensed upstream Arm optimized-routines (MIT or Apache-2.0 with LLVM exception), not glibc (LGPL-2.1-or-later), keeping all attribution and licence notices. (5) Emscripten image approved, pinned by version and digest. Done: recordings `sse2full-cov-*`, `experiments/math-parity/`, `experiments/client-parity/`, findings and proposal in `docs/math-functions.md` (the `csrs-math` crate: approved, D16) |
 | D16 | `csrs-math` and the S2 scope (**decided 2026-12-08, owner**) | `csrs-math` becomes the small shared deterministic math crate: the validated Rust port of Arm's `sinf`, `cosf`, `sincosf`, with the upstream licence notices, attribution and source revision kept. The exhaustive parity tests stay as reproducible validation tools, and a lightweight regression suite runs routinely. Results must be bit-for-bit equal on the supported native and wasm targets, with no compiler optimisation or platform implementation allowed to change them. `csrs-pmove` builds on it. `atan2f`, `acosf` and `powf` are deferred to the stages that need them; the scope is not expanded. The x87, SSE2 and wasm reference recordings are preserved. The client's prediction-only paths and cumulative movement drift are documented and handled in the client and integration test stages; they do not block S2. Proceed with the Rust movement code and the parity harness. Done: `crates/csrs-math`, `crates/csrs-pmove`, `crates/csrs-pmove-dll`, `docs/s2-results.md` |
 | D17 | End of S2, start of S1 (**decided 2026-12-08, owner**) | (1) Canonical movement variant: the reference server's ReGameDLL as compiled; the SSE2 reference is the strict numerical baseline. (2) No FMA compiler flags; the math restrictions and cross-platform regression tests stay. (3) Commit sessions 9 and 10 after diff, test and hygiene checks. (4) Proceed to S1. (5) D1: own `csrs-abi`, built on the layout experiments, consolidating the existing ABI definitions where it fits. Also: S2 marked implementation complete with the live check pending; S1 task 6 amended (integrate `csrs-pmove` directly, C reference for diagnosis only); `docs/world-query.md` rewritten to the implemented interface; git workflow reconciled without rewriting history (section 2, rule 7); the ReGameDLL file-level licence review brought forward; the hidden-counter checks audited (`docs/pmove-format.md`); the original browser client stays the compatibility target, no Rust client rewrite. S1 stays focused: join, spawn, walk, jump, duck, basic HUD |
-
----
-
-## 13. First session
-
-Start with A0.0 and A0.1. A prompt you can paste into Claude Code:
-
-> Read `BUILD-PLAN.md` section 2, section 7 "A0" and `docs/assets.md`. Create branch `stage/a0`. Do task A0.0 first (describe the probe, run it, record the result in
-> `docs/a0-results.md`), then A0.1 (`csrs-assets scan`) with synthetic test fixtures only. Commit as you go, run the hygiene grep, update `docs/STATUS.md`,
-> and stop and ask before A0.2. Do not touch `~/code/csjs`; for the probe, work in a copy of the client or a branch I can review.
+| D18 | End of S1, start of S3 (**decided 2026-12-08, owner**) | (1) S1 accepted, with the map-change check of about 10 s and headless testing as documented limits; S2's last criterion accepted; both closed. Measured prediction consistency (0 corrections) stays distinct from visual confirmation of no rubber-banding, which was not done. `TeamInfo` and `ScoreInfo` are documented as contextual differences, not as identical in every occurrence. (2) Merge `stage/s2` then `stage/s1` into `main` after checking ancestry, dependencies, the earlier A0 and S0.5 work and the merged test results; history preserved; no push. (3) Proceed to S3 as planned; S1 is not extended with weapons or rules. S3's reference captures come from the original ReGameDLL server with multiplayer, weapons, damage and round transitions; oracle first, byte-for-byte comparison, synthetic fixtures, private capture storage. (4) Clippy installed in the pinned toolchain image and run on the workspace (`scripts/clippy.sh`). The headless browser memory issue stays open and is investigated only if it blocks development or validation. Priorities: educational value and technical correctness over production readiness and exhaustive coverage |
