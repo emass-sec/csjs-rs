@@ -57,6 +57,55 @@ a level change. There is a per-browser memory cap and a watchdog on the VM's ava
 | Run | What | Result |
 |---|---|---|
 | `cap1` | Full scenario, `SPY=1`, browsers capped at 4000 MB | **Cut short**: the WSL VM restarted about 2.5 min in, when the Windows host ran out of commit (`docs/headless-browser-memory.md`, session 13 addendum). 7,520 records readable with `--prefix`: about 140 s of both clients (join, menus, buying, chat, knife, firing, reload), 3,833 client datagrams and 4,412 server datagrams. No grenade, kills, round end or level change. Kept as a secondary reference. |
+| `cap2` | Same scenario, host-commit watchdog on | **Complete, no VM restart.** Lowest host free commit 10,008 MB, lowest VM `MemAvailable` 3,735 MB; the watchdog never fired. 14,583 records. T: 344 s through the whole scenario, including the level change and a second sign-on. CT: 192 s, then kicked by the server's idle check, because T's script was stalled by the browser slowdown after firing (`mouse:1` took 46 s, `key:1` 80 s). The spy recorded 61 distinct user messages from ReGameDLL, including `Damage` (28), `DeathMsg` (CT killed T with the M4A1), `ClCorpse`, `TeamScore`, `SendAudio`, `TextMsg`, `RoundTime`, `ResetHUD`, `SayText` (all-chat and team chat) and `BarTime`, plus temp entities (`svc_temp_entity`, 15). The harness now sets `mp_autokick 0`. |
+
+## First decodes by hand (the oracle)
+
+From `cap2`, server to client, checked against `Netchan_TransmitBits` (`net_chan.c:1699-1760`) [verified]:
+- **The netchan cookie is in use.** The browser client advertises `NET_EXT_NETCHAN_COOKIE` and the server accepts it
+  (`sv_client.c:377-383`, `:482-507`). Every netchan packet starts with the 8-byte cookie, constant per connection.
+  This is evidence for the plan's question "implement the cookie or decline it", which is the owner's
+  decision. **Recommendation: implement it.** The unmodified client uses it today, and declining it would rely
+  on the client's no-cookie path, which no capture has exercised (inferred).
+- **Sequence numbers start at random values.** `Netchan_Setup` picks a random server outgoing sequence in
+  1..2^27-1 (`net_chan.c:249-256`). A decoder cannot assume they start at 1.
+- **Layout of one reliable, fragmented packet:**
+  - 8 bytes of cookie;
+  - `w1` = `0xc1ec3f3d`: bit 31 reliable, bit 30 fragments, then the sequence;
+  - `w2` = `0x80000001`: the ack and the reliable-ack bit;
+  - stream 0: byte 1, fragid `0x00010002` (buffer 1, 2 fragments), offset 0, length 10,928 bits;
+  - stream 1: byte 0;
+  - from byte 30, the fragment payload, which starts with `LZSS`.
+- **LZSS streams in the capture:** 9 server packets (both connections) have an `LZSS` header at byte 30, where
+  the first fragment payload starts when stream 0 has a fragment and stream 1 does not.
+
+## Task 2b: LZSS (`crates/csrs-lzss`)
+
+**Decision: own crate, not the `lzss` crate** [verified]:
+- `lzss` 0.9.1 (MIT) uses the Okumura format: flag 1 means a literal, offsets are absolute positions in a
+  space-filled ring, tokens are packed MSB first, and there is no header or terminator.
+- The engine's format (`common.c:182-482`) has an `"LZSS"` header with the size, byte-aligned tokens, flag 1 for
+  a match with a relative distance of 1-4096 and a length of 3-16, and a terminator token.
+- Byte-exact re-encoding also needs the engine's exact match choice, which no general crate reproduces:
+  - per-first-byte chains, newest first;
+  - the first strictly longest match;
+  - an early stop at 16;
+  - giving up at `input - 16` bytes.
+
+**Engine behaviours reproduced or noted:**
+- The compressor's chain nodes are indexed by address modulo 4096. Positions are inserted in order, so the
+  evicted node is always the one 4096 back, whatever the buffer's alignment. Distance 4096 is reachable;
+  4097 is not (tested).
+- The decompressor reads one byte past the end when a match token starts on the last input byte
+  (`common.c:448-453`). The Rust decoder returns `Truncated` instead.
+- Bytes after the terminator are ignored. `Decoded::end` reports where the terminator ended, so a re-encoder can
+  tell.
+
+**Tests:** 11, synthetic. They include two vectors worked out by hand, the terminator's flag position for every
+fill of the command byte, tie-breaking (newest wins), longer-older-beats-newer, two-byte matches as literals, the
+4096 window edge, give-up cases, round trips up to 20 kB, and every decoder error. **Not yet checked against the
+captured streams.** That needs fragment reassembly (task 3), and it is the exit criterion "LZSS round-trips every
+captured fragment".
 
 ## Task 2: the bit buffer (`crates/csrs-bitio`)
 

@@ -289,3 +289,31 @@ Local, read-only; same fork state as above.
   one headless browser client; spy runs of both for the message comparison (`e2e/s1/golden-check.py`, which also reads the
   private S0.5 session 4 and 5 recordings). `nm -D` on the Rust library (its symbol table only). Nothing was disassembled
   or decompiled.
+
+## Read, built and run in sessions 12-13 (S3), 2026-12-08 and 2026-12-09
+
+- **Engine in the fork** (read-only):
+  - `engine/common/net_buffer.c:306-345` (`MSG_WriteUBitLong`), `:352-373` (`MSG_WriteSBitLong`), `:426-439`
+    (`MSG_WriteBitAngle`), `:574-618` (`MSG_ReadUBitLong`), `:673-692` (`MSG_ReadSBitLong`), `:722-790` (signed
+    readers), `:855-1007` (the engine's buffer self-tests);
+  - `engine/common/net_buffer.h:40-100`, `:176-194` (`MSG_Clear`, `MSG_EndBitWriting`, `MSG_StartBitWriting`);
+  - `engine/common/common.c:182-482` (LZSS);
+  - `engine/common/net_chan.c:262-265`, `:679-692`, `:825-866`, `:1000-1012`, `:1178-1195`, `:1348-1361` (LZSS use);
+  - `engine/server/sv_client.c:484-494`, `engine/client/cl_main.c:1704-1727` (netchan flags);
+  - `engine/client/cl_main.c:855-866`, `engine/client/parse/cl_parse.c:1590-1600`, `cl_parse_gs.c` (the alternate
+    sign mode's only users);
+  - `engine/common/net_websocket.c:163-169`, `:215-240` (session 12).
+- **`lzss` crate 0.9.1** (MIT, https://github.com/alexkazik/lzss), read on docs.rs 2026-12-09:
+  - https://docs.rs/lzss/latest/lzss/ and `struct.Lzss.html`;
+  - the source pages `src/lzss/dynamic/compress.rs`, `dynamic/decompress.rs`, `bits.rs`, `generic/mod.rs`;
+  - `Cargo.toml` and `ChangeLog.md`.
+  Finding: an Okumura-style format (flag 1 = literal, absolute ring offsets over a pre-filled window, tokens packed
+  MSB-first, no header or terminator), not the engine's. Not used. The publish date of 0.9.1 was not confirmed
+  (crates.io did not render; the newest ChangeLog entry is 0.9.0, 2023-02-01).
+- **Windows host** (read-only, `powershell.exe` from WSL, 2026-12-09):
+  - the System log's `Microsoft-Windows-Resource-Exhaustion-Detector` events since 2026-11-01;
+  - `Win32_OperatingSystem` memory counters;
+  - `Win32_PageFileUsage`, `Win32_ComputerSystem.AutomaticManagedPagefile`;
+  - the WSL config file's `[wsl2]` memory settings.
+- **Run**: `e2e/s3/capture.sh` `cap1` (2026-12-08, cut short by a VM restart) and `cap2` (2026-12-09), outputs in
+  `private/s3/` (gitignored).
