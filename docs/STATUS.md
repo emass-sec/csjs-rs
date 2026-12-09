@@ -24,9 +24,15 @@ Session 12 (2026-12-08), after your decisions (D18, `BUILD-PLAN.md` section 12):
   - `TeamInfo` and `ScoreInfo` differ in one context, the `MSG_ONE` at HUD init (`CT` / team 2 where ReGameDLL sends
     `UNASSIGNED` / team 0). The other 4 of their 6 occurrences, and every occurrence of the other six messages, are
     byte-identical.
-- **Hygiene.** `.gitignore` now covers `csrs-a0-stage/` and `csrs-a0-stage-removed/` in the repo root: 403 MB and
-  1.9 MB of staged assets, which is game data. Created on 2026-12-07 by an A0 staging run with the repo as `$HOME`
-  [inferred]. Not deleted: **your call** (`play-local.sh` defaults to `~/csrs-a0-stage`).
+- **Hygiene.** `.gitignore` now covers `csrs-a0-stage/` (403 MB) and `csrs-a0-stage-removed/` (1.9 MB) in the repo
+  root: staged assets, which is game data. `csrs-a0-stage/` is the only staged tree on this machine and the browser
+  harnesses' `STAGE`, so it stays. `play-local.sh` defaults to `~/csrs-a0-stage`, which does not exist.
+- **S3 started** on `stage/s3` (from `main` at `70803ff`). Task 1 committed (`5624ee7`): `crates/csrs-capture`
+  (byte-transparent capture proxy, 12 tests) and `e2e/s3/capture.sh` (two browsers on the original ReGameDLL through
+  the proxy, with a memory watchdog). **Next action:** the first reference capture,
+  `GAME_DATA=~/code/csjs/website/public/game-data STAGE=~/code/csjs-rs/csrs-a0-stage VALVE_ZIP=~/code/csjs/website/public/valve.zip e2e/s3/capture.sh cap1`.
+  If the session dies during it, check `uptime`, remove the `csrs-s3` network and containers, and read
+  `private/s3/cap1/mem.log`.
 
 Answered by D18 (the session 11 questions): S1 reviewed and accepted with its limits; merge approved, no push; next is
 S3 without extending S1; clippy approved.
