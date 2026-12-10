@@ -90,6 +90,15 @@ name = "csrs-math"
 version = "0.1.0"
 
 [[package]]
+name = "csrs-netchan"
+version = "0.1.0"
+dependencies = [
+ "csrs-bitio",
+ "csrs-capture",
+ "csrs-lzss",
+]
+
+[[package]]
 name = "csrs-pmove"
 version = "0.1.0"
 dependencies = [

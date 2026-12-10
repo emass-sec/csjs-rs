@@ -1,7 +1,35 @@
 # STATUS (resume point)
 
-Updated: 2026-12-09, session 13. **S3 in progress on `stage/s3`.** S1 and S2 closed and merged into `main` (D18).
-Nothing pushed.
+Updated: 2026-12-09, session 13 (continued). **S3 in progress on `stage/s3`: tasks 1-3 done.** S1 and S2
+closed and merged into `main` (D18). Nothing pushed.
+
+Session 13, after your decision D19 (the cookie; `BUILD-PLAN.md` section 12):
+- **`crates/csrs-netchan` (task 3), with `NET_EXT_NETCHAN_COOKIE`**, structured as you asked:
+  - `packet` (stateless header codec), `split`, `cookie` (negotiation, both sides), `chan` (stateful), and
+    `random` (the engine's `ran1` behind an injectable trait);
+  - protocol 49 only;
+  - 21 synthetic tests: valid, invalid, missing, truncated and previous-session cookies, duplicates,
+    wraparound, fragment reassembly (including the engine's list-head quirk), splits.
+- **Captures:** `examples/verify_capture.rs` checks `cap2` and `cap1` with **no mismatches**:
+  - every netchan packet (14,530 and 7,484) parses, re-encodes byte for byte at the header level, and is
+    accepted;
+  - every handshake reply is rebuilt byte for byte;
+  - **all 15 LZSS buffers decompress and recompress byte for byte.**
+- **Findings:**
+  - the client generates the cookie, the server echoes it;
+  - WebSocket peers never get split datagrams;
+  - a 2-in-2^32 classification hazard from the cookie's low dword;
+  - about 28 % of client packets follow a sequence gap. The cause is not found and it is harmless (open).
+  - Details: `docs/s3-results.md`, task 3.
+- **`csrs-bitio`** gained `MSG_WriteBits`, `MSG_ReadBits` and `MSG_ExciseBits`; they pass the engine's own
+  self-test vectors.
+- Clippy clean. Workspace tests: 159 passed, 1 ignored (the exhaustive math test).
+- **Next action: task 4, `csrs-delta`.**
+  - `delta.lst` from the game folder at runtime;
+  - `entity_state_t`, `clientdata_t`, `weapon_data_t`, `usercmd_t`, `event_t`, `movevars_t`.
+  - The messages inside the netchan payloads are the next oracle: `svc_deltatable` comes first in the
+    sign-on buffers that now decompress.
+- **Machine state:** `private/s3/cap1`, `private/s3/cap2` (gitignored). No containers or networks.
 
 Session 13 (2026-12-09), resuming D18 after another crash:
 - **Recovery.** Session 12's attempt crashed during the first reference capture (`cap1`): the WSL VM restarted at
@@ -56,9 +84,7 @@ Session 13 (2026-12-09), resuming D18 after another crash:
   - Reference for sequence and ack: a server run with `net_showpackets` (log only) if needed.
 - **Machine state:** `private/s3/cap1`, `private/s3/cap2` (gitignored). No containers or networks left behind.
 
-Your decisions (session 13):
-1. **Cookie** (the plan's S3 question): implement `NET_EXT_NETCHAN_COOKIE` in the Rust side, as recommended? The
-   parser handles it either way, so this does not block task 3.
+Your decisions (session 13): 1. Cookie: answered by D19 (implement it). Still open:
 2. **Host memory** (your machine, not changed by me): a system-managed or larger Windows pagefile, or closing the
    growing desktop application before browser runs, would remove the cause of the VM restarts.
 

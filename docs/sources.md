@@ -317,3 +317,29 @@ Local, read-only; same fork state as above.
   - the WSL config file's `[wsl2]` memory settings.
 - **Run**: `e2e/s3/capture.sh` `cap1` (2026-12-08, cut short by a VM restart) and `cap2` (2026-12-09), outputs in
   `private/s3/` (gitignored).
+- **Session 13, task 3** (2026-12-09), read-only:
+  - `engine/common/net_chan.c`:
+    - `:25-36` (fragid macros, limits), `:97` (`net_sequence_window`);
+    - `:231-282` (`Netchan_Setup`, `Netchan_SetCookie`), `:411-490` (`Netchan_Clear`, out-of-band);
+    - `:496-834` (fragment buffers, `Netchan_FragSend`, `Netchan_AddBufferToList`, `Netchan_CreateFragments`,
+      `Netchan_FindBufferById`, `Netchan_CheckForCompletion`);
+    - `:1100-1206` (`Netchan_CopyNormalFragments`), `:1388-1424` (`Netchan_Validate`);
+    - `:1516-1840` (`Netchan_TransmitBits`), `:1842-2050` (`Netchan_Process`);
+  - `engine/common/netchan.h` (constants, `netchan_t`);
+  - `engine/common/net_buffer.c:384-425` (`MSG_WriteBits`), `:838-853` (`MSG_ExciseBits`), `:463`
+    (`MSG_WriteCmdExt`); `net_buffer.h:121-218`;
+  - `engine/common/net_ws.h:36-48`;
+  - `engine/common/net_ws.c`:
+    - `:26-58` (the browser bridge, `NET_USE_FRAGMENTS`, split limits), `:96-103` (`SPLITPACKET`);
+    - `:1262-1360` (`NET_GetLong`), `:1390-1450` (receive paths), `:1540-1600` (`NET_SendLong`),
+      `:1616-1660` (`NET_SendPacketEx`);
+  - `engine/common/common.c:60-151` (`COM_RandomLong`, `ran1`), `:545-587` (`COM_Nibble`, `COM_HexConvert`);
+  - `public/crtlib.c:57-122` (`Q_atoi`);
+  - `engine/server/sv_client.c:161-200` (`SV_GetFragmentSize`), `:320-520` (`SV_ConnectClient`);
+  - `engine/server/sv_main.c:389`;
+  - `engine/client/cl_main.c:1262-1316` (connect packet), `:1704-1731` (client channel setup), `:2640-2694`
+    (reply check), `:3057`;
+  - `engine/common/protocol.h:23`, `:86`, `:174-176`, `:283-284`;
+  - `wscript:188-189`, `:280-290` (low-memory mode only for MAGX);
+  - `game/client/src/client.ts:1097-1101` (the bridge's `send`).
+- **Run** (session 13): `examples/verify_capture.rs` on `private/s3/cap2` and `cap1` (counts only).
