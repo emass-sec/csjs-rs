@@ -1,7 +1,39 @@
 # STATUS (resume point)
 
-Updated: 2026-12-09, session 13 (continued). **S3 in progress on `stage/s3`: tasks 1-5 done.** S1 and S2
+Updated: 2026-12-10, session 13 (continued). **S3 in progress on `stage/s3`: tasks 1-6 done.** S1 and S2
 closed and merged into `main` (D18). Nothing pushed.
+
+Session 13, task 6 (you accepted task 5, the 17 remaining command discrepancies and the synthetic-only message
+coverage, and asked for `csrs-signon`):
+- **`crates/csrs-signon`**: the protocol 49 sign-on, from `getchallenge` to `begin`, as typed state machines:
+  - `client::Client` (`cls.state`, `cls.signon`);
+  - `server::admit` (the `connect` checks in the engine's order), `server::on_oob`, and `server::Slot` (`cs_*`)
+    with `Shape` for each reply;
+  - `oob`: the handshake datagrams, read and written as the engines do;
+  - `map_crc`: `CRC32_MapFile`; `cmd`: the engine's tokenizer.
+  - No transport, clock or engine state: typed messages in, typed answers out. It depends only on `csrs-msg`
+    and `csrs-netchan`.
+- **Against both captures, no mismatches:** `crates/csrs-signon/examples/verify_capture.rs` runs both machines on
+  the traffic. Every observed step is the predicted one, and nothing predicted is missing.
+  - 3 sign-ons in `cap2` (including the level change, with the client reconnecting on the same WebSocket, and the
+    CT client's kick) and 2 in `cap1`.
+  - Covered: challenge, bandwidth test (size and CRC), `connect` and `client_connect` byte for byte with the
+    cookie, the netchan set up with the negotiated cookie, `new`, `sendres`, `clc_fileconsistency` + `spawn`,
+    `begin`, reply shapes, and the map CRC against `de_dust2.bsp`.
+- **Correction to task 5:** its verifier did not read the client's fragment buffers. They hold
+  `clc_fileconsistency` + `spawn`: 3 in `cap2`, 2 in `cap1`. Client commands are now 11,465 and 5,900, all bit for
+  bit, and task 5's tables are corrected in place. Its conclusions stand.
+- **Possible defects, kept and listed apart in `docs/s3-results.md`, task 6:**
+  - `sendres` is ignored after a level change for a client that stays connected;
+  - the bandwidth test's fallback is unreachable, hidden by the server's no-test challenge at 508 bytes;
+  - a late duplicate `client_connect` restarts the sign-on;
+  - plus dead code in `SV_New_f`.
+  The machines reproduce these reactions but never produce a defective message.
+- **Tests:** 22 in the crate (8 unit, 14 synthetic). Workspace: 223 passed, 1 ignored. Clippy clean.
+- **Next action: task 7**, fuzzing each decoder with `cargo-fuzz` (needs `cargo-fuzz` and a nightly toolchain in the
+  container: ask before installing), then the replay test. Then the end of S3: stop and ask.
+- **Machine state:** `target/delta-oracle/` (built, gitignored), `private/s3/cap1`, `cap2`. No containers or
+  networks.
 
 Session 13, task 5 (you accepted task 4 and asked for `csrs-msg`):
 - **`crates/csrs-msg`.** It reads protocol 49 messages in order, as the receiving engine does, and writes them
@@ -18,7 +50,7 @@ Session 13, task 5 (you accepted task 4 and asked for `csrs-msg`):
   removed, and `crates/csrs-msg/examples/verify_capture.rs` keeps its measured comparisons.
 - **Against the captures, no mismatches:** every message of both directions reads to the end and re-encodes
   bit for bit.
-  - `cap2`: 28,028 server and 11,459 client commands. `cap1`: 14,913 and 5,896.
+  - `cap2`: 28,028 server and 11,459 client commands. `cap1`: 14,913 and 5,896 (client counts corrected in task 6).
   - Reliable and unreliable data mixed in one message: 282 and 168 server messages.
   - Every `clc_move` checksum recomputes the server's way.
 - **The ~700 unmatched spy commands, rerun:** full parsing adds no commands, because every client message held

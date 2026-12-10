@@ -189,7 +189,14 @@ fn main() {
                 client_message(&msg.data, msg.start_bit, msg.end_bit, seq, a.dropped, reliable, s, &mut cx);
                 s.last_seq_c2s = Some(a.header.sequence());
             }
-            while s.rx[0].copy_normal_fragments().is_some() {}
+            // The server reads the packet's message, then a reassembled fragment buffer
+            // (`SV_ReadPackets`, `sv_main.c:431-456`): the client sends `spawn` this way.
+            while let Some(Ok(asm)) = s.rx[0].copy_normal_fragments() {
+                let seq = s.rx[0].incoming_sequence;
+                let n = asm.data.len() * 8;
+                cx.c.add("c>s fragment buffers");
+                client_message(&asm.data, 0, n, seq, a.dropped, true, s, &mut cx);
+            }
         } else {
             let seq = s.rx[1].incoming_sequence;
             if let Some(msg) = &a.message {
