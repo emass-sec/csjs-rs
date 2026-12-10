@@ -378,6 +378,12 @@ D14 answers task 1:
 - task 2 (`csrs-bitio`, `csrs-lzss`);
 - task 3 (`csrs-netchan` with the cookie, D19). Every netchan packet of `cap2` and `cap1` parses and is
   accepted, and all 15 LZSS buffers recompress byte for byte;
+- task 4 (`csrs-delta`), 2026-12-09:
+  - `delta.lst` read at run time;
+  - 15,244 random cases match the engine's own C (an SSE2 build of the unmodified `net_encode.c`) exactly;
+  - every delta-encoded payload in the walked messages of `cap2` and `cap1` re-encodes bit for bit: tables,
+    movevars, baselines, about 98,000 usercmds, about 12,700 clientdata messages and packet-entities frames;
+  - quirks and possible defects are classified in `docs/s3-results.md`;
 - the first complete reference capture, `cap2`. The earlier `cap1` was cut short by a VM restart, caused by host
   commit exhaustion, not by the server (`docs/headless-browser-memory.md`, session 13).
 

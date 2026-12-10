@@ -265,3 +265,161 @@ The receivers treat these as ordinary losses, as the engine does, so it does not
   reassembly). Messages inside them: tasks 4-5.
 - LZSS round-trips every captured fragment: **done** (15 compressed buffers in two captures).
 - Re-encoding every message, `svc_packetentities` against a reference decode, fuzzing: not started.
+
+## Task 4: delta encoding (`crates/csrs-delta`)
+
+**Layout:**
+- **Bit I/O** is `csrs-bitio`. Compression and the channel are `csrs-lzss` and `csrs-netchan`. Message dispatch
+  belongs to `csrs-msg` (task 5).
+- `layout`: the six structures as byte images in the engine's 32-bit memory layout, and the engine's per-struct
+  field tables. A field's position in its table is its name index on the wire.
+  - States are byte images, not Rust structs, because the engine reads a field at the width its **flag** names,
+    not the member's width. For example, `entity_state_t.eflags` is a byte described as `DT_INTEGER`, so 3
+    neighbouring bytes are read with it.
+  - Sizes 52/72/160/476/88/340, equal to the C (`SIZES` in the oracle) and to `csrs-abi`'s `offset_of`
+    layouts [verified].
+- `script`, `table`: `delta.lst` read with the engine's tokenizer and grammar (`COM_ParseFile`, `Q_atoi`,
+  `Q_atof`, `Delta_ParseTable`). Also the built-in `movevars_t` description, the `svc_deltatable` messages
+  both ways, and the client's tables built from them.
+- `num`, `field`: one field's compare, encode, read and copy, each with its own engine arithmetic
+  (`net_encode.c:995-1454`).
+- `codec`: the per-struct writers and readers with their framing bits, and `Delta_TestBaseline`
+  (`net_encode.c:1532-2036`).
+- `encoders`: ReGameDLL's `Entity_Encode`, `Player_Encode` and `Custom_Encode` (MIT, `client.cpp:4964-5123`),
+  ported with their static state.
+- `snapshot`: which state each update deltas from.
+  - Client: the 64-frame ring, `svc_spawnbaseline`, baseline offsets, `CL_ValidateDeltaPacket`
+    (`cl_parse.c`, `cl_frame.c`).
+  - Server: `SV_FindBestBaseline` and the packet-entities and clientdata writers (`sv_frame.c`).
+
+**Game data:** the server's `delta.lst` is read where the game keeps it, at run time only. The tests use
+`tests/fixtures/synthetic-delta.lst`, written for this repository. It has every field type, signed and
+unsigned fields, multipliers that are and aren't powers of two, post-multipliers, both time windows, strings,
+and a deliberately glued `DT_SIGNED|DT_FLOAT`.
+
+**Reference parity, two oracles:**
+
+1. **The engine's own C** (`experiments/delta-oracle`) [verified, run]. A driver of ours is linked against the
+   unmodified `net_encode.c`, `net_buffer.c` and `crtlib.c`, in an x87 and an SSE2 build.
+   - With the real `delta.lst`, both emit the same 11,920 bits of `svc_deltatable`.
+   - **7,631 random cases (real tables) and 7,613 (fixture) match the SSE2 build exactly**: every encoded and
+     decoded byte, every bit count, every `Delta_TestBaseline` count. The cases cover all six structures,
+     player, static and beam entities, removals, type changes, baseline offsets −64..63 and random encoder
+     unset lists.
+   - x87 differs in 159 and 575 encodes. These are float conversions out of range (D14), reported but not
+     failed.
+
+2. **The captures** (`examples/verify_capture.rs`, counts only) [verified, run]. The sign-on messages are
+   located without a message parser:
+   - The bits the server's `delta.lst` gives are searched for, bit by bit.
+   - `svc_serverdata` must end exactly where they start; it supplies `maxclients`, `max_edicts` and the
+     player slot.
+   - `svc_spawnbaseline` is found by a validated search: a full parse with increasing entity numbers that
+     re-encodes bit for bit.
+   - Frames that follow reliable data in a packet are found the same way: a `svc_time` up to 2 s after the
+     last one, then a full decode that re-encodes bit for bit. Each candidate runs on a copy of the client
+     state.
+
+| Strict (any difference fails) | `cap2` | `cap1` (prefix) |
+|---|---:|---:|
+| `svc_deltatable` runs found, bit for bit as the server's `delta.lst` gives them | 3 of 3 sessions | 2 of 2 |
+| ... fields re-encoded bit for bit; client tables equal the server's | 720; 3 | 480; 2 |
+| `svc_serverdata` parsed, ending where the tables start | 3 | 2 |
+| `svc_deltamovevars` decoded and re-encoded bit for bit | 3 | 2 |
+| ... **equal to the server's own movevars (spy) encoded from zeros** | 3 | 2 |
+| `svc_spawnbaseline` found, decoded, re-encoded bit for bit (entities) | 3 (141) | 2 (94) |
+| Usercmds in `clc_move`, decoded and re-encoded bit for bit | 64,945 | 33,029 |
+| `svc_clientdata` with weapon data, decoded and re-encoded bit for bit (weapon updates) | 8,381 (8,501) | 4,290 (4,092) |
+| `svc_packetentities` / `svc_deltapacketentities`, same (entity updates) | 9 / 8,372 (9,321) | 8 / 4,282 (5,117) |
+| ... of them found after reliable data (validated search) | 282 | 168 |
+| Mismatches | **none** | **none** |
+
+Not decoded:
+- 161 and 95 frames before the baselines arrived;
+- 2 packets with reliable data where no frame was found (`cap2`);
+- 2 unreliable packets not starting with `svc_time`, and 7 and 4 packets without a message.
+
+| Measured (reported, not required) | `cap2` | `cap1` |
+|---|---:|---:|
+| Spy `PM_Move` commands found byte for byte among the decoded usercmds | 13,320 of 14,767 | 5,825 of 7,277 |
+| ... of the rest: half of a decoded command over 50 ms, which the server runs in two (`sv_pmove.c:911-920`) | 954 | 1,244 |
+| ... nearest decoded command differs only in `msec` / `lightlevel` (unexplained) | 404 / 89 | 200 / 8 |
+| Usercmds re-encoded from the decoded **values**: same bits | 64,870 of 64,945 | 32,973 of 33,029 |
+| Entities in two consecutive frames: our changed fields equal the server's | 36,564 | 17,539 |
+| ... the server sent more fields (ours a strict subset; 7,875 of them `animtime`) | 7,919 | 3,943 |
+| ... we would send a field the server did not | 0 | 0 |
+| New entities: the server's baseline offset recomputed on the reconstructed frame agrees | 316 of 317 | 349 of 351 |
+| Frames re-encoded from reconstructed values: same bits | 3,520 of 8,381 | 2,245 of 4,290 |
+
+Reading of the measured rows:
+- **The spy records the original server decoder's output**, as handed to the movement code. 13,320 and 5,825
+  of those commands are byte-identical to commands decoded here.
+  - 954 and 1,244 more are halves of a decoded command: the server splits commands over 50 ms after decoding
+    (`sv_pmove.c:911-920`) [verified in code].
+  - For 493 and 208, no counterpart was found. They may be commands the capture does not contain [inferred].
+  - Each of those differs from its nearest decoded command in one field only (`msec` or `lightlevel`). A
+    decoding error cannot be ruled out for them, but the strict re-encode rows make one unlikely.
+- **Values do not always survive a round trip, and the protocol does not require it.**
+  - The server compares raw float bits, so it sends changes smaller than a field's resolution. The client
+    only ever sees the quantized values.
+  - The time windows compare on an absolute 1/100 grid but encode relative to the frame time. That is the
+    likely reason for the extra `animtime` fields [inferred].
+  - Quantization with a multiplier that isn't a power of two is not idempotent. Example: ×3: 33.4 → 100 →
+    33.333332 → 99 [verified, test].
+  - The reconstructed state is therefore a correct *client* view, but a server cannot be replayed from it bit
+    for bit. Byte parity holds for re-encoding what was sent (the strict rows).
+- In the field-set comparison, our encoder never sends a field the server didn't (0 cases). The baseline
+  choice agrees in 665 of 668 new entities, computed on quantized inputs.
+
+**Engine behaviour: protocol, kept accident, possible defect.** "Protocol" means the peer depends on it.
+"Kept" means it is reproduced for byte parity and could change without breaking the unmodified client.
+
+| Behaviour | Where | Class | Test |
+|---|---|---|---|
+| Fields are read and written at the width the flag names, not the member's | `net_encode.c:1023-1142`, `:1198-1280` | protocol (layout of the wire) | oracle |
+| Field order, bit widths, `bits − 1` in 5 bits, the multiplier only when `!Q_equal(m, 1.0)` | `:582-656` | protocol | `deltatable_round_trip...`, oracle |
+| Integers compare after multiplier and clamp; floats and angles compare raw bits (+0 ≠ −0; sub-resolution changes are sent) | `:1023-1142` | kept: decides which fields are sent, the client accepts either | `float_compare_is_bitwise...` |
+| Unsigned fields clamp only from above; a negative value reaches `MSG_WriteUBitLong` whole and spills into the next bits until they are written | `:995-1015`, `net_buffer.c:306-343` | kept accident (only pad bits can differ) | `integer_clamping_and_unsigned_spill` |
+| A signed integer field with a multiplier is converted through an **unsigned** integer: a negative value is sent as 0 (compare sees a change), and the reader turns negative raw values into large positive ones. Applies to `weapon_data_t.iuser1` (×128) in the cstrike `delta.lst`; whether CS ever puts a negative value there is not checked | `:1198-1280`, `:1351-1443` | **possible defect**, kept | `multipliers_quantize...`, oracle |
+| Out-of-range float conversions follow SSE2 `cvttss2si` (`i32::MIN`), written out explicitly rather than with Rust's saturating `as`; x87 differs | `num.rs`; D14 | kept, numeric baseline | `num` tests, oracle x87 diagnostics |
+| Post-multiplier applied on read only | `:1351-1443` | protocol (the client's view) | `multipliers_quantize...` |
+| `MSG_ReadString` turns `%` into `.` and stops after 4095 bytes; `Q_strncpy` leaves bytes after the terminator | `net_buffer.c:802-830`, `crtlib.h:234` | protocol (client safety measure); trailing bytes harmless | `strings_and_angles` |
+| A field without a type flag is never sent nor copied; `DT_SIGNED|DT_FLOAT` without spaces is one unknown token, so the field has no flags | `:1023-1142`, `:1302-1350`, `crtlib.c:708-850` | kept parser accident | `fixture_parses_like_the_engine` |
+| `//` starts a comment only where a token would start (`a//b` is one token) | `crtlib.c:708-850` | kept | `script` tests |
+| A bit count outside 1..32 | `:660-797` | **deviation**: refused (`BadBits`). The engine would send `bits − 1` unmasked in 5 bits and the client would read another width. No such field in the real file | `malformed_delta_lst` |
+| More fields than the struct has | `:798-830` (only an `Assert`) | **deviation**: refused (`TooManyFields`); the engine writes past its allocation | `malformed_delta_lst` |
+| `usercmd` and `movevars`/`event` readers start from `*to = *from`; `clientdata` and `weapon_data` readers do not | `:1532-2036` | protocol detail | `framing...`, oracle |
+| `COM_NormalizeAngles` after a usercmd read: one ±360 correction | `:1555-1575` | protocol (server's view) | `usercmd_angles_are_normalized_once` |
+| Weapon slots the server does not list keep the frame slot's contents from 64 frames earlier, not the delta frame's | `cl_parse.c:1170-1205` | **possible defect**, kept; inferred, a capture cannot show client memory | `unlisted_weapons_keep...` |
+| The client reads at most 64 weapons and then no end bit; the server always writes one | `cl_parse.c:1193-1205`, `sv_frame.c:578-595` | latent defect (CS has fewer weapons), kept | – |
+| ReGameDLL's `Player_Encode` uses the indices `Entity_Encode` found in the *entity* table, all zero until that ran. Harmless with the cstrike tables: `origin` is at 2, 5, 6 in both | `client.cpp:5012-5056` | game-library accident, kept | `regame_player_encode...`, `real_delta_lst_has_origin...` |
+| `Custom_Encode` compares `animtime` by whole seconds | `client.cpp:5072-5115` | game-library behaviour, kept | `regame_custom_encode` |
+| With no current player (baselines at map load) entity 0 counts as the local player in `Entity_Encode` | `client.cpp:4953-5010` | game-library accident, kept | `regame_entity_encode` |
+| `SV_FindBestBaseline`: up to 62 earlier entities of the same type, only a strictly lower `Delta_TestBaseline` count wins (ties go to the nearest), the estimate omits the offset and type bits | `sv_frame.c:179-230`, `net_encode.c:1144-1197` | kept encoder choice | `find_best_baseline...`, oracle `TESTBL` |
+| Pad bits of a message's last byte hold leftovers of writes the server sought back over (unchanged weapons, entities) | `net_encode.c` seek-backs | kept; cannot be reproduced from a parse, only by encoding like the server | `unlisted_weapons...` (masked comparison) |
+
+**Tests:** 29 in the crate.
+- 4 unit tests (`num`, `script`).
+- 21 synthetic tests: layouts against `csrs-abi`; parsing and malformed `delta.lst`; `svc_deltatable` round trip
+  and malformed tables; clamping, spill, quantization thresholds, multipliers and post-multipliers, ±0,
+  untyped fields, time windows, strings and angles; framing of unchanged structures; usercmd normalization;
+  entity framing, removal and bad numbers; `Delta_TestBaseline`; the three ReGameDLL encoders; baselines and
+  two frames through server and client with a removal, a new entity on a baseline offset and a refused delta;
+  the cheapest-baseline search; stale weapon slots; truncated input and uninitialized tables.
+- 4 oracle tests, skipped when the oracle is not built or the real file is not mounted (one checks the `origin`
+  indices of the real tables).
+
+**Sequence gaps (task 3 observation), checked in passing only:**
+- In `clc_move`, `newcmds` equals the sequence gap + 1 in 5,701 of 5,704 packets (`cap2`) and 2,929 of 2,931
+  (`cap1`).
+- That fits `CL_WritePacket` advancing `outgoing_sequence` for held-back commands without sending
+  (`cl_main.c:940-950`, `:1036-1039`) [inferred]. Not investigated further, as asked.
+- The observation stays open and is not treated as a defect. It does not affect validation: every `clc_move`
+  chains from the null command.
+
+**Exit criteria, status (task 4):** delta definitions are parsed from the runtime game data; field order,
+widths, signedness, quantization, scaling and rounding match the engine's C exactly. Baseline selection and
+the reconstruction of entity, player, weapon and movement state are validated against both oracles. Every
+captured delta-encoded payload in the walked messages re-encodes bit for bit. Not done here: the other
+messages (task 5), events (`svc_event`, decodable with `codec::read_event` once `csrs-msg` walks them), and
+fuzzing (task 7).
