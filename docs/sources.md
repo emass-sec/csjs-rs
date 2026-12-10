@@ -343,3 +343,30 @@ Local, read-only; same fork state as above.
   - `wscript:188-189`, `:280-290` (low-memory mode only for MAGX);
   - `game/client/src/client.ts:1097-1101` (the bridge's `send`).
 - **Run** (session 13): `examples/verify_capture.rs` on `private/s3/cap2` and `cap1` (counts only).
+- **Session 13 (continued), task 4** (2026-12-09), read-only:
+  - `engine/common/net_encode.c`:
+    - `:19-336` (the field tables), `:437-503` (finding tables, `Delta_CustomEncode`);
+    - `:532-656` (`Delta_AddField`, `Delta_WriteTableField`, `Delta_ParseTableField`);
+    - `:660-1000` (`Delta_ParseField`, `Delta_ParseTable`, `Delta_InitFields`, `Delta_Init` with the built-in
+      movevars, `Delta_InitClient`, `Delta_Shutdown`);
+    - `:995-1454` (clamp, compare, `Delta_TestBaseline`, write, copy, read);
+    - `:1532-2036` (the per-struct writers and readers, `MSG_WriteDeltaEntity`, `MSG_ReadDeltaEntity`);
+    - `:2100-2191` (`Delta_AddEncoder`, `Delta_FindField`, `Delta_SetFieldByIndex`, `Delta_UnsetFieldByIndex`);
+  - `engine/common/net_encode.h` (table ids, flags); `engine/common/net_buffer.c:306-382`, `:456-490`,
+    `:802-830`; `net_buffer.h:211-242`;
+  - `public/crtlib.c:57-190` (`Q_atoi`, `Q_atof`), `:708-850` (`COM_ParseFileSafe`, `COM_IsSingleChar`);
+    `crtlib.h:234`;
+  - `engine/common/protocol.h:22-100` (svc and clc ids); `common/entity_state.h`, `common/q_client.h`,
+    `common/event_args.h`, `common/weaponinfo.h`, `common/pmove.h`; `xash3d_mathlib.h:70-92`;
+  - `engine/client/cl_main.c:848-1040` (`CL_WriteUsercmd`, `CL_WritePacket`);
+  - `engine/client/parse/cl_parse.c:225-320` (baselines), `:1053-1215` (`CL_ParseClientData`);
+    `engine/client/cl_frame.c:640-900` (`CL_ParsePacketEntities`, `CL_DeltaEntity`, `CL_FlushEntityPacket`);
+  - `engine/server/sv_frame.c:173-345` (`SV_FindBestBaseline`, `SV_EmitPacketEntities`), `:520-720`
+    (`SV_WriteClientdataToMessage`, `SV_SendClientDatagram`); `sv_client.c:1470-1530` (`svc_serverdata`),
+    `:3390-3412`; `sv_pmove.c:900-945`; `sv_init.c:455-545`;
+  - ReGameDLL (MIT) in `game/cs16-client/3rdparty/ReGameDLL_CS`: `regamedll/dlls/client.cpp:106-134`,
+    `:4800-4840`, `:4953-5123`; `extra/cssdk/engine/customentity.h:27-30`;
+  - `cstrike/delta.lst` in the game data folder: read at run time by the tests and the verifier, never copied.
+- **Built and run** (task 4): `experiments/delta-oracle/build.sh` (GCC 12.2 in `csrs-ref-build`, `-m32`, x87 and
+  SSE2), `tests/oracle.rs` against both builds, and `examples/verify_capture.rs` on `private/s3/cap2` and `cap1`
+  with `spy/pmove-v2.bin` (counts only).

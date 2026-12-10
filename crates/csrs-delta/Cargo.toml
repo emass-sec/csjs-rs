@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-delta"
+version = "0.1.0"
+description = "Stage S3: the engine's delta encoding (net_encode.c), protocol 49: delta.lst, svc_deltatable, field codecs, baselines"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+csrs-bitio = { path = "../csrs-bitio" }
+
+[dev-dependencies]
+csrs-abi = { path = "../csrs-abi" }
+csrs-capture = { path = "../csrs-capture" }
+csrs-lzss = { path = "../csrs-lzss" }
+csrs-netchan = { path = "../csrs-netchan" }
+csrs-spy = { path = "../csrs-spy" }

@@ -74,6 +74,18 @@ name = "csrs-capture"
 version = "0.1.0"
 
 [[package]]
+name = "csrs-delta"
+version = "0.1.0"
+dependencies = [
+ "csrs-abi",
+ "csrs-bitio",
+ "csrs-capture",
+ "csrs-lzss",
+ "csrs-netchan",
+ "csrs-spy",
+]
+
+[[package]]
 name = "csrs-game-thin"
 version = "0.1.0"
 dependencies = [

@@ -1,7 +1,35 @@
 # STATUS (resume point)
 
-Updated: 2026-12-09, session 13 (continued). **S3 in progress on `stage/s3`: tasks 1-3 done.** S1 and S2
+Updated: 2026-12-09, session 13 (continued). **S3 in progress on `stage/s3`: tasks 1-4 done.** S1 and S2
 closed and merged into `main` (D18). Nothing pushed.
+
+Session 13, task 4 (you accepted task 3 and asked for `csrs-delta`):
+- **`crates/csrs-delta`.** Layers: `layout` (byte images in the engine's layout), `script` and `table`
+  (`delta.lst`, `svc_deltatable`, client tables), `num` and `field` (one field), `codec` (structures and
+  framing), `encoders` (ReGameDLL's three, ported), `snapshot` (frames, baselines, baseline choice). Bit I/O,
+  compression, the netchan and message dispatch stay in their own crates.
+- **Against the engine's own C** (`experiments/delta-oracle`: a driver of ours linked with the unmodified
+  `net_encode.c`, `net_buffer.c` and `crtlib.c`):
+  - 7,631 random cases with the real `delta.lst` and 7,613 with the synthetic fixture match the SSE2 build
+    exactly, byte and bit for bit;
+  - x87 differences are reported as diagnostics.
+- **Against the captures** (`examples/verify_capture.rs`), `cap2` and `cap1`, **no mismatches**:
+  - delta tables, movevars, baselines, 97,974 usercmds, 12,671 `svc_clientdata` messages and as many
+    packet-entities frames decode and re-encode bit for bit;
+  - the captured movevars equal the server's own (spy) encoded from zeros;
+  - the server's decoded commands (spy) are byte-identical to ours wherever a counterpart exists, apart from
+    commands the server splits after decoding.
+- **Classified in `docs/s3-results.md`, task 4:** protocol behaviour, kept accidents, possible defects
+  (stale weapon slots on the client; signed integers with a multiplier, which applies to `weapon_data_t.iuser1`),
+  and two deliberate deviations (bad bit counts and too many fields are refused).
+- **Sequence gaps:** checked in passing only. `newcmds` = gap + 1 in 5,701 of 5,704 `clc_move` (`cap2`),
+  which fits held-back commands [inferred]. Kept open, not a defect.
+- **Tests:** 29 in the crate (21 synthetic, 4 oracle, 4 unit). Workspace: 188 passed, 1 ignored.
+  Clippy clean.
+- **Next action: task 5, `csrs-msg`** (`svc_*` and `clc_*` parsing, user messages by registered name). The
+  task 4 verifier's frame search becomes a real walk there, and `svc_event` can use `codec::read_event`.
+- **Machine state:** `target/delta-oracle/` (built, gitignored), `private/s3/cap1`, `cap2`. No containers or
+  networks.
 
 Session 13, after your decision D19 (the cookie; `BUILD-PLAN.md` section 12):
 - **`crates/csrs-netchan` (task 3), with `NET_EXT_NETCHAN_COOKIE`**, structured as you asked:
