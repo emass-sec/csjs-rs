@@ -38,7 +38,9 @@ pub struct Config {
     pub ident: String,
     /// `net_qport`.
     pub qport: i32,
-    /// `cls.userinfo`, with `name` set from the cvar.
+    /// `cls.userinfo`, with `name` set from the cvar. Both strings must be info strings the engine
+    /// could build ([`crate::oob::Connect::sendable`]); otherwise the `connect` the client names is
+    /// refused by [`ClientOob::encode`] and never sent.
     pub userinfo: String,
     /// `cl_test_bandwidth` (default 1).
     pub test_bandwidth: bool,

@@ -373,7 +373,8 @@ D14 answers task 1:
 
 ### S3. Protocol crates checked against real traffic  (`csrs-capture`, `csrs-bitio/-lzss/-netchan/-delta/-msg/-signon`)
 
-**Status: started 2026-12-08 (D18), branch `stage/s3`.** Results go in `docs/s3-results.md`. Done so far:
+**Status: complete 2026-12-10, awaiting review; branch `stage/s3` (started 2026-12-08, D18).** Results are in
+`docs/s3-results.md`. Done:
 - task 1 (capture proxy);
 - task 2 (`csrs-bitio`, `csrs-lzss`);
 - task 3 (`csrs-netchan` with the cookie, D19). Every netchan packet of `cap2` and `cap1` parses and is
@@ -396,6 +397,14 @@ D14 answers task 1:
     `experiments/bsp-map-crc`, independent of transport and engine;
   - every sign-on step of `cap2` (3 sign-ons, including the level change and a kick) and `cap1` (2) is the
     predicted one: cookie negotiation, bandwidth test, resource exchange, map CRC;
+- task 7 (fuzzing and the closing replay), 2026-12-10:
+  - 9 `cargo-fuzz` targets in `fuzz/`, on a pinned nightly used only for fuzzing; synthetic seeds; stateful
+    sign-on and the combined receive path included;
+  - 5 defects found in our code, all fixed with regression tests. Two of the fixes are deliberate safety
+    deviations from the engine, which itself has two possible defects, found by reading its source only;
+  - final pass: every target 600 s clean, 31.5 million executions;
+  - `scripts/s3-replay.sh`: every verifier on `cap2` and `cap1` and the delta oracle pass. **All five exit
+    criteria are met** (`docs/s3-results.md`, task 7);
 - the first complete reference capture, `cap2`. The earlier `cap1` was cut short by a VM restart, caused by host
   commit exhaustion, not by the server (`docs/headless-browser-memory.md`, session 13).
 

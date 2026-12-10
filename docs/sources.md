@@ -427,3 +427,20 @@ Local, read-only; same fork state as above.
 - **Built and run** (task 6): `crates/csrs-signon/examples/verify_capture.rs` on `private/s3/cap2` and `cap1`,
   with the game's `cstrike` folder (`delta.lst`, `maps/de_dust2.bsp`) mounted read-only (counts only); the task 5
   verifier again, now reading the client's fragment buffers.
+- **Session 13 (continued), task 7** (2026-12-10), read-only:
+  - `engine/common/net_chan.c:1388-1418` (`Netchan_Validate`), `:1640-1692` (sender fragment positions),
+    `:1890-1912` (fragment header forms), `:2005-2050` (fragment copy and cut);
+  - `engine/common/net_buffer.h:60-140` (`MSG_StartWriting`, `MSG_SeekToBit`); `net_buffer.c:306-343`
+    (`MSG_WriteUBitLong`), `:563-600` (`MSG_ReadOneBit`, `MSG_ReadUBitLong`), `:618-650` (`MSG_ReadBits`),
+    `:673-693` (`MSG_ReadSBitLong`), `:838-854` (`MSG_ExciseBits`);
+  - `engine/common/infostring.c:405-440`, `:484-493` (`Info_SetValueForStarKey`, `Info_SetValueForKey`);
+  - `engine/client/cl_main.c:1168-1208`, `:1238-1305` (protinfo buffer and keys); `client.h:577`;
+  - `engine/server/sv_client.c:324`, `:379`, `:498-512` (server protinfo buffer, `client_connect`).
+- **Tools and registries** (2026-12-10), read through the build container:
+  - `https://static.rust-lang.org/dist/channel-rust-nightly-date.txt` (latest nightly date);
+  - `https://static.rust-lang.org/dist/2026-12-08/channel-rust-nightly.toml` (pinned nightly exists);
+  - crates.io index (`cargo search`): `cargo-fuzz` 0.13.2, `libfuzzer-sys` 0.4.13;
+  - local image `rust:1-bookworm@sha256:75d26c23…41b94` (rustc 1.100.0).
+- **Built and run** (task 7): the 9 fuzz targets (60 s exploratory runs, a first 600 s pass, a final 600 s pass,
+  and 600 s reruns of `signon_oob` and `signon_state`); `fuzz/coverage.sh`; `scripts/s3-replay.sh` on `cap2` and
+  `cap1` (counts only) and the delta oracle; the workspace tests; `scripts/clippy.sh`.

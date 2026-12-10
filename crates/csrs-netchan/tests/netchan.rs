@@ -381,6 +381,36 @@ fn fragment_headers_are_validated() {
     assert!(bad(ok, 4).is_ok());
 }
 
+/// Regression (S3 task 7, `fuzz/` target `netchan`): stream 1 is cut after stream 0, its offset
+/// reduced by stream 0's length. Each fragment passes the engine's own check against the whole
+/// packet, but where it is actually cut it lies before the payload or past the shortened end;
+/// the engine would read and write outside its buffer. Dropped here (deliberate deviation, see
+/// `packet::validate`); the two-stream layout honest senders use still passes.
+#[test]
+fn second_fragment_is_checked_where_it_is_cut() {
+    let (mut s, _) = pair(None);
+    let mut seq = 0;
+    let mut two = |f0: Frag, f1: Frag, extra: usize| {
+        seq += 1;
+        let h = Header { cookie: None, w1: seq | RELIABLE | FRAGMENTS, w2: 0, qport: Some(QPORT), frags: Some([Some(f0), Some(f1)]), bits: 0, overflowed: false };
+        let mut p = packet::encode_header(&h);
+        p.extend(std::iter::repeat_n(0x5a, extra));
+        let total = p.len() * 8;
+        let hb = packet::parse_header(&p, Layout { cookie: false, qport: true });
+        (packet::validate(&hb, total), s.process(&p).map(|_| ()))
+    };
+    let f = |offset: i32, length: i32| Frag { flag: 1, fragid: 1 << 16 | 1, offset, length };
+    // Honest: stream 1 right after stream 0.
+    assert_eq!(two(f(0, 64), f(64, 32), 12), (true, Ok(())));
+    // Stream 1 inside stream 0: its start falls before the payload (the 36-byte header is
+    // shorter than stream 0's 400 bytes, so in the engine the start bit is negative).
+    assert_eq!(two(f(0, 3200), f(0, 8), 400), (false, Err(Drop::BadFragments)));
+    // A stream 0 of 60 bits: after the cut the packet no longer ends on a byte, and stream 1 runs
+    // into the last, partial byte, which the engine reads as zeros chunk by chunk.
+    assert_eq!(two(f(0, 60), f(72, 64), 17), (false, Err(Drop::BadFragments)));
+    assert_eq!(two(f(0, 60), f(64, 64), 17), (true, Ok(())));
+}
+
 #[test]
 fn header_codec_round_trips() {
     let headers = [

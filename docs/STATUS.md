@@ -1,7 +1,55 @@
 # STATUS (resume point)
 
-Updated: 2026-12-10, session 13 (continued). **S3 in progress on `stage/s3`: tasks 1-6 done.** S1 and S2
-closed and merged into `main` (D18). Nothing pushed.
+Updated: 2026-12-10, session 13 (continued). **S3 complete on `stage/s3` (tasks 1-7); stopped for your review
+before S4.** S1 and S2 are closed and merged into `main` (D18). Nothing pushed.
+
+Session 13, task 7 (you accepted task 6, approved the pinned nightly and `cargo-fuzz` in the container, then
+approved the three first fixes and asked for `encode` to refuse unsendable datagrams in every build):
+- **`fuzz/`: 9 `cargo-fuzz` targets, in a workspace of their own.**
+  - Pinned: `nightly-2026-12-08` (rustc 1.102.0-nightly 0d885462f), `cargo-fuzz 0.13.2`, `libfuzzer-sys 0.4.13`.
+  - They run in the image `csrs-fuzz` (`fuzz/Dockerfile`, on the stable base pinned by digest), through
+    `scripts/fuzz.sh`. The workspace stays on stable, and nothing is installed on the host.
+  - Seeds are synthetic, from `fuzz/common`. Corpora, artifacts and coverage data are gitignored.
+  - Included: the stateful sign-on (`signon_state`: both machines with faults, and they must sign on again
+    afterwards) and the whole receive path (`combined`).
+- **Final pass, on the committed code:** every target ran 600 s with no panic, hang or excess allocation; 31.5
+  million executions in all. Line coverage of the intended files, measured with `fuzz/coverage.sh`:
+  - `csrs-msg` reading 92-96 %;
+  - `csrs-signon` `client`, `oob`, `cmd` and `map_crc` 81-99 %, `server.rs` 54-73 %;
+  - `csrs-lzss` 95 %, `csrs-netchan` packet and split 67-70 %;
+  - details in `docs/s3-results.md`, task 7.
+- **Defects found in our code**, all fixed, each with a regression test:
+  1. `csrs-netchan`: an overflow panic on a two-stream fragment header;
+  2. `csrs-signon`: a slice panic on a bare `testpacket`;
+  3. `ClientOob::encode` could write a defective `connect` (a `"`, a trailing `\`, or over 256 bytes);
+  4. `ServerOob::encode` could do the same with `client_connect`;
+  5. `csrs-bitio`: a panic writing a signed 1-bit value.
+
+  For 3 and 4, both writers now return `Result` and refuse unsendable datagrams in every build
+  (`Connect::sendable`, `ServerOob::sendable`). The parsers keep what the engines read.
+- **Deliberate safety deviations:**
+  - `packet::validate` also checks each fragment where it is cut;
+  - `write_sbits` writes a 1-bit signed value as its sign alone.
+
+  No honest packet and no real table is affected.
+- **Possible engine defects, from reading the source only:**
+  - the unchecked stream-1 offset in `Netchan_Process` (it could read and write before the buffer);
+  - `MSG_WriteSBitLong` with 1 bit (undefined behaviour).
+
+  Not investigated further, as you asked.
+- **Closing replay** (`scripts/s3-replay.sh`): every capture verifier on `cap2` and `cap1`, and the delta oracle,
+  with no mismatches. **All five S3 exit criteria are met.** The packet-entities criterion is met against the
+  engine's C codec, as stated in task 7.
+- **Checks:** workspace 225 passed and 1 ignored (on stable); Clippy clean, including the fuzz crates; hygiene
+  clean.
+- **Next action:** your review of S3, then the merge of `stage/s3` into `main` and S4 when you decide. Nothing has
+  started on S4.
+- **Machine state:**
+  - image `csrs-fuzz` (about 3 GB with the nightly);
+  - gitignored: `fuzz/corpus` (109 MB), `fuzz/target` and `target/fuzz` (build output),
+    `target/delta-oracle/`;
+  - `private/s3/cap1` and `cap2`;
+  - no containers running.
 
 Session 13, task 6 (you accepted task 5, the 17 remaining command discrepancies and the synthetic-only message
 coverage, and asked for `csrs-signon`):

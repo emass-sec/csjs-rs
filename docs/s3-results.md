@@ -148,6 +148,9 @@ pad), not only the values. The message crates must carry them through.
 
 Clippy clean.
 
+*Later (task 7):* fuzzing found that `write_sbits` panicked on a signed 1-bit value. It now writes the sign alone,
+a deliberate deviation from the engine's undefined behaviour there; see task 7.
+
 ## Task 3: the netchan (`crates/csrs-netchan`), with `NET_EXT_NETCHAN_COOKIE` (D19)
 
 Owner's decision D19 (2026-12-09):
@@ -265,6 +268,10 @@ The receivers treat these as ordinary losses, as the engine does, so it does not
   reassembly). Messages inside them: tasks 4-5.
 - LZSS round-trips every captured fragment: **done** (15 compressed buffers in two captures).
 - Re-encoding every message, `svc_packetentities` against a reference decode, fuzzing: not started.
+
+*Later (task 7):* fuzzing found a panic on a two-stream fragment header that passes the engine's checks.
+`packet::validate` now also checks each fragment where it is cut, a deliberate deviation for packets no honest
+sender produces; see task 7.
 
 ## Task 4: delta encoding (`crates/csrs-delta`)
 
@@ -708,7 +715,8 @@ normal operation.
 - resource downloads, modelled only as "missing" or "ready";
 - the resend of `connect` 6 s after a lost `client_connect`, which the timer would send and the captures do not show.
 
-**Deviations:** none.
+**Deviations:** none. *(Task 7 made `ClientOob::encode` and `ServerOob::encode` return a `Result`, refusing
+datagrams no engine sends; see there.)*
 
 **Tests:** 22 in the crate (8 unit, 14 synthetic):
 - both machines signing on against each other in memory;
@@ -726,3 +734,171 @@ Workspace: 223 passed, 1 ignored.
 **For S4.** The S4 engine supplies the challenge MD5, the timers and the contents of each reply. The machines give
 it the sign-on's control flow. The engine builds the contents with `csrs-msg` and checks them with
 `server::Shape`.
+
+## Task 7: fuzzing (`fuzz/`) and the closing replay
+
+**Setup** [verified, run]:
+- **Pinned toolchain, fuzzing only.** `fuzz/Dockerfile` builds the image `csrs-fuzz` on the workspace's stable
+  base (`rust:1-bookworm`, pinned by digest, rustc 1.100.0). It adds `nightly-2026-12-08`, which reports
+  `rustc 1.102.0-nightly (0d885462f 2026-12-07)`, and `cargo-fuzz 0.13.2` (`--locked`). The fuzz crates pin
+  `libfuzzer-sys =0.4.13`, and their `Cargo.lock` is committed. Nothing is installed on the host.
+- **The workspace stays on stable.** `fuzz/` is a workspace of its own, excluded from the main one.
+  `scripts/fuzz.sh` runs `cargo fuzz` in the image, offline. `scripts/clippy.sh` also checks the fuzz crates on
+  stable, because Clippy does not link.
+- **Synthetic seeds only.** `fuzz/common` builds every seed from the repository's synthetic fixtures (the
+  synthetic `delta.lst`, hand-built messages, and datagrams sent by `csrs-netchan`'s own sender). Run
+  `scripts/fuzz.sh run -p csrs-fuzz-common --bin seeds` to write them. Seeds, grown corpora, crash artifacts
+  and coverage data all stay under `fuzz/` and are gitignored. No capture or game file is used.
+- **Limits per run:** `-max_total_time=600 -timeout=10 -rss_limit_mb=2048 -malloc_limit_mb=512`, with
+  AddressSanitizer (the `cargo fuzz` default) and Rust's debug assertions. Overflow checks are on: defect 1
+  was an overflow panic.
+  - An input running over 10 s counts as a hang (an infinite loop).
+  - One allocation over 512 MB, or 2 GB resident, counts as an excessive allocation.
+
+**The targets.** Each one checks that nothing panics, plus these properties:
+
+| Target | Input | Properties checked |
+|---|---|---|
+| `lzss` | any bytes | Decompressed output stays within the buffer. `compress`, then `decompress`, gives the input back |
+| `netchan` | framed datagrams into a client or server channel, with or without the cookie | Header parse and validation under all four layouts. Split reassembly. Message bits lie inside the data. Reassembled buffers stay within `NET_MAX_MESSAGE` |
+| `delta_lst` | any text as `delta.lst` | A parsed table set is written as `svc_deltatable` and read back by a fresh client, which refuses nothing |
+| `delta_fields` | field bits for each table, from a zero or a filled base | Every field read, and whole entity updates, re-encode bit for bit |
+| `msg_svc` | a server message, read by a fresh client or one signed on with the synthetic sign-on | Every message read re-encodes to exactly its bits, under the context in force; a second packet is read on the same state |
+| `msg_clc` | a client message, with the synthetic tables and resource list | Same as `msg_svc` |
+| `signon_oob` | any datagram text | Both handshake parsers. A parsed datagram that is sendable writes back to one that reads the same, and the writer refuses exactly the unsendable ones. The server's answers are sendable. Also the tokenizer (at most 80 tokens), command-buffer splitting, `Info_IsValid` and the map CRC on any bytes |
+| `signon_state` | an operation stream | **Stateful:** the client machine and a server slot sign on against each other while the input adds faults: lost and duplicated datagrams, arbitrary server datagrams and sign-on events, arbitrary string commands, level changes, kicks, timeouts, map and resource changes. The client never sends a defective datagram or a non-sign-on command. `ca_active` comes only after the sign-on, `cs_spawned` only from `cs_spawning`, and output is bounded. **From wherever the input leaves them, the two machines sign on again** |
+| `combined` | framed server datagrams | **The whole receive path:** a netchan with the cookie, then the packet's message and reassembled LZSS fragment buffers read in order by one `ClientState`, every message re-encoded bit for bit, and the sign-on events fed to a connected client machine |
+
+**Final pass, on the committed code** (600 s per target; 4 at a time on 4 cores, the two sign-on targets 2 at
+a time) [verified, run]. **No panic, no hang, no allocation over the limits:**
+
+| Target | Executions | Per second | Edges (`cov`) / features (`ft`) | Corpus | Slowest input | Peak RSS |
+|---|---:|---:|---|---|---|---:|
+| `lzss` | 3,667,705 | 6,102 | 167 / 628 | 112 inputs, 22 KB | < 1 s | 449 MB |
+| `netchan` | 1,100,870 | 1,831 | 636 / 2,539 | 351, 216 KB | < 1 s | 180 MB |
+| `delta_lst` | 572,282 | 952 | 713 / 3,115 | 580, 726 KB | < 1 s | 186 MB |
+| `delta_fields` | 13,524,764 | 22,503 | 506 / 1,649 | 194, 8 KB | < 1 s | 467 MB |
+| `msg_svc` | 44,967 | 74 | 3,326 / 11,558 | 922, 130 KB | < 1 s | 556 MB |
+| `msg_clc` | 3,326,580 | 5,535 | 762 / 4,046 | 349, 64 KB | < 1 s | 466 MB |
+| `signon_oob` | 7,579,267 | 12,611 | 912 / 2,897 | 719, 64 KB | < 1 s | 569 MB |
+| `signon_state` | 1,258,167 | 2,093 | 1,364 / 8,623 | 1,673, 267 KB | < 1 s | 537 MB |
+| `combined` | 460,514 | 766 | 3,231 / 11,078 | 917, 683 KB | < 1 s | 497 MB |
+
+31.5 million executions in all. Peak RSS includes AddressSanitizer's quarantine.
+
+Before this pass, there were 60 s exploratory runs and a first 10-minute pass. They found defects 1-5 below; this
+pass added the length bound in defect 3. After each fix, the affected targets ran again. `msg_svc` also ran 20 minutes in the first
+pass: 89,538 executions, clean, on the code before the `csrs-bitio` fix. The length bound stopped `signon_oob` in
+this pass. After its fix, `signon_oob` and `signon_state` ran their full 600 s again,
+and the table above shows those reruns. The other seven targets do not call the code that fix changed.
+
+**Coverage of the protocol crates by each target's final corpus** (`fuzz/coverage.sh`: the corpus replayed
+through `cargo fuzz coverage`'s instrumented build, then `llvm-cov report` from the pinned nightly). Line coverage of the files each target is meant to
+reach [verified, run]:
+
+| Target | Files and line coverage |
+|---|---|
+| `lzss` | `csrs-lzss` 94.7 % (6 of 114 lines missed) |
+| `netchan` | `csrs-netchan` `packet.rs` 70.4 %, `split.rs` 67.1 %, `chan.rs` 50.8 % |
+| `delta_lst` | `csrs-delta` `script.rs` 89.6 %, `layout.rs` 87.1 %, `table.rs` 83.7 % |
+| `delta_fields` | `csrs-delta` `field.rs` 53.5 %, `codec.rs` 32.6 %; `csrs-bitio` 46.6 % |
+| `msg_svc` | `csrs-msg` `user.rs` 96.0 %, `client.rs` 95.4 %, `svc.rs` 92.8 %; `csrs-delta` `table.rs` 87.9 %, `field.rs` 84.3 %, `codec.rs` 68.8 %, `snapshot.rs` 65.1 %; `csrs-bitio` 61.6 % |
+| `msg_clc` | `csrs-msg` `server.rs` 92.4 %, `clc.rs` 56.4 % |
+| `signon_oob` | `csrs-signon` `cmd.rs` 99.0 %, `oob.rs` 89.4 %, `map_crc.rs` 80.6 %, `server.rs` 53.7 %; `csrs-netchan` `info.rs` 100 % |
+| `signon_state` | `csrs-signon` `client.rs` 89.1 %, `oob.rs` 88.5 %, `server.rs` 72.8 %; `csrs-netchan` `cookie.rs` 80.0 % |
+| `combined` | `csrs-msg` `client.rs` 94.3 %, `svc.rs` 92.5 %; `csrs-bitio` 67.7 %; `csrs-netchan` `chan.rs` 47.6 %, `packet.rs` 63.2 %; `csrs-lzss` 45.6 % |
+
+Most of the misses are expected [inferred, from the per-file reports]:
+- the targets fuzz decoders, so the senders' code is mostly unreached: `Netchan::transmit` and fragment
+  creation, LZSS compression in `combined`, and the game encoders (`encoders.rs`, 3 %);
+- `delta_fields` and `msg_clc` see only the synthetic tables' fields;
+- `server.rs` in `csrs-signon` also holds `Shape`, which only the capture verifier uses.
+
+**What the fuzzers found.** Each defect came with a reproducing input, is fixed, and has a regression test.
+
+*Defects in our Rust code:*
+
+| # | Target | Defect | Fix | Regression test |
+|---|---|---|---|---|
+| 1 | `netchan` | `packet::split_fragments` overflowed (a panic) on a two-stream header where stream 1, after stream 0 is cut out, starts before the payload. Each fragment had passed the engine's own check (`Netchan_Validate`) | `packet::validate` also checks each fragment where it is actually cut (deviation 1 below) | `csrs-netchan` `second_fragment_is_checked_where_it_is_cut` |
+| 2 | `signon_oob` | `ServerOob::parse` sliced past the end of a bare `testpacket` (a panic) | Bounds-checked; the datagram is kept as `Other` | `csrs-signon` `oob::read_like_the_engine` |
+| 3 | `signon_oob` | `ClientOob::encode` wrote a `connect` that reads back as a different message when a parsed info string held a `"`, ended with `\`, or was longer than `MAX_INFO_STRING`. The length case came from the final pass: invalid UTF-8, kept as three-byte U+FFFD, pushed the written line past the receiver's 4,095 bytes. No client engine sends such strings: `infostring.c:414-436`, and the 256-byte buffers at `cl_main.c:1240` and `client.h:577` | `Connect::sendable()`. `encode` returns `Result`, refusing an unsendable `connect` in every build. The parser still keeps what the server reads | `oob::read_like_the_engine` |
+| 4 | `signon_oob` | The same for `client_connect`. The client reads the first token after the command, quoted or not, and a quoted one written back bare reads differently | `ServerOob::sendable()`: the text must be one bare token of at most `MAX_INFO_STRING` bytes, as the engine's info string is (`sv_client.c:324`, `:503`). `ServerOob::encode` returns `Result` | `oob::read_like_the_engine` |
+| 5 | `combined` | `BitWriter::write_sbits` asked for 0 magnitude bits for a signed 1-bit value (a panic). The value came from a fuzzed `svc_deltatable` with a 1-bit `DT_SIGNED` field, during re-encoding | The sign is written alone, which is what `BitReader::sbits` reads (deviation 2 below) | `csrs-bitio` `signed_one_bit_values_are_the_sign_alone` |
+
+Two mistakes in the harness, not in the decoders:
+- the first `netchan` target called `split_fragments` on unvalidated headers, which its documentation forbids;
+- `scripts/fuzz.sh` read the shell's `NAME` variable as a container name. That option is now `FUZZ_NAME`.
+
+*Possible defects inherited from the engine, from reading its source only (not run, not investigated further):*
+- **Fragment cut position, `Netchan_Process`** (`net_chan.c:2009-2043`). Stream 1's offset is reduced by stream 0's
+  length and not checked again. `MSG_StartReading` and `MSG_StartWriting` take the resulting start bit as given
+  (`net_buffer.h:80-84`), and the one-bit read and write check only the upper bound (`net_buffer.c:563-571`). So a
+  negative start would read and write before the message buffer. Honest senders place stream 1 after stream 0
+  (`net_chan.c:1679-1692`). [inferred]
+- **`MSG_WriteSBitLong` with 1 bit** (`net_buffer.c:306-343`) calls `MSG_WriteUBitLong` with 0 bits. The `Assert`
+  is compiled out in release builds, and the mask lookup then indexes `[-1]`. It needs a 1-bit signed field in the
+  delta tables in use; the server's `delta.lst` has none (its signed fields are 8 to 21 bits wide). [inferred]
+
+*Deliberate safety deviations from the engine* (each documented at the code):
+1. `csrs-netchan` `packet::validate` drops a packet whose fragments, checked where each is actually cut, start
+   before the payload or run into a partial last byte. The engine would read or write out of range there.
+   Honest senders (the engine's and `csrs-netchan`'s) never produce such packets, so every captured packet is
+   still accepted (closing replay below).
+2. `csrs-bitio` `write_sbits` writes a signed 1-bit value as its sign alone, where the engine's write is undefined
+   behaviour. No real table has such a field.
+
+Not deviations: `ClientOob::encode` and `ServerOob::encode` refusing what no engine sends. The engines never
+produce those datagrams, and the parsers still read them as the engines do.
+
+**Measured, not defects:**
+- `msg_svc` runs slowest (about 75-110 executions per second). Each input clones a signed-on client whose frame
+  arrays follow the engine's own: 64 frames × 256 packet entities, plus a baseline per edict.
+- `svc_serverdata`'s `max_edicts` is 16 bits wide, so the largest baseline array is 65,535 entries, about 22 MB.
+  No run came near the allocation limits.
+
+**The closing replay** (`scripts/s3-replay.sh`, `GAME_DATA` mounted read-only, counts only) [verified, run]:
+
+`GAME_DATA=<...>/cstrike scripts/s3-replay.sh` runs each capture verifier on both captures (`cap1` with
+`--prefix`), then the delta codec against the engine's own C. Every step passed, with no mismatches:
+
+| Step | `cap2` | `cap1` |
+|---|---|---|
+| `csrs-netchan`: datagrams accepted, headers re-encoded byte for byte | 5,943 c>s and 8,587 s>c, all; 11 + 12 out-of-band | 3,072 and 4,412, all; 8 + 8 |
+| LZSS buffers decompressed and recompressed byte for byte (plus buffers LZSS would not shrink) | 9 (+ 3 + 3) | 6 (+ 2 + 2) |
+| `csrs-msg`: commands read to the end and re-encoded bit for bit | 28,028 s>c, 11,465 c>s | 14,913 and 5,900 |
+| of which packet-entities frames (`svc_packetentities` + `svc_deltapacketentities`) | 9 + 8,372 | 8 + 4,282 |
+| `csrs-signon`: sign-ons, every step as the machines predicted, map CRC equal to the file's | 3 (with the level change and a kick) | 2 |
+| handshake datagrams re-encoded byte for byte (now through the fallible writers) | 11 c>s, 12 s>c | 8, 8 |
+
+Delta codec against the engine's C, SSE2 build (`csrs-delta` `oracle` test): 7,631 cases with the server's
+`delta.lst` and 7,613 with the synthetic fixture match exactly. The x87 build's known float differences (D14) are
+printed, as before.
+
+The netchan fix (deviation 1) drops no captured packet: every datagram of both captures is still accepted.
+
+**Exit criteria, S3:**
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| 100 % of packets of a captured multi-minute session parse in both directions | **met** | Every netchan datagram of `cap2` (a complete multi-minute session) and `cap1` is accepted, and every message reads to its end (replay above) |
+| Re-encoding every parsed message reproduces the captured bytes | **met** | Every command bit for bit, every header and handshake datagram byte for byte. The one known exception, carried over from task 5: the pad bits after a message's last command hold the server's leftovers and are not compared |
+| LZSS round-trips every captured fragment | **met** | 15 compressed buffers decompress and recompress byte for byte; the 10 that LZSS would not shrink are sent uncompressed, as the engine does |
+| Every `svc_packetentities` decodes to the same entity states as a reference decode | **met, with the reference stated** | The entity codec equals the engine's own C on 15,244 random cases (task 4, rerun above), and all 12,671 captured frames decode and re-encode bit for bit. The reference decode is the engine's C codec run on random cases. The captured frames themselves are checked by re-encoding, not against states the engine decoded from them |
+| Fuzzers run 10 minutes per target with no panic | **met** | All 9 targets, 600 s each, on the committed code (table above) |
+
+**S3 is complete.** Possible defects kept for parity are listed in tasks 4-6. The open observation is task 3's
+sequence gaps on the client side, whose cause was not found; they are harmless to compatibility. Task 5's 17
+unmatched spy commands are an accepted limitation.
+
+**Tests:** regression tests for every finding:
+- `csrs-netchan`: `second_fragment_is_checked_where_it_is_cut` (new);
+- `csrs-bitio`: `signed_one_bit_values_are_the_sign_alone` (new);
+- `csrs-signon`: `oob::read_like_the_engine`, extended with the quoted `connect`, the bare `testpacket`, the
+  quoted `client_connect` and the length bounds.
+
+The crash inputs themselves are fuzzer output and stay under `fuzz/artifacts/`, gitignored. Each of them
+replays clean.
+
+Workspace (stable): 225 passed, 1 ignored. Clippy is clean on the host target, on i686 and on the fuzz
+crates.
