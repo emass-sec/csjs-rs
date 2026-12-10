@@ -18,6 +18,10 @@ Session 13 (2026-12-09), resuming D18 after another crash:
     browser runs.
 - **Harness.** `e2e/s3/capture.sh` now has a host free-commit watchdog (floor 3000 MB) and a start check (10000
   MB). Logs are `sync`ed.
+  - The host side runs `powershell.exe` through WSL interop and reads only `Win32_OperatingSystem` memory
+    counters.
+  - `HOST_WATCH=0` turns it off (your request). The off branch was tested with a stub `powershell.exe`: it is
+    never called.
 - **`csrs-capture --prefix`** salvages truncated captures. The reader rejects zero-filled heads. 13 tests.
 - **`cap1` salvaged:** 7,520 records, about 140 s, both clients, up to firing and reload. No kills, round end or
   level change.

@@ -132,7 +132,9 @@ too.
     each second;
   - the watchdog stops the browsers below `HOST_FLOOR_MB` (3000);
   - the run refuses to start below `HOST_START_MB` (10000);
-  - the logs are `sync`ed each second.
+  - the logs are `sync`ed each second;
+  - `HOST_WATCH=0` turns the host side off: no `powershell.exe` is started and nothing on Windows is
+    queried. Only the VM-side watchdog then remains, and it did not prevent the restarts.
   Checked: the sampler gives 1 value per second, and killing it from WSL ends the Windows process.
 - **Owner's options** (host settings, not changed by this project): a system-managed or larger pagefile, or
   closing the growing application before browser runs. Either removes the cause. The watchdog only keeps a
