@@ -147,3 +147,121 @@ pad), not only the values. The message crates must carry them through.
 - overflow on write and read.
 
 Clippy clean.
+
+## Task 3: the netchan (`crates/csrs-netchan`), with `NET_EXT_NETCHAN_COOKIE` (D19)
+
+Owner's decision D19 (2026-12-09):
+- implement the cookie;
+- support connections with and without it;
+- keep the engine's negotiation, sequence arithmetic and bit serialization;
+- separate the codec from the channel state;
+- make randomness injectable;
+- protocol 49 only.
+
+**Layout:**
+- `packet` (stateless): datagram class and the netchan header codec, `Netchan_Validate`, and cutting
+  fragments out of a packet.
+- `split`: `-2` datagrams, `NET_SendLong` and `NET_GetLong`.
+- `cookie`: negotiation, both sides.
+- `chan`: the stateful `netchan_t`.
+- `random`: the engine's `COM_RandomLong` (`ran1`), behind a trait.
+- `info`: `Q_atoi`, info strings, `COM_HexConvert`.
+
+`csrs-bitio` gained `write_bits` (`MSG_WriteBits`, with its unmasked last byte), `read_bits`, `excise_bits`
+(`MSG_ExciseBits`, which passes the engine's own self-test vectors), `seek`, `clear` and `into_data`.
+
+**Cookie semantics, read in the source** [verified]:
+- **The client generates the cookie** (`cl_main.c:1305-1315`): four `COM_RandomLong(0, 0xFFFF)`, packed
+  big-endian. It sends the cookie as 16 hex digits in the `connect` protinfo, with `ext` 3 (SPLITSIZE | COOKIE).
+- **The server** (`sv_client.c:377-391`, `:482-508`):
+  - rejects a connection that advertises the cookie without a 16-character value;
+  - parses the value with `COM_HexConvert`;
+  - keeps `ext & 3`;
+  - echoes `\ext\..\cheats\..\challenge\..\cookie\..`.
+- **The client** ignores a reply whose echo is missing or different (`cl_main.c:2657-2688`).
+- **Wire form:** every sequenced packet starts with the low dword, then the high dword, each little-endian
+  (`net_chan.c:1719-1725`).
+- **Receive:** with the cookie, packets under 16 bytes or with another cookie are dropped before anything else
+  is read (`:1852-1871`), and the sequence window is off (`:1953`).
+- **Lifecycle:** `Netchan_Setup` zeroes the cookie and `Netchan_SetCookie` sets it on each (re)connect
+  (`:231-282`). A previous session's packets therefore fail the check.
+
+**Engine quirks kept, with tests:**
+- `COM_Nibble` returns the character `'0'` (0x30) for a non-hex digit. So a bad low digit ORs 0x30 into its
+  byte, and a bad high digit vanishes in the truncation (`common.c:550-587`).
+- `Netchan_AddBufferToList` never compares against the list head. A lower fragment id that arrives after a
+  higher one lands behind it, and the buffer is reassembled out of order. The client engine reconnects on the
+  gap it detects; the server does not (`net_chan.c:603-640`, `:789-815`). In practice the sender has one
+  reliable fragment in flight, so the order holds.
+- Sequences:
+  - 32-bit unsigned, with the two flag bits masked off on receive;
+  - the server starts at a random value in 1..2^27-1, the client at 1;
+  - no wraparound handling. At 2^30 the unmasked outgoing value sets the "fragments" bit, and the receiver
+    drops the packet as stale (sequence 0). The engine's comment accepts this (`net_chan.c:249-252`).
+- Header reads past the end give 0 and processing goes on (`Netchan_Process` does not check for overflow).
+- Short packets are padded to 16 bytes with `svc_nop`/`clc_nop` unless local. Never with the cookie, whose
+  header alone is 16 bytes.
+- The unreliable size check adds bytes to bits before shifting (`net_chan.c:1773`).
+- The persistent `message` and `reliable_buf` are zeroed only at setup. Their old bits decide what spills into
+  a datagram's last byte. They are modelled as zero-initialized buffers kept for the channel's life: no
+  uninitialized memory.
+- **Classification hazard (documented, not fixed):** receivers decide the packet class from the first dword.
+  - `-1` means out-of-band on both sides; `-2` means split on the client.
+  - With the cookie, that dword is the cookie's low half. A client cookie whose low 32 bits are `0xFFFFFFFF`
+    (or `0xFFFFFFFE`, client side) would make the connection unusable. That is about 2 in 2^32 connections.
+- **Split datagrams are never sent to WebSocket peers.** `NET_SendPacketEx` hands a WebSocket peer the whole
+  datagram (`net_ws.c:1622-1628`); `NET_SendLong`'s split path is for UDP. The codec is implemented and tested,
+  but no capture contains split datagrams.
+
+**Left out on purpose:**
+- rate and choke (`cleartime`, `Netchan_CanPacket`) and flow statistics: scheduling, not packet semantics;
+- the file stream's file header (stream 1 is reassembled as raw bytes);
+- bzip2 and munge (GoldSrc only).
+
+**Tests** (synthetic, 21 in `csrs-netchan`, 4 more in `csrs-bitio`):
+- the handshake end to end: generation, negotiation, the exact reply text, the echo check, wire bytes;
+- rejection of missing, short and long cookies; extension masking; `Q_atoi`;
+- the hex quirk;
+- valid, invalid, missing, truncated and **previous-session** cookies, with no state change on a drop;
+- qport;
+- duplicates and out-of-order packets;
+- the sequence window, without the cookie only;
+- wraparound at 2^30 and at 2^32;
+- the server's injected first sequence;
+- padding;
+- unaligned reliable and unreliable bits;
+- resending a reliable message after a later packet is acknowledged without it;
+- a 6000-byte buffer fragmented, LZSS-compressed, sent with acks and reassembled. The compressed bytes equal
+  `csrs_lzss::compress`, and there is one fragment per 200-byte chunk;
+- fragment reassembly in order, with a retransmitted fragment, and out of order (the head quirk);
+- fragment header validation;
+- the header codec;
+- splits in any order, with duplicates, a restart on a new datagram and malformed ids;
+- `ran1` against Park and Miller's check value (10000 steps from 1 give 1043618065).
+
+**Checked against the captures** (`examples/verify_capture.rs`, counts only) [verified]:
+
+| | `cap2` | `cap1` (prefix) |
+|---|---:|---:|
+| Sessions (connect/client_connect), all with the cookie | 3 | 2 |
+| Reply rebuilt by `server_reply`, byte for byte | 3 of 3 | 2 of 2 |
+| Netchan packets client to server, parsed, header re-encoded byte for byte, accepted | 5,943 of 5,943 | 3,072 of 3,072 |
+| Netchan packets server to client, same | 8,587 of 8,587 | 4,412 of 4,412 |
+| First sequence: client 1, server in 1..2^27 | 3 + 3 | 2 + 2 |
+| Server LZSS buffers decompressed **and recompressed byte for byte** | 9 of 9 | 6 of 6 |
+| Uncompressed buffers (both directions), for which LZSS would indeed not save bytes | 6 | 4 |
+| Fragment buffers with equal chunks (but the last) | 15 | 10 |
+| Split, compressed (`-3`) or pre-handshake packets | 0 | 0 |
+
+**Observation, cause not found:** in both captures about 28 % of the client's packets follow a gap in its
+sequence. The gaps are of 1 (1,149), 2 (507) and 3 (14) in `cap2`. Over TCP nothing is lost in transit, so the
+client engine advances its sequence without the datagram reaching the socket. Checked and ruled out:
+- the page's bridge refuses only when the socket is closed (`game/client/src/client.ts:1097-1101`);
+- `NET_SendPacketEx` has no drop path for the browser.
+The receivers treat these as ordinary losses, as the engine does, so it does not affect compatibility. Open.
+
+**Exit criteria, status:**
+- 100 % of packets parse in both directions: **done at the netchan layer** (headers, fragments,
+  reassembly). Messages inside them: tasks 4-5.
+- LZSS round-trips every captured fragment: **done** (15 compressed buffers in two captures).
+- Re-encoding every message, `svc_packetentities` against a reference decode, fuzzing: not started.

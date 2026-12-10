@@ -152,6 +152,19 @@ impl<'a> BitReader<'a> {
         self.need(n * 8)?;
         (0..n).map(|_| self.byte()).collect()
     }
+    /// `MSG_ReadBits`: `n` bits into `n.div_ceil(8)` bytes. Whole bytes first; a final partial byte
+    /// holds only the remaining bits (the read masks them), so its high bits are zero.
+    pub fn read_bits(&mut self, n: usize) -> Result<Vec<u8>> {
+        self.need(n)?;
+        let mut out = Vec::with_capacity(n.div_ceil(8));
+        for _ in 0..n / 8 {
+            out.push(self.ubits(8)? as u8);
+        }
+        if n % 8 != 0 {
+            out.push(self.ubits((n % 8) as u32)? as u8);
+        }
+        Ok(out)
+    }
     /// `MSG_ReadString`, as raw bytes without the NUL. The C also turns `%` into `.` in its copy;
     /// that is a display concern and is not done here.
     pub fn string(&mut self) -> Result<Vec<u8>> {
@@ -215,6 +228,24 @@ impl BitWriter {
     /// The whole buffer, including bits past the write position.
     pub fn data(&self) -> &[u8] {
         &self.buf[..self.cap_bits / 8]
+    }
+    /// `MSG_GetNumBytesWritten`: the write position in whole bytes, rounded up.
+    pub fn bytes_written(&self) -> usize {
+        self.pos.div_ceil(8)
+    }
+    /// The capacity in bits (`nDataBits`).
+    pub fn capacity_bits(&self) -> usize {
+        self.cap_bits
+    }
+    /// `MSG_Clear`: back to the start and no overflow. The contents stay, as in the C.
+    pub fn clear(&mut self) {
+        self.pos = 0;
+        self.overflow = false;
+    }
+    /// The whole buffer back (capacity bytes), for a caller that keeps it between uses.
+    pub fn into_data(mut self) -> Vec<u8> {
+        self.buf.truncate(self.cap_bits / 8);
+        self.buf
     }
     /// The bytes the engine would send: `MSG_GetNumBytesWritten`, rounded up to whole bytes.
     pub fn finish(mut self) -> Vec<u8> {
@@ -320,6 +351,27 @@ impl BitWriter {
     pub fn write_float(&mut self, v: f32) {
         self.write_ubits(v.to_bits(), 32)
     }
+    /// Moves the write position, like `MSG_StartWriting` with a start bit or `MSG_SeekToBit`
+    /// (`SEEK_SET`). Positions past the capacity are refused.
+    pub fn seek(&mut self, pos: usize) -> bool {
+        if pos > self.cap_bits {
+            return false;
+        }
+        self.pos = pos;
+        true
+    }
+    /// `MSG_WriteBits`: the first `n` bits of `src`. Whole bytes are written as values; a final
+    /// partial byte is written *unmasked*, as the C does, so its bits above `n % 8` spill past the
+    /// write position (they survive only if nothing is written after them).
+    pub fn write_bits(&mut self, src: &[u8], n: usize) {
+        assert!(n <= src.len() * 8, "{n} bits from {} bytes", src.len());
+        for &b in &src[..n / 8] {
+            self.write_ubits(b as u32, 8);
+        }
+        if n % 8 != 0 {
+            self.write_ubits(src[n / 8] as u32, (n % 8) as u32);
+        }
+    }
     /// `MSG_WriteBytes`. The C goes byte by byte, then by words; the bits are the same.
     pub fn write_bytes(&mut self, b: &[u8]) {
         for &x in b {
@@ -345,4 +397,22 @@ impl BitWriter {
     pub fn write_coord(&mut self, v: f32) {
         self.write_short((v * 8.0f32) as i32)
     }
+}
+
+/// `MSG_ExciseBits` on a buffer holding `total` meaningful bits: removes `count` bits at `start` by
+/// moving the tail down one bit at a time, and returns the new bit count (`total - count`).
+/// As in the C, the bits after the new end keep their old values.
+pub fn excise_bits(data: &mut [u8], total: usize, start: usize, count: usize) -> usize {
+    assert!(start + count <= total && total <= data.len() * 8, "excise {start}+{count} of {total}");
+    for i in 0..total - start - count {
+        let from = start + count + i;
+        let to = start + i;
+        let bit = data[from >> 3] >> (from & 7) & 1;
+        if bit != 0 {
+            data[to >> 3] |= 1 << (to & 7);
+        } else {
+            data[to >> 3] &= !(1 << (to & 7));
+        }
+    }
+    total - count
 }

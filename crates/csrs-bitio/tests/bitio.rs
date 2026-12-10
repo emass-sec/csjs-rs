@@ -179,3 +179,48 @@ fn reader_bits_left_and_errors() {
     assert_eq!((e.at, e.want, e.end), (12, 8, 16));
     assert_eq!(r.pos(), 12, "a failed read does not move");
 }
+
+#[test]
+fn write_bits_spills_the_last_partial_byte_like_the_engine() {
+    // 12 bits of [0xab, 0xfc]: 0xab, then the low 4 bits of 0xfc (0xc), with 0xf spilling above.
+    let mut w = BitWriter::new(4);
+    w.write_bits(&[0xab, 0xfc], 12);
+    assert_eq!(w.pos(), 12);
+    assert_eq!(w.data(), &[0xab, 0xfc, 0, 0]);
+    // A following write clears its own field: the spill is gone where it lands.
+    w.write_ubits(0, 4);
+    assert_eq!(w.data(), &[0xab, 0x0c, 0, 0]);
+}
+
+#[test]
+fn read_bits_masks_the_last_partial_byte() {
+    let mut r = BitReader::new(&[0xab, 0xfc]);
+    assert_eq!(r.read_bits(12).unwrap(), vec![0xab, 0x0c]);
+    assert_eq!(r.pos(), 12);
+    assert!(BitReader::new(&[0]).read_bits(9).is_err());
+}
+
+#[test]
+fn excise_matches_the_engine_self_test() {
+    // Test_Buffer_ExciseBits (net_buffer.c): the same vector and both cuts, with the engine's results.
+    let v: &[u8] = b"asdf\xba\xa1\xba\xa1\xed\xc8\x15\x7a";
+    let bits = (4 + 4 + 2 + 1) * 8 + 4;
+    let mut a = v.to_vec();
+    assert_eq!(csrs_bitio::excise_bits(&mut a, bits, 8, 28), 64);
+    assert_eq!(&a[..8], b"a\x1b\xaa\x1b\xda\x8e\x5c\xa1");
+    let mut b = v.to_vec();
+    assert_eq!(csrs_bitio::excise_bits(&mut b, bits, 16, 32), bits - 32);
+    assert_eq!(&b[..7], b"as\xba\xa1\xed\xc8\x15");
+    let mut r = BitReader::new(&b);
+    r.seek(56).unwrap();
+    assert_eq!(r.ubits(4).unwrap(), 0xa);
+}
+
+#[test]
+fn seek_then_write_over_existing_bits() {
+    let mut w = BitWriter::with_background(vec![0xff; 2]);
+    assert!(w.seek(4));
+    w.write_ubits(0, 4);
+    assert_eq!(w.data(), &[0x0f, 0xff]);
+    assert!(!w.seek(17));
+}
