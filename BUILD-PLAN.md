@@ -384,6 +384,13 @@ D14 answers task 1:
   - every delta-encoded payload in the walked messages of `cap2` and `cap1` re-encodes bit for bit: tables,
     movevars, baselines, about 98,000 usercmds, about 12,700 clientdata messages and packet-entities frames;
   - quirks and possible defects are classified in `docs/s3-results.md`;
+- task 5 (`csrs-msg`), 2026-12-09:
+  - every `svc_*` and `clc_*` message and registered user messages, read in order with their context, which
+    replaces task 4's searches;
+  - every message of `cap2` and `cap1` in both directions reads to the end and re-encodes bit for bit
+    (42,941 server and 17,355 client commands);
+  - the unmatched spy commands come from the server's recursive halving of long commands, all but 17 (one
+    backup command and 16 that differ only in `lightlevel`);
 - the first complete reference capture, `cap2`. The earlier `cap1` was cut short by a VM restart, caused by host
   commit exhaustion, not by the server (`docs/headless-browser-memory.md`, session 13).
 

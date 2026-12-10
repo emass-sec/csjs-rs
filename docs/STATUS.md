@@ -1,7 +1,41 @@
 # STATUS (resume point)
 
-Updated: 2026-12-09, session 13 (continued). **S3 in progress on `stage/s3`: tasks 1-4 done.** S1 and S2
+Updated: 2026-12-09, session 13 (continued). **S3 in progress on `stage/s3`: tasks 1-5 done.** S1 and S2
 closed and merged into `main` (D18). Nothing pushed.
+
+Session 13, task 5 (you accepted task 4 and asked for `csrs-msg`):
+- **`crates/csrs-msg`.** It reads protocol 49 messages in order, as the receiving engine does, and writes them
+  back bit for bit.
+  - `client::ClientState` (`CL_ParseServerMessage`) and `server::ServerState` (`SV_ExecuteClientMessage`).
+  - `svc` and `clc`: one type per message, every `svc_*` 0-59 and `clc_*` 0-10.
+  - `user`: messages registered at run time, by name; their bodies stay bytes.
+  - Context comes from earlier messages: delta tables, registrations, `svc_serverdata`, the last `svc_time`,
+    the spectator flag, frame state, and the server's resource flags for consistency replies.
+  - No netchan state inside: the caller passes a message's bits and the incoming sequence.
+  - A command the engine would refuse stops the read with an explicit error (id, bit, reason); nothing is
+    skipped.
+- **Task 4's searches are replaced** by this in-order read: `crates/csrs-delta/examples/verify_capture.rs` is
+  removed, and `crates/csrs-msg/examples/verify_capture.rs` keeps its measured comparisons.
+- **Against the captures, no mismatches:** every message of both directions reads to the end and re-encodes
+  bit for bit.
+  - `cap2`: 28,028 server and 11,459 client commands. `cap1`: 14,913 and 5,896.
+  - Reliable and unreliable data mixed in one message: 282 and 168 server messages.
+  - Every `clc_move` checksum recomputes the server's way.
+- **The ~700 unmatched spy commands, rerun:** full parsing adds no commands, because every client message held
+  only `clc_delta`, `clc_move` and `clc_stringcmd`. The server explains them: `SV_RunCmd` halves long commands
+  *recursively*, and task 4 looked one level deep.
+  - With the halving followed to the end, 484 of 493 (`cap2`) and 200 of 208 (`cap1`) match a decoded command
+    except in `msec` [match verified; piece-by-piece inferred].
+  - Left: 1 backup command, and 8 + 8 that differ in `lightlevel`, not investigated.
+- **Classified in `docs/s3-results.md`, task 5:** protocol behaviour, plus possible defects kept for parity,
+  listed apart. In these, the receiver reads fewer bytes than were sent and desyncs: oversized user messages,
+  `svc_voicedata`, `clc_fileconsistency`, `clc_resourcelist`, `clc_voicedata`. Also a latent alignment
+  dependency in the `clc_move` checksum (never occurred).
+- **Tests:** 13 synthetic in the crate. Workspace: 201 passed, 1 ignored. Clippy clean.
+- **Next action: task 6, `csrs-signon`** (the `getchallenge`-to-`begin` sequence as a state machine, with the
+  map CRC from `experiments/bsp-map-crc`).
+- **Machine state:** `target/delta-oracle/` (built, gitignored), `private/s3/cap1`, `cap2`. No containers or
+  networks.
 
 Session 13, task 4 (you accepted task 3 and asked for `csrs-delta`):
 - **`crates/csrs-delta`.** Layers: `layout` (byte images in the engine's layout), `script` and `table`

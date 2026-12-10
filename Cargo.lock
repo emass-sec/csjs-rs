@@ -79,10 +79,6 @@ version = "0.1.0"
 dependencies = [
  "csrs-abi",
  "csrs-bitio",
- "csrs-capture",
- "csrs-lzss",
- "csrs-netchan",
- "csrs-spy",
 ]
 
 [[package]]
@@ -100,6 +96,17 @@ version = "0.1.0"
 [[package]]
 name = "csrs-math"
 version = "0.1.0"
+
+[[package]]
+name = "csrs-msg"
+version = "0.1.0"
+dependencies = [
+ "csrs-bitio",
+ "csrs-capture",
+ "csrs-delta",
+ "csrs-netchan",
+ "csrs-spy",
+]
 
 [[package]]
 name = "csrs-netchan"

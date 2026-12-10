@@ -370,3 +370,36 @@ Local, read-only; same fork state as above.
 - **Built and run** (task 4): `experiments/delta-oracle/build.sh` (GCC 12.2 in `csrs-ref-build`, `-m32`, x87 and
   SSE2), `tests/oracle.rs` against both builds, and `examples/verify_capture.rs` on `private/s3/cap2` and `cap1`
   with `spy/pmove-v2.bin` (counts only).
+- **Session 13 (continued), task 5** (2026-12-09), read-only:
+  - `engine/common/protocol.h:22-100` (svc and clc ids, sound flags), `:120-180` (limits), `:376-384` (HLTV);
+  - `engine/client/parse/cl_parse.c`:
+    - `:100-420` (view entity, sound, time, signon, movevars, particles, static entities, static decals, sound fade);
+    - `:676-860` (customization, resource request and list, file transfer failure), `:844-1049` (`svc_serverdata`);
+    - `:1056-1220` (`CL_ParseClientData`, spectator path), `:1291-1560` (light style, angles, crosshair,
+      restore, user-message registration, user info, resource, pings);
+    - `:1736-1930` (resources, consistency info, resource list), `:1930-2260` (voice, resource location, HLTV,
+      director, screen shake and fade, cvar queries, exec), `:2295-2374` (`CL_ParseUserMessage`);
+    - `:2391-2753` (finale and cutscene, the common parsers, `CL_ParseServerMessage`);
+  - `engine/client/cl_events.c` (`CL_ParseReliableEvent`, `CL_ParseEvent`);
+  - `engine/client/cl_tent.c:1839-2367` (`CL_ParseTempEntity`, the size word and the type);
+  - `engine/client/dll_int/cl_game.c:956-990` (`CL_LinkUserMessage`); `engine/client/client.h:318-325`;
+  - `engine/client/cl_main.c:960-1015` (`CL_WritePacket`, the move checksum), `:3034-3125` (`CL_ReadNetMessage`);
+  - `engine/common/net_buffer.c:441-453`, `:618-650` (`MSG_ReadBits`), `:754-830` (coords, longs,
+    `MSG_ReadBytes`, `MSG_ReadString`); `net_buffer.h:52-55`, `:126-129`;
+  - `engine/common/net_encode.c:617-660` (`Delta_ParseTableField`), `:946-963` (`Delta_InitClient`), `:1940-2000`
+    (`MSG_ReadDeltaEntity` baseline offsets);
+  - `engine/common/common.h:118-136`, `netchan.h:75-78`, `custom.h:34-54`, `common/xash3d_types.h:20-21`,
+    `public/xash3d_mathlib.h:82`, `public/crclib.c:20-175`, `public/crclib.h:30-42`;
+  - `engine/server/sv_client.c:230-240`, `:650-656`, `:1192-1222`, `:1300-1530` (sign-on writers),
+    `:3341-3470` (`SV_ParseClientMove`), `:3469-3530` (`SV_ParseResourceList`), `:3573-3665` (cvar values,
+    voice), `:3674-3752` (`SV_ExecuteClientMessage`);
+  - `engine/server/sv_custom.c:83-189` (`SV_ParseConsistencyResponse`), `:243-279` (`SV_SendConsistencyList`),
+    `:520-570` (`SV_SendResource`, `SV_SendResources`);
+  - `engine/server/sv_game.c:500-575` (decals, static entities), `:1927-2027` (`SV_BuildSoundMsg`), `:2385-2400`,
+    `:2447-2700` (message rewrite, `pfnMessageBegin`, `pfnMessageEnd`), `:3440-3510` (`SV_SendUserReg`,
+    `pfnRegUserMsg`), `:3755-3765`;
+  - `engine/server/sv_frame.c:365-510` (`SV_EmitEvents`, `SV_EmitPings`); `sv_main.c:1110-1135`;
+    `sv_init.c:85-100`, `:440-448`; `sv_pmove.c:325-340`, `:885-945` (`SV_RunCmd`, the recursive halving);
+    `sv_save.c:1155-1172`.
+- **Built and run** (task 5): `crates/csrs-msg/examples/verify_capture.rs` on `private/s3/cap2` and `cap1` with
+  `spy/pmove-v2.bin` and the game's `delta.lst` mounted read-only (counts only).

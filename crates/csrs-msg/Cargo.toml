@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-msg"
+version = "0.1.0"
+description = "Stage S3: protocol 49 server and client messages (cl_parse.c, sv_client.c), parsed in order with their context"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+csrs-bitio = { path = "../csrs-bitio" }
+csrs-delta = { path = "../csrs-delta" }
+
+[dev-dependencies]
+csrs-capture = { path = "../csrs-capture" }
+csrs-netchan = { path = "../csrs-netchan" }
+csrs-spy = { path = "../csrs-spy" }
