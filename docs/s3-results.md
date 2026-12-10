@@ -309,8 +309,9 @@ and a deliberately glued `DT_SIGNED|DT_FLOAT`.
    - x87 differs in 159 and 575 encodes. These are float conversions out of range (D14), reported but not
      failed.
 
-2. **The captures** (`examples/verify_capture.rs`, counts only) [verified, run]. The sign-on messages are
-   located without a message parser:
+2. **The captures** (`examples/verify_capture.rs`, counts only) [verified, run]. *(Task 5 replaced this verifier
+   and its searches with `crates/csrs-msg/examples/verify_capture.rs`, which reads every message in order. The
+   numbers below are task 4's.)* The sign-on messages are located without a message parser:
    - The bits the server's `delta.lst` gives are searched for, bit by bit.
    - `svc_serverdata` must end exactly where they start; it supplies `maxclients`, `max_edicts` and the
      player slot.
@@ -421,5 +422,182 @@ Reading of the measured rows:
 widths, signedness, quantization, scaling and rounding match the engine's C exactly. Baseline selection and
 the reconstruction of entity, player, weapon and movement state are validated against both oracles. Every
 captured delta-encoded payload in the walked messages re-encodes bit for bit. Not done here: the other
-messages (task 5), events (`svc_event`, decodable with `codec::read_event` once `csrs-msg` walks them), and
-fuzzing (task 7).
+messages and events (done in task 5) and fuzzing (task 7).
+
+## Task 5: messages (`crates/csrs-msg`)
+
+**Layout** [verified, by tests and captures]:
+- `client::ClientState` reads server messages **in order**, as `CL_ParseServerMessage` does
+  (`engine/client/parse/cl_parse.c:2611-2753`): while 8 bits or more are left, a command byte, then its body.
+  `server::ServerState` does the same for client messages, as `SV_ExecuteClientMessage` does
+  (`engine/server/sv_client.c:3674-3752`).
+- `svc` and `clc` hold one type per message, with a writer that gives the bits back. `user` is the user-message
+  registry. Delta-coded bodies use `csrs-delta`'s readers and writers.
+- Each message comes back with its bit range (`Located`). Reading stops at the first command the receiver would
+  refuse, with a `Failed` naming the command byte, the bit where it started and why:
+  - `Truncated`: the body runs past the end;
+  - `Bad`: `svc_bad`, `clc_bad` or an unknown `clc` id;
+  - `UnregisteredUserMessage`: an id above 59 that no `svc_usermessage` registered. Ids 27-29, 54 and 55 count
+    too, because the engine treats them as user messages (`cl_parse.c:2304`, `:2316`);
+  - `NoContext`: for example a frame before `svc_serverdata`;
+  - `Rejected`: the engine's own `Host_Error` or dropped client, such as protocol ≠ 49 or 63 commands;
+  - `Delta`: an error from the delta codec.
+
+  Nothing is skipped. User-message and temp-entity bodies are kept as bytes. They are length-delimited on the wire
+  (a registered size, a size word, or the size word the engine adds to `svc_temp_entity`: `sv_game.c:2539-2541`,
+  `:2571-2576`). Their content is the game library's or the client DLL's business, not the engine's.
+
+**Context, and where each part comes from** [verified in code]:
+
+| Context | Source | Used by |
+|---|---|---|
+| Client delta tables | `svc_deltatable`. One sent after the tables were finalized starts a new set (`net_encode.c:617-660`); `svc_deltamovevars` and `svc_spawnbaseline` finalize (`cl_parse.c:240`, `:1225`) | every delta-coded body |
+| `maxclients`, `max_edicts` | `svc_serverdata`, which also resets the frame state (`CL_ClearState`) | entity tables (player or not), the frame ring, `svc_voicedata` |
+| Frames, baselines, statics | `csrs_delta::snapshot::Client` | `svc_clientdata`, packet entities, `svc_spawnstatic` offsets (`net_encode.c:1981-1984`) |
+| Time base | the last `svc_time` | clientdata and entity deltas |
+| Spectator | `svc_hltv` `HLTV_ACTIVE` | `svc_clientdata` has no body then |
+| User messages | `svc_usermessage` (`CL_LinkUserMessage`, `cl_game.c:956-990`) | ids 60 and up, size |
+| Server tables | the server's `delta.lst` | `clc_move` |
+| Resource flags | `svc_resourcelist`: `rguc_reserved` is sent when not zero; the consistency list names exactly the `RES_CHECKFILE` resources (`sv_custom.c:243-279`) | the layout of `clc_fileconsistency` (`sv_custom.c:95-130`) |
+
+**Kept separate:**
+- **The netchan.** Nothing in `csrs-msg` reads packet headers or keeps sequence numbers. The caller passes one
+  message's bits (the packet's message, then each reassembled fragment buffer, in `CL_ReadNetMessage`'s order) and
+  the incoming sequence, which names the frame slot. Reliable and unreliable data share one message with no marker
+  between them, so the reader needs no split.
+- **Wire state and game state (for S4).** Messages keep wire values: 16-bit angles, coordinates as sent, delta
+  fields as raw bits.
+  - The client's reconstructed, quantized state is `snapshot::Client`. `ClientState::movevars` is the movevars as
+    decoded, without the client's own `wateralpha` and `features` adjustments, which change no layout.
+  - The server's authoritative, full-precision state never appears on the wire. As task 4 measured, values do not
+    survive a round trip (3,520 of 8,381 frames re-encode to the same bits from reconstructed values).
+  - So the S4 server must keep its own full-precision state and quantize only when encoding.
+
+**Replaced: task 4's searches.** The bit search for the delta tables, the backward search for `svc_serverdata`, the
+validated search for `svc_spawnbaseline` and the frame search after reliable data are gone, and
+`crates/csrs-delta/examples/verify_capture.rs` with them. `crates/csrs-msg/examples/verify_capture.rs` reads every
+message of both directions in order. It keeps task 4's measured comparisons and the spy comparison.
+
+**Checked against the captures** (counts only) [verified, run]:
+
+| Strict (any difference fails) | `cap2` | `cap1` (prefix) |
+|---|---:|---:|
+| Sessions | 3 | 2 |
+| Server messages read in order to the end: reliable / unreliable / reassembled fragment buffers | 285 / 8,269 / 12 | 169 / 4,221 / 8 |
+| ... with more than one command | 283 / 8,099 / 9 | 168 / 4,122 / 6 |
+| ... reliable messages that also carry a frame (reliable, then unreliable data) | 282 | 168 |
+| **Server commands read and re-encoded bit for bit** | **28,028** | **14,913** |
+| ... user messages among them (57 names) | 1,684 | 1,220 |
+| Client messages read in order to the end | 5,934 | 3,066 |
+| ... reliable `clc_stringcmd` followed by an unreliable `clc_move` in one message | 30 | 24 |
+| **Client commands read and re-encoded bit for bit** (`clc_move` / `clc_delta` / `clc_stringcmd`) | **11,459** (5,704 / 5,704 / 51) | **5,896** (2,931 / 2,931 / 34) |
+| Client tables built from `svc_deltatable` equal the server's `delta.lst` tables | 3 | 2 |
+| Bits left unread after `svc_disconnect` (the client stops) | 1 message | 0 |
+| Failures: unknown, unsupported, truncated or refused commands | **none** | **none** |
+
+Server commands in `cap2`:
+
+| Commands | Count |
+|---|---:|
+| `svc_time`, `svc_clientdata` | 8,381 each |
+| `svc_deltapacketentities` / `svc_packetentities` | 8,372 / 9 |
+| user messages | 1,684 |
+| `svc_deltatable` | 720 |
+| `svc_usermessage` | 252 |
+| `svc_sound` | 65 |
+| `svc_lightstyle` | 42 |
+| `svc_temp_entity` | 20 |
+| `svc_setangle` | 18 |
+| `svc_setview` | 17 |
+| `svc_roomtype` | 12 |
+| `svc_updateuserinfo` | 9 |
+| `svc_event_reliable` | 8 |
+| `svc_deltamovevars`, `svc_print` | 7 each |
+| `svc_stufftext` | 5 |
+| `svc_serverdata`, `svc_resourcelist`, `svc_resourcerequest`, `svc_signonnum`, `svc_spawnbaseline`, `svc_voiceinit` | 3 each |
+| `svc_disconnect` | 1 |
+
+The other kinds (among them `svc_event`, `svc_pings`, `svc_spawnstatic`, `svc_particle`, and on the client side
+`clc_nop`, `clc_fileconsistency`, `clc_voicedata`) do not occur in either capture. The synthetic tests cover them.
+Why weapon fire reached the clients as no `svc_event` was not looked into.
+
+| Measured (reported, not required) | `cap2` | `cap1` |
+|---|---:|---:|
+| `clc_move` checksum recomputed the server's way (`CRC32_BlockSequence` over the packet bytes after the checksum byte, keyed by the incoming sequence, `sv_client.c:3349-3385`) matches | 5,704 of 5,704 | 2,931 of 2,931 |
+| ... moves that start on a byte boundary of the packet | all | all |
+| First `svc_deltamovevars` equals the server's movevars (spy) encoded from zeros | 3 of 3 | 2 of 2 |
+| Baseline choice, field sets, value re-encodes of frames and usercmds | as task 4 | as task 4 |
+
+**The command comparison, rerun as asked** [verified, run]. The spy records the commands the server's movement code
+received; a command found means a byte-identical decoded command.
+
+| Spy `PM_Move` commands | `cap2` | `cap1` |
+|---|---:|---:|
+| Found byte for byte among the decoded new commands | 13,320 of 14,767 | 5,825 of 7,277 |
+| ... of the rest: half of a decoded command over 50 ms | 954 | 1,244 |
+| ... **a quarter or smaller piece of a decoded command over 101 ms** | **484** | **200** |
+| ... equal to a decoded backup command | 1 | 0 |
+| ... nearest decoded command differs only in `lightlevel` (unexplained) | 8 | 8 |
+
+Reading:
+- **Full parsing adds no commands.** Every client message in both captures holds only `clc_delta`, `clc_move` and
+  `clc_stringcmd`, so task 4's walker had already decoded every command. The found count is unchanged.
+- **The ~700 are explained by the server, not by parsing.** `SV_RunCmd` splits a command over 50 ms by calling
+  itself on each half (`sv_pmove.c:911-920`), so a command over 101 ms is halved again: 200 ms runs as four 50 ms
+  pieces. Task 4's check looked one level deep. With the halving followed to the end, 484 and 200 of the 493 and
+  208 match a decoded command in every byte but `msec` (and `impulse`, which the second half clears).
+  - The match is verified. That each one *is* such a piece is inferred: it was not checked that all of a
+    command's pieces appear in order.
+  - Task 4's "nearest field" labels (`msec` 404 / 200, `lightlevel` 89 / 8) were a heuristic. Most of its
+    `lightlevel` cases were deeper pieces too.
+- One spy command (`cap2`) equals a decoded backup command. The 8 + 8 that differ only in `lightlevel` stay
+  unexplained and were not investigated further, as asked.
+
+**Engine behaviour: protocol, kept, possible defect** (same classes as task 4; legacy defects are listed apart
+from what the protocol requires):
+
+| Behaviour | Where | Class | Test |
+|---|---|---|---|
+| Commands follow each other with no length; each body's layout comes from the command and its context (above) | `cl_parse.c:2611-2753`, `sv_client.c:3674-3752` | protocol | captures; `a_sign_on_and_a_frame_parse_in_order` |
+| Reliable and unreliable data share one message with no marker | netchan | protocol | captures (282 / 168, 30 / 24) |
+| Fewer than 8 bits left ends the message; pad bits are not data | `cl_parse.c:2630`, `sv_client.c:3709` | protocol | all |
+| `svc_temp_entity` has a word size in protocol 49 (the engine adds it), so its length does not depend on the `TE_` type | `sv_game.c:2539-2576`, `cl_tent.c:1855-1871` | protocol | `every_plain_message_round_trips` |
+| `svc_usermessage` sends a word size, 65535 meaning variable; a variable body has a word size | `sv_game.c:3446-3451`, `cl_parse.c:1387-1423`, `:2330-2338` | protocol | sign-on test |
+| `ScreenShake` and `ScreenFade` are read by the engine as 6 and 10 bytes, whatever size was registered | `cl_parse.c:2319-2328` | protocol (client) | sign-on test |
+| `svc_disconnect` stops the client's parse | `cl_parse.c:2647-2650` | protocol | `disconnect_stops_the_client`; `cap2` (1) |
+| `svc_clientdata` has no body for a spectator | `cl_parse.c:1164-1169` | protocol | `a_spectator_clientdata_has_no_body` |
+| The server stops at a second `clc_move` in one message | `sv_client.c:3722` | protocol (anti-cheat) | `the_server_stops_at_a_second_move...` |
+| `clc_fileconsistency` replies are laid out by the server's own resource flags | `sv_custom.c:95-130` | protocol | `client_messages_round_trip` |
+| A string of 4,095 bytes leaves its NUL unread, and the NUL is then read as the next command | `net_buffer.c:802-823` | kept (client safety) | `a_string_of_4095_bytes...` |
+| A user message of 2,048 bytes or more is not read, and its bytes become commands. The server allows exactly 2,048 | `cl_parse.c:2340`; `sv_game.c:3473-3480`, `:2672-2684` | **possible defect** (latent), kept | `an_oversized_user_message_is_not_read` |
+| `svc_voicedata`: the client stops after the player byte when `player + 1 > maxclients`, and after the size when it is over 8,192 | `cl_parse.c:1951`, `:1971` | **possible defect** (needs a bad server), kept | `voicedata_for_a_player_out_of_range...` |
+| ... a negative size compares as unsigned in `Q_min` and reads 8,192 bytes | `cl_parse.c:1978`, `xash3d_mathlib.h:82` | **possible defect**, kept | – |
+| `clc_fileconsistency`: an index the server cannot place ends the list, and the rest is read as commands | `sv_custom.c:95-106` | **possible defect**, kept | `a_consistency_reply_for_an_unchecked...` |
+| `clc_resourcelist`: a resource with a bad type or size ends the list the same way | `sv_client.c:3494-3499` | **possible defect**, kept | – |
+| `clc_voicedata`: a size that is negative or over 4,096 reads no bytes | `sv_client.c:3613-3620` | **possible defect**, kept | – |
+| The `clc_move` checksum is computed by the client over its own buffer and by the server over the packet's bytes at the move's byte offset. They agree only if the move starts on a byte boundary in both | `cl_main.c:971-1002`, `sv_client.c:3349-3385` | **latent defect** [inferred]: never occurred (all moves aligned) | captures (measured) |
+| The consistency list's `Host_Error` when it walks past the client's resources | `cl_parse.c:1816-1888` | not modelled (cannot change a layout) | – |
+
+**Deviations:** none new. Reading stops at the first refusal, where the engine raises a `Host_Error` or drops the
+client.
+
+**Tests:** 13 synthetic in the crate:
+- a whole sign-on and a frame in one buffer, with the context they build (tables, movevars, registrations,
+  baselines, frame state);
+- every plain message kind round-tripped;
+- unknown, bad, truncated, out-of-context and refused commands reported at the right bit;
+- `svc_disconnect`; the `svc_voicedata` and oversized user-message quirks; a 4,095-byte string; a spectator's
+  clientdata; a second sign-on restarting the tables;
+- client messages round-tripped, including consistency replies laid out from a resource list; the second-move
+  stop, unknown `clc` ids, too many commands and missing context; an unplaced consistency index;
+- the checksum's CRC-32 (the standard check value) and its sequence salt.
+
+Workspace: 201 passed, 1 ignored.
+
+**Exit criteria, status (S3):**
+- 100 % of packets parse in both directions: **done for both captures, down to the messages.**
+- Re-encoding every parsed message reproduces the captured bits: **done**, except the pad bits after a message's
+  last command, which hold the server's seek-back leftovers (task 4).
+- `svc_packetentities` against a reference decode: the codec matches the engine's C (task 4), and every captured
+  frame decodes and re-encodes.
+- Fuzzing: task 7.

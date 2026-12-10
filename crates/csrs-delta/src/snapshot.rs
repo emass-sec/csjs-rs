@@ -2,7 +2,7 @@
 //! Frames and baselines: which state each delta starts from.
 //!
 //! These are the bodies of `svc_spawnbaseline`, `svc_clientdata`, `svc_packetentities` and
-//! `svc_deltapacketentities` (after the command byte, which `csrs-msg` will dispatch). They live
+//! `svc_deltapacketentities` (after the command byte, which `csrs-msg` dispatches). They live
 //! here because what they add to the delta codec is exactly the choice of `from`.
 //!
 //! **Client** ([`Client`], `engine/client/parse/cl_parse.c:1053-1283`, `cl_frame.c:640-900`):

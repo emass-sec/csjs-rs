@@ -13,7 +13,3 @@ csrs-bitio = { path = "../csrs-bitio" }
 
 [dev-dependencies]
 csrs-abi = { path = "../csrs-abi" }
-csrs-capture = { path = "../csrs-capture" }
-csrs-lzss = { path = "../csrs-lzss" }
-csrs-netchan = { path = "../csrs-netchan" }
-csrs-spy = { path = "../csrs-spy" }
