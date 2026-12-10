@@ -303,15 +303,27 @@ impl BitWriter {
         self.pos += 1;
     }
     /// `MSG_WriteSBitLong` in the buffer's current sign mode.
+    ///
+    /// **Deliberate deviation (S3 task 7, found by fuzzing):** for `n == 1` the engine calls
+    /// `MSG_WriteUBitLong` with 0 bits, which is undefined behaviour in a release build (the
+    /// `Assert` at `net_buffer.c:312` is compiled out, and `BitWriteMasks[..][nBitsLeft - 1]`
+    /// indexes `[-1]`, `:323`). Here no magnitude bits are written, which is what
+    /// [`BitReader::sbits`] reads back. Only a signed 1-bit delta field gets here; the server's
+    /// `delta.lst` has none (its signed fields are 8 to 21 bits wide).
     pub fn write_sbits(&mut self, v: i32, n: u32) {
+        let magnitude = |w: &mut Self, m: u32| {
+            if n > 1 {
+                w.write_ubits(m, n - 1);
+            }
+        };
         if self.alternate_sign > 0 {
             self.write_bit(v < 0);
-            self.write_ubits(v.unsigned_abs(), n - 1);
+            magnitude(self, v.unsigned_abs());
         } else if v < 0 {
-            self.write_ubits(0x8000_0000u32.wrapping_add(v as u32), n - 1);
+            magnitude(self, 0x8000_0000u32.wrapping_add(v as u32));
             self.write_bit(true);
         } else {
-            self.write_ubits(v as u32, n - 1);
+            magnitude(self, v as u32);
             self.write_bit(false);
         }
     }

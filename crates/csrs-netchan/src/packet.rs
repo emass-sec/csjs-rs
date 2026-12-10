@@ -237,6 +237,28 @@ pub fn validate(h: &Header, total_bits: usize) -> bool {
             return false;
         }
     }
+    // **Not in the engine (deliberate deviation, S3 task 7, found by fuzzing).** The checks above
+    // look at each fragment against the whole packet, but stream 1 is cut *after* stream 0: its
+    // offset is then reduced by stream 0's length (`net_chan.c:2041-2042`). The engine does not
+    // check the result. A stream-1 offset below stream 0's length gives a start bit before the
+    // payload, negative when the length exceeds the header; `MSG_StartReading` and
+    // `MSG_StartWriting` take it unchecked (`net_buffer.h:80-84`) and the bit reads and writes
+    // check only the upper bound (`net_buffer.c:563-571`), so the engine would read and write
+    // before its buffer (inferred from the code, not run). A fragment past the shortened end is
+    // read as zeros in chunks that depend on buffer alignment. Here such a packet is dropped like
+    // any other bad fragment header. Honest senders, the engine's (`net_chan.c:1679-1692`) and
+    // [`crate::chan`]'s, place stream 1 after stream 0 in whole bytes, so they never get here.
+    let mut total = total_bits as i64;
+    let mut cut = 0i64;
+    for f in frags.iter().flatten() {
+        let start = read + f.offset as i64 - cut;
+        let end = start + f.length as i64;
+        if start < read || end > total >> 3 << 3 {
+            return false;
+        }
+        total -= f.length as i64;
+        cut += f.length as i64;
+    }
     true
 }
 

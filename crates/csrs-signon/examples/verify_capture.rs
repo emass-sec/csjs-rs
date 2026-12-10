@@ -314,7 +314,7 @@ fn client_oob(d: &[u8], t_us: u64, conn: &mut Conn, cx: &mut Ctx) {
         ClientOob::Other(_) => "other",
     };
     cx.c.add(format!("c>s oob {kind}"));
-    if m.encode() == d {
+    if m.encode().as_deref() == Ok(d) {
         cx.c.add("c>s oob re-encoded byte for byte");
     } else {
         cx.bad.add(format!("c>s oob {kind} re-encode differs"));
@@ -432,7 +432,7 @@ fn server_oob(d: &[u8], _t_us: u64, conn: &mut Conn, cx: &mut Ctx) {
         ServerOob::Other(_) => "other",
     };
     cx.c.add(format!("s>c oob {kind}"));
-    if m.encode() == d {
+    if m.encode().as_deref() == Ok(d) {
         cx.c.add("s>c oob re-encoded byte for byte");
     } else {
         cx.bad.add(format!("s>c oob {kind} re-encode differs"));

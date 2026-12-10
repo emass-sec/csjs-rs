@@ -89,9 +89,9 @@ fn both_machines_sign_on_in_memory() {
         sent.push(format!("{o:?}").split(['(', ' ', '{']).next().unwrap().to_string());
         match o {
             Out::Oob(m) => {
-                assert_eq!(ClientOob::parse(&m.encode()), Some(m.clone()));
+                assert_eq!(ClientOob::parse(&m.encode().unwrap()), Some(m.clone()));
                 for reply in answer(&m, &p, &mut slot) {
-                    let d = reply.encode();
+                    let d = reply.encode().unwrap();
                     queue.extend(cl.on_oob(&ServerOob::parse(&d).unwrap(), d.len(), &mut rng()));
                     if cl.resend_delay() == Resend::Now {
                         queue.extend(cl.resend(&mut rng()));
@@ -135,22 +135,22 @@ fn both_machines_sign_on_in_memory() {
 fn handshake_datagrams() {
     let mut cl = Client::new(config());
     assert_eq!(cl.start(&mut rng()), [Out::Oob(ClientOob::GetChallenge)]);
-    assert_eq!(ClientOob::GetChallenge.encode(), b"\xff\xff\xff\xffgetchallenge steam\n");
+    assert_eq!(ClientOob::GetChallenge.encode().unwrap(), b"\xff\xff\xff\xffgetchallenge steam\n");
     let ch = ServerOob::Challenge { challenge: -42, bandwidth_test: true };
-    assert_eq!(ch.encode(), b"\xff\xff\xff\xffchallenge -42 1");
+    assert_eq!(ch.encode().unwrap(), b"\xff\xff\xff\xffchallenge -42 1");
     let out = cl.on_oob(&ch, 0, &mut rng());
     assert_eq!(out, [Out::Oob(ClientOob::Bandwidth { protocol: 49, size: 1400, challenge: Some(-42) })]);
     assert_eq!(cl.on_oob(&test_packet(1400), 1400, &mut rng()), []);
     assert_eq!(cl.resend_delay(), Resend::Now);
     let Out::Oob(connect) = cl.resend(&mut rng()).remove(0) else { panic!() };
-    let d = connect.encode();
+    let d = connect.encode().unwrap();
     assert_eq!(
         String::from_utf8(d[4..].to_vec()).unwrap(),
         "connect 49 -42 \"\\d\\0\\v\\0.21\\uuid\\0123456789abcdef0123456789abcdef\\qport\\777\\ext\\3\\cookie\\123456789abcdef0\" \"\\name\\player\"\n"
     );
     let ClientOob::Connect(c) = connect else { panic!() };
     let a = admit(&c, &policy()).unwrap();
-    assert_eq!(a.reply.encode()[4..], b"client_connect \\ext\\3\\cheats\\0\\challenge\\-42\\cookie\\123456789abcdef0"[..]);
+    assert_eq!(a.reply.encode().unwrap()[4..], b"client_connect \\ext\\3\\cheats\\0\\challenge\\-42\\cookie\\123456789abcdef0"[..]);
     assert_eq!(a.negotiated.cookie, Some(COOKIE_U64));
 }
 
@@ -255,7 +255,7 @@ fn a_refused_client_stops_connecting() {
     let mut cl = Client::new(config());
     cl.start(&mut rng());
     for m in ServerOob::rejection("server is full\n") {
-        let d = m.encode();
+        let d = m.encode().unwrap();
         cl.on_oob(&ServerOob::parse(&d).unwrap(), d.len(), &mut rng());
     }
     assert_eq!(cl.state, State::Disconnected);

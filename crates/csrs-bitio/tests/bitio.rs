@@ -224,3 +224,27 @@ fn seek_then_write_over_existing_bits() {
     assert_eq!(w.data(), &[0x0f, 0xff]);
     assert!(!w.seek(17));
 }
+
+/// Regression (S3 task 7, fuzz target `combined`): a signed 1-bit value, as a 1-bit `DT_SIGNED`
+/// delta field from a server's `svc_deltatable` carries it, is the sign alone. Writing it used to
+/// ask for 0 magnitude bits and panic (the engine's write is undefined behaviour there); now it
+/// writes the sign only, which the reader reads back, in both sign forms.
+#[test]
+fn signed_one_bit_values_are_the_sign_alone() {
+    for alt in [false, true] {
+        for v in [0, -1] {
+            let mut w = BitWriter::new(8);
+            if alt {
+                w.start_bit_writing();
+            }
+            w.write_sbits(v, 1);
+            assert_eq!(w.pos(), 1);
+            let d = w.finish();
+            let mut r = BitReader::new(&d);
+            let got = if alt { r.sbits_alt(1).unwrap() } else { r.sbits(1).unwrap() };
+            // The alternate form has no magnitude: -1 reads back as -0 = 0, its sign bit set.
+            assert_eq!((got, r.pos()), (if alt { 0 } else { v }, 1), "alt {alt} v {v}");
+            assert_eq!(d[0] & 1, u8::from(v < 0));
+        }
+    }
+}
