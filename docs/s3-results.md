@@ -488,9 +488,9 @@ message of both directions in order. It keeps task 4's measured comparisons and 
 | ... reliable messages that also carry a frame (reliable, then unreliable data) | 282 | 168 |
 | **Server commands read and re-encoded bit for bit** | **28,028** | **14,913** |
 | ... user messages among them (57 names) | 1,684 | 1,220 |
-| Client messages read in order to the end | 5,934 | 3,066 |
+| Client messages read in order to the end (netchan messages + reassembled fragment buffers; *corrected in task 6*, see below) | 5,934 + 3 | 3,066 + 2 |
 | ... reliable `clc_stringcmd` followed by an unreliable `clc_move` in one message | 30 | 24 |
-| **Client commands read and re-encoded bit for bit** (`clc_move` / `clc_delta` / `clc_stringcmd`) | **11,459** (5,704 / 5,704 / 51) | **5,896** (2,931 / 2,931 / 34) |
+| **Client commands read and re-encoded bit for bit** (`clc_move` / `clc_delta` / `clc_stringcmd` / `clc_fileconsistency`; *corrected in task 6*) | **11,465** (5,704 / 5,704 / 54 / 3) | **5,900** (2,931 / 2,931 / 36 / 2) |
 | Client tables built from `svc_deltatable` equal the server's `delta.lst` tables | 3 | 2 |
 | Bits left unread after `svc_disconnect` (the client stops) | 1 message | 0 |
 | Failures: unknown, unsupported, truncated or refused commands | **none** | **none** |
@@ -518,7 +518,8 @@ Server commands in `cap2`:
 | `svc_disconnect` | 1 |
 
 The other kinds (among them `svc_event`, `svc_pings`, `svc_spawnstatic`, `svc_particle`, and on the client side
-`clc_nop`, `clc_fileconsistency`, `clc_voicedata`) do not occur in either capture. The synthetic tests cover them.
+`clc_nop`, `clc_voicedata`) do not occur in either capture. The synthetic tests cover them. *(Corrected in task 6: `clc_fileconsistency`
+does occur, in the client's fragment buffers, which task 5's verifier reassembled but did not read.)*
 Why weapon fire reached the clients as no `svc_event` was not looked into.
 
 | Measured (reported, not required) | `cap2` | `cap1` |
@@ -542,6 +543,8 @@ received; a command found means a byte-identical decoded command.
 Reading:
 - **Full parsing adds no commands.** Every client message in both captures holds only `clc_delta`, `clc_move` and
   `clc_stringcmd`, so task 4's walker had already decoded every command. The found count is unchanged.
+  *(Corrected in task 6: the client's fragment buffers also hold `clc_fileconsistency`, one per sign-on, but no
+  `clc_move`, so the conclusion stands.)*
 - **The ~700 are explained by the server, not by parsing.** `SV_RunCmd` splits a command over 50 ms by calling
   itself on each half (`sv_pmove.c:911-920`), so a command over 101 ms is halved again: 200 ms runs as four 50 ms
   pieces. Task 4's check looked one level deep. With the halving followed to the end, 484 and 200 of the 493 and
@@ -601,3 +604,125 @@ Workspace: 201 passed, 1 ignored.
 - `svc_packetentities` against a reference decode: the codec matches the engine's C (task 4), and every captured
   frame decodes and re-encodes.
 - Fuzzing: task 7.
+
+## Task 6: the sign-on (`crates/csrs-signon`)
+
+**Layout** [verified, by tests and captures]:
+- `client::Client`: the client's states (`cls.state`, `cls.signon`). Input: the server's connectionless replies, the
+  sign-on events in its messages (`SignonEvent::from_svc` on `csrs-msg`'s `Svc`), and the resend timer. Output
+  (`Out`): what the client engine sends next.
+- `server`:
+  - `admit` runs the checks of `SV_ConnectClient` in the engine's order;
+  - `on_oob` answers the handshake datagrams;
+  - `Slot` is one client slot (`cs_*`), moved by the client's string commands, by level changes and by drops;
+  - `Shape` says what each sign-on reply holds, in order.
+- `oob`: the handshake datagrams, read as the receiving engine reads them (one line, `%` read as `.`, tokenized
+  like a console command), and written as the sending engine formats them. Anything not typed is kept whole as
+  `Other`.
+- `map_crc`: `CRC32_MapFile`, from `experiments/bsp-map-crc`, now with its handling of damaged headers.
+- `cmd`: the engine's tokenizer and command-buffer line splitting.
+
+**Kept apart from the transport and the engine.** The machines take typed messages and return typed answers. They
+open no sockets, keep no clock and hold no game state. The caller supplies what only the engine knows:
+- the challenge for an address (a salted MD5, `sv_client.c:75-147`);
+- the spawn count;
+- whether the client has the map and its resources.
+
+It also builds the replies the machines name, with `csrs-msg`'s writers, and sets up the netchan when told to. The
+crate depends only on `csrs-msg` (the `Svc` type) and `csrs-netchan` (cookie negotiation, `Q_atoi`, info strings,
+`COM_RandomLong`). Both synthetic and capture tests run the two machines against each other with no transport.
+
+**The sequence, protocol 49** [verified in code, and in both captures]:
+
+| Step | Client | Server |
+|---|---|---|
+| 1 | `getchallenge steam\n`, at once on `connect`, again every 6 s, at most 5 times (`cl_main.c:1362-1368`, `:1377-1500`) | `challenge <n> 1`. The challenge is an MD5 of the address, a salt and the time window; the current and previous windows are accepted. The `1` asks for a bandwidth test when the test data is loaded (`sv_client.c:75-159`, `:3277`) |
+| 2 | `bandwidth 49 1400 <n>\n`. On a wrong size, the next of 1400, 1200, 1000, 800, 508 every 2 s (`:1331-1360`) | `testpacket\0`, a CRC, then the first bytes of `gfx.wad` up to the asked size. The CRC is CRC-32 **without** the initial and final inversion (`sv_init.c:855-915`, `sv_client.c:861-905`). Sizes of 508 or less, or over 1400, get `challenge <n> 0` instead |
+| 3 | On a pass (right size, CRC checks), `connect 49 <n> "<protinfo>" "<userinfo>"\n` at the next frame. Protinfo: `\d\v\b\o\a\uuid`, then `\qport\..\ext\3\cookie\<16 hex>`. The cookie is four `COM_RandomLong(0, 0xffff)` draws (`:1238-1328`) | Checks in order: protocol, address, challenge, protinfo, user agent, cookie, userinfo, HLTV, password, slot. Then `client_connect \ext\3\cheats\0\challenge\<n>\cookie\<echo>` (`sv_client.c:321-536`). A refusal is `errormsg`, `print`, `disconnect` (`:211-224`) |
+| 4 | Checks the challenge and cookie echoes, sets up the netchan with the cookie, sends `new` (`cl_main.c:2602-2700`, `:1740-1775`) | `cs_connected`. `new` gets one fragmented buffer: build banner, `svc_serverdata`, delta tables, movevars, user-message registrations, light styles, `fullserverinfo`, player infos (`sv_client.c:1478-1609`) |
+| 5 | Checks protocol, slot, `maxclients` and the **map CRC** against its own BSP. Sends `sendres <spawncount>\n` (`cl_parse.c:844-1049`) | The resource request with the spawn count, then the resource list with the consistency list (`sv_custom.c:544-560`). Only once per connection (below) |
+| 6 | `ca_validate`. With nothing to download, one fragmented buffer: `clc_fileconsistency`, then `spawn <spawncount>` (`cl_parse.c:1736-1814`, `:541-550`) | With the current spawn count: `cs_spawning`, and one buffer with the signon buffer built at map load (exactly one `svc_spawnbaseline`; the voice codec; static entities, decals and game `MSG_INIT` messages), `svc_setview`, `svc_signonnum 1` (`sv_client.c:1300-1420`, `:2146-2175`). With another count: step 4 again |
+| 7 | `svc_signonnum 1`: sends `begin`. The first frame it applies: signon 2, then `ca_active` (`cl_parse.c:216-230`, `cl_frame.c:895-911`, `cl_main.c:336-347`) | `cs_spawned` (`sv_client.c:2177-2198`) |
+| Level change | `reconnect` from `ca_active`: `disconnect` three times outside the reliable stream, then step 1 at once **on the same WebSocket** (the CSJS change at `cl_main.c:1966-1971`). From `ca_connected`: same netchan, `new` again | Spawning and spawned slots go back to `cs_connected` (`sv_frame.c:929-960`). `svc_stufftext "reconnect\n"` is sent twice outside the reliable stream (`sv_main.c:1104-1142`). The new map gets a new spawn count |
+| Kick, drop | `svc_disconnect`: `disconnect` three times, then disconnected | `errormsg` connectionless, then `svc_disconnect`. The slot becomes a zombie, which a new `connect` does not reuse (`sv_client.c:594-712`, `:428-449`) |
+
+**Checked against the captures** (counts only; strict: any difference fails) [verified, run]:
+
+| | `cap2` | `cap1` (prefix) |
+|---|---:|---:|
+| Sign-ons, from `getchallenge` to the client's `ca_active`, all with the cookie | 3 (T, CT, T after the level change) | 2 |
+| Connectionless datagrams parsed and re-encoded byte for byte (client / server; includes 2 server-browser `info` queries each) | 11 / 12 | 8 / 8 |
+| Client datagrams as the client machine predicted: `getchallenge`, `bandwidth`, `connect` (byte for byte, cookie drawn as the capture's) | 3, 3, 3 | 2, 2, 2 |
+| Server datagrams as the server machine predicted: challenge form, `client_connect` (byte for byte) | 3, 3 | 2, 2 |
+| Test packets of the asked size whose CRC checks | 3 | 2 |
+| Netchans set up with the cookie the client machine accepted, and all their traffic decoded | 3 | 2 |
+| Sign-on commands as the client machine predicted: `new`, `sendres <n>`, `spawn <n>` (in a fragment buffer after `clc_fileconsistency`), `begin` | 3 each | 2 each |
+| Server replies to `new`, `sendres`, `spawn` as the server machine predicted, each in the engine's shape | 3 each | 2 each |
+| `svc_serverdata` map CRC equals `CRC32_MapFile` of the server's `de_dust2.bsp` | 3 | 2 |
+| Level change: `reconnect` (2 copies), slot spawned → connected, client `disconnect` (3 copies) and a new handshake; new spawn count | 1 | – |
+| Kick (CT, idle): `errormsg`, `svc_disconnect`, slot dropped, client `disconnect` (3 copies) | 1 | – |
+| Predicted sends not seen at the end, steps not predicted | **none** | **none** |
+
+What the check learns from the capture rather than predicts:
+- the challenge's value, which is the server's secret;
+- the identity part of the client's protinfo and its userinfo (client settings);
+- the cookie's random draws.
+
+It predicts everything else: forms, order, echoes, spawn counts, the presence of the consistency reply, reply
+shapes and the CRCs. A deliberate change to one format (`sendres` without its newline) makes every later step of the affected
+sign-ons fail the check (tried once, then reverted).
+
+**Correction to task 5.** Its verifier reassembled the client's fragment buffers but did not read them. They hold
+the `clc_fileconsistency` and `spawn` of each sign-on: 3 buffers in `cap2`, 2 in `cap1`. Now read:
+- client commands are 11,465 in `cap2` (6 more: 3 `clc_fileconsistency`, 3 `clc_stringcmd`) and 5,900 in `cap1`
+  (4 more), all re-encoded bit for bit;
+- task 5's tables are corrected in place;
+- its spy conclusion is unchanged, because no `clc_move` is in a fragment buffer.
+
+**Engine behaviour: protocol, kept, possible defect.** The machines reproduce how the engine *reacts*, including
+the defects below. They never *produce* a defective message: each message they name is one the engine sends in
+normal operation.
+
+| Behaviour | Where | Class | Test |
+|---|---|---|---|
+| The client's datagrams end in `\n`; the server's do not; `info`, `errormsg` and `print` put a newline after the command | `net_chan.c:469-488`, the senders | protocol | `oob` round trips; captures |
+| Connectionless text is read as one line, `%` read as `.`, and tokenized like a console command | `net_buffer.c:802-835`, `cmd.c:574-625` | protocol | `read_like_the_engine` |
+| The test packet's CRC has no inversion. Its payload is the server's `gfx.wad`, but the client only checks size and CRC, so any bytes would do [inferred from `cl_main.c:2539-2600`] | `sv_init.c:903-905` | protocol | captures (5) |
+| Sizes of 508 or less, or over 1400, are not tested: the server answers with a challenge that asks for no test, and the client connects | `sv_client.c:886-890`, `cl_main.c:2748-2763` | protocol | synthetic |
+| `spawn` and `clc_fileconsistency` go as fragments; `sendres` and `spawn` echo the spawn count; the server ignores the one in `sendres` | `cl_parse.c:1736-1814`, `sv_client.c:2021-2044` | protocol | captures |
+| `spawn` with another spawn count gets `new`'s reply again | `sv_client.c:2151-2156` | protocol | `server_slot_transitions...` |
+| At a level change the browser client reconnects from `getchallenge` on the same WebSocket; the dropped slot is not reused | `cl_main.c:1947-1980`, `sv_client.c:428-449` | protocol (CSJS) | `cap2` |
+| **`sendres` after a level change is ignored in multiplayer.** `FCL_SEND_RESOURCES` is set once and cleared only when a connection is accepted. A client that answers `reconnect` from `ca_connected` (same netchan, no new `connect`) gets no resource list and stalls [inferred effect; the browser client reconnects from `ca_active` with a new `connect`] | `sv_client.c:2032-2035`, `sv_frame.c:929-960` | **possible defect**, kept | `server_slot_transitions_and_kept_quirks` |
+| **The bandwidth test's fallback is unreachable.** A test can only fail at the retry limit, and the resend checks that limit before "failed: send `connect` and hope for the best", so the client disconnects instead. The server's no-test challenge at 508 bytes hides it | `cl_main.c:1432-1440`, `:1459-1468`, `:2559-2565`, `:2588-2594` | **possible defect**, kept | `bandwidth_test_retries...` |
+| **A late duplicate `client_connect`** is ignored only in `ca_connected`. In `ca_validate` or `ca_active`, one without a challenge echo (or echoing 0) sets the netchan up again and restarts the sign-on [inferred; not seen] | `cl_main.c:2602-2700` | **possible defect**, kept | `duplicate_client_connect` |
+| In `SV_New_f`, the check for `cs_spawned` (to call the game's `ClientDisconnect`) follows a return for every state but `cs_connected`, so it never runs | `sv_client.c:1561-1569` | dead code, noted | – |
+| An info string is refused only above 256 bytes. One of exactly 256 is accepted, then cut to 255 by the copy. `Info_IsValid` cuts keys and values at 127 bytes and skips the next byte as if it were a separator | `sv_client.c:362-366`, `:400-404`; `infostring.c:90-128` | kept | `info_strings` |
+| A `//` comment in a command line also swallows the newline, and tokenizing goes on with the next line | `crtlib.c:776-782` | kept | `tokens` |
+| The map CRC of a damaged BSP: a lump offset outside the file is read from where the previous lump ended; a lump past the end gives the bytes up to the end | `mod_bmodel.c:4040-4063`, `filesystem/io.c:520-540` | kept (both ends compute the same) | `damaged_headers...` |
+
+**Not modelled:**
+- the loopback client (no challenge, no cookie);
+- GoldSrc protocol 48 and the Steam broker;
+- HLTV;
+- a loaded single-player game's spawn reply (`svc_setangle`, `svc_restore`, `svc_weaponanim`);
+- resource downloads, modelled only as "missing" or "ready";
+- the resend of `connect` 6 s after a lost `client_connect`, which the timer would send and the captures do not show.
+
+**Deviations:** none.
+
+**Tests:** 22 in the crate (8 unit, 14 synthetic):
+- both machines signing on against each other in memory;
+- the handshake datagrams byte for byte;
+- challenges with and without a test, test retries and the unreachable fallback, the `getchallenge` retry limit;
+- every admission refusal in order;
+- challenge and cookie echo checks;
+- map CRC and slot checks in `svc_serverdata`;
+- signon numbers, missing resources and the first frame;
+- `reconnect` from each state, the duplicate `client_connect`;
+- the server slot's transitions and quirks, and the server's handshake answers.
+
+Workspace: 223 passed, 1 ignored.
+
+**For S4.** The S4 engine supplies the challenge MD5, the timers and the contents of each reply. The machines give
+it the sign-on's control flow. The engine builds the contents with `csrs-msg` and checks them with
+`server::Shape`.

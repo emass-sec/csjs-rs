@@ -388,9 +388,14 @@ D14 answers task 1:
   - every `svc_*` and `clc_*` message and registered user messages, read in order with their context, which
     replaces task 4's searches;
   - every message of `cap2` and `cap1` in both directions reads to the end and re-encodes bit for bit
-    (42,941 server and 17,355 client commands);
+    (42,941 server and 17,365 client commands, corrected in task 6);
   - the unmatched spy commands come from the server's recursive halving of long commands, all but 17 (one
     backup command and 16 that differ only in `lightlevel`);
+- task 6 (`csrs-signon`), 2026-12-10:
+  - the sign-on from `getchallenge` to `begin` as typed client and server state machines, with the map CRC from
+    `experiments/bsp-map-crc`, independent of transport and engine;
+  - every sign-on step of `cap2` (3 sign-ons, including the level change and a kick) and `cap1` (2) is the
+    predicted one: cookie negotiation, bandwidth test, resource exchange, map CRC;
 - the first complete reference capture, `cap2`. The earlier `cap1` was cut short by a VM restart, caused by host
   commit exhaustion, not by the server (`docs/headless-browser-memory.md`, session 13).
 

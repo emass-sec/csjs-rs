@@ -403,3 +403,27 @@ Local, read-only; same fork state as above.
     `sv_save.c:1155-1172`.
 - **Built and run** (task 5): `crates/csrs-msg/examples/verify_capture.rs` on `private/s3/cap2` and `cap1` with
   `spy/pmove-v2.bin` and the game's `delta.lst` mounted read-only (counts only).
+- **Session 13 (continued), task 6** (2026-12-09/10), read-only:
+  - `engine/server/sv_client.c:75-159` (challenges), `:211-232` (`SV_RejectConnection`), `:250-536`
+    (`SV_ConnectClient`), `:594-712` (kick, drop), `:861-975` (bandwidth test, info), `:1300-1440` (put in server,
+    view), `:1464-1625` (reconnect message, serverdata, `SV_New_f`, disconnect), `:2021-2048` (`SV_SendRes_f`),
+    `:2146-2200` (`SV_Spawn_f`, `SV_Begin_f`), `:3060-3175` (command table, `SV_ExecuteClientCommand`), `:3177-3313`
+    (`SV_ConnectionlessPacket`);
+  - `engine/server/sv_main.c:425-465` (fragment read order), `:858-900` (`SV_ProcessUserAgent`), `:1096-1145`
+    (`SV_FinalMessage`); `sv_init.c:455-540`, `:620-700`, `:740-790`, `:855-915` (test packet), `:1028`, `:1040-1060`;
+    `sv_frame.c:924-965` (`SV_InactivateClients`); `sv_save.c:2060-2090`; `sv_custom.c:520-575`;
+    `sv_game.c:360-380`, `:1819`, `:3687`; `server.h:74`, `:85-92`;
+  - `engine/client/cl_main.c:38-61`, `:336-360`, `:418-437`, `:1147-1152`, `:1238-1502` (connect packet, test sizes,
+    `CL_CheckForResend`), `:1651-1680`, `:1740-1830` (reconnect, disconnect), `:1947-1980` (`CL_Reconnect_f`),
+    `:2539-2895` (test packet, `client_connect`, challenge, error, reject), `:2896-2990`
+    (`CL_ConnectionlessPacket`), `:3320-3345`, `:3859-3862`;
+  - `engine/client/parse/cl_parse.c:210-232`, `:520-640`, `:783-795`, `:844-880`, `:930-960`, `:1025-1050`,
+    `:1736-1815`, `:1891-1925`, `:2490-2505`; `cl_frame.c:895-920`; `client.h:102-113`; `ref_api.h:222-230`;
+  - `engine/common/cmd.c:21`, `:123-245` (command buffer), `:574-625` (`Cmd_TokenizeString`);
+    `public/crtlib.c:708-870` (`COM_ParseFileSafe`), `crtlib.h:47-66`, `:129-130`; `common/infostring.c:18`,
+    `:90-128`; `common/net_buffer.c:574-600`, `:722-747`, `:802-836`; `common/net_chan.c:445-488`, `:795-815`;
+    `common/protocol.h:319-366`; `common/common.h:114-116`; `common/mod_bmodel.c:3995-4068`;
+    `filesystem/io.c:520-575`; `common/bspfile.h:31-33`; `com_model.h:419`.
+- **Built and run** (task 6): `crates/csrs-signon/examples/verify_capture.rs` on `private/s3/cap2` and `cap1`,
+  with the game's `cstrike` folder (`delta.lst`, `maps/de_dust2.bsp`) mounted read-only (counts only); the task 5
+  verifier again, now reading the client's fragment buffers.
