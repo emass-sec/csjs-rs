@@ -458,9 +458,9 @@ On WSL the watchdog must watch the Windows host's free commit, not only the VM's
 (provenance) and task 2, the oracles: 2a (inventory of the recorded SSE2 world queries), 2b (engine-call log, format
 `docs/calllog-format.md`, `de_dust2` and `as_oilrig`), 2c (random queries through the SSE2 engine, four maps), 2d
 (BSP facts checked against the call log, the S3 captures and the engine's map CRC); task 3 (`csrs-text`, `csrs-bsp`,
-0 differences against the engine's brush-model dump); task 4 part 1 (`csrs-world` without studio hitboxes: 473,289
-movement and game-library queries on five maps, 0 differences; the area-link oracle added). Next: task 4 part 2, studio
-hitboxes.
+0 differences against the engine's brush-model dump); task 4 (`csrs-world`, studio hitboxes included: 483,034 movement
+and game-library queries on five maps, 0 differences, none deferred; the area-link and bone oracles added; the game's
+bones through a trait). Next: task 5, the engine core.
 
 Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 census answers that **before** you start:
 75 of the 159 engine functions were called in a session of three rounds (`docs/s05-results.md`).

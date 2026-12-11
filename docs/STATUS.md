@@ -1,7 +1,31 @@
 # STATUS (resume point)
 
-Updated: 2026-12-11, session 16 (task 4, part 1). **S4 in progress on `stage/s4` (D20, D21). S3 accepted and closed; `stage/s3`
+Updated: 2026-12-11, session 17 (task 4 done). **S4 in progress on `stage/s4` (D20, D21). S3 accepted and closed; `stage/s3`
 merged into `main` (fast-forward, `13ef58e`).** S1 and S2 were closed and merged earlier (D18). Nothing pushed.
+
+Session 17, S4 task 4 part 2 (studio hitboxes; task 4 is done):
+- **Bones from the game through a trait** (`csrs_world::studio::Bones`): ReGameDLL's bone setup reads private player
+  state, so it stays game logic. `csrs-world` ports `Mod_HullForStudio` with the engine's planes, hitgroups and cache as
+  one shared state, `SV_HullForStudioModel` (client blend, `sv_clienttrace`), the client sphere test and the hitbox loops
+  of the server and movement traces. `.mdl` subset parser with every table checked.
+- **Oracle:** the spy wraps ReGameDLL's `SV_StudioSetupBones` (`ffi_blend.rs`) and records every bone setup during the
+  random queries (`STUDIO_BONES`, `wqr.rs`). New recordings `wq-{dust2,nuke,oilrig,aztec,airstrip}-s1-bones`; older
+  folders kept.
+- **Strict parity, five maps, session replay** (`world_parity --session`): 483,034 queries, **0 differences, 0 deferred**
+  (the 9,740 deferred in part 1 included); 1,789 studio hits, 960 with a hitgroup. The engine's bone calls match ours in
+  order; one extra call of ours on `de_airstrip` comes from the engine's cache being warm before the session.
+- **Found:**
+  - the shield rule drops the last of CS's 21 player hitboxes for every player without a shield (20 hulls), measured;
+  - the sphere test is skipped for slide boxes, and its "radius squared" is a sum of maxima;
+  - a part 1 bug the oracle could not see (a physent without any model must be skipped by `PM_PlayerTrace`), fixed;
+  - four more engine defects (4f, 5-8).
+- **Checks:** 37 crate tests (11 new on a synthetic studio model, 4 new unit tests); fuzz target extended (studio models, bones, clients,
+  movement queries); native and wasm32 equal on all 150 maps with studio entities (21,453 hitgroup answers); workspace
+  301 passed, 1 ignored; Clippy clean (host, i686, fuzz); hygiene clean.
+- **Next action: task 5, the engine core** (5a first: `docs/game-interface.md`, the native game interface from
+  measurement). It also takes the `csrs_pmove::World` adapter to `csrs-world`, and PVS/PAS.
+- **Machine state:** the five `-bones` recordings with `world-parity.md`; `private/s4/world/` (fuzz logs);
+  `fuzz/corpus/world_query` (gitignored); the spy rebuilt with `ffi_blend.rs`; no containers left running.
 
 Session 16, S4 task 4 part 1 (you accepted task 3 and asked for `csrs-world` in Rust, oracle first, studio hitboxes last):
 - **`crates/csrs-world`** (no `unsafe`, no I/O, no C types): hull walks, box hulls, movement callbacks, surface walk, entity

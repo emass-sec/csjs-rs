@@ -1,15 +1,46 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A digest of `csrs-world`'s answers on one map, the same code built natively and for wasm32-unknown-unknown.
 //! The map is loaded as the world; every inline model is placed as a brush entity, turned by random angles (so the
-//! `sinf`/`cosf` and matrix paths run), plus a few boxes; then a fixed pseudo-random list of queries of every kind
+//! `sinf`/`cosf` and matrix paths run), plus a few studio entities with a synthetic model of three hitboxes on
+//! bones a made-up `Bones` turns by the request's angles (half of them clients, half asking for hitbox traces);
+//! then a fixed pseudo-random list of queries of every kind
 //! (server traces on every hull, point contents, texture traces, movement traces for every `usehull`, position
 //! tests, model traces) is asked. The digest is FNV-1a 64 over the `Debug` text of every answer, errors included.
 use std::fmt::Write;
 
 use csrs_bsp::{LoadOptions, PlayerHulls};
-use csrs_world::consts::{movetype, solid, Features};
+use csrs_world::consts::{flags, movetype, solid, Features};
+use csrs_world::math::matrix_from_entity;
 use csrs_world::pm::{PhysEnt, PlayerHulls as PmHulls, PmWorld};
-use csrs_world::{Body, Map, ModelRef, SvWorld};
+use csrs_world::studio::{BoneMatrix, BoneRequest, Bones, Hitbox, Sequence, Studio, StudioModel, StudioRef, STUDIO_TRACE_HITBOX};
+use csrs_world::{Body, Error, Map, ModelRef, SvWorld};
+
+/// Three bones stacked along the entity's turned z axis, each also turned by its blend and controller bytes.
+struct Synth;
+impl Bones for Synth {
+    fn setup_bones(&mut self, q: &BoneRequest) -> Result<Vec<BoneMatrix>, Error> {
+        Ok((0..3)
+            .map(|i| {
+                let turn = [q.angles[0] + f32::from(q.blending[0]) * 0.25, q.angles[1] + f32::from(q.controller[i]) + q.frame, q.angles[2] + i as f32 * 10.0];
+                let up = [0.0, 0.0, 20.0 * i as f32 - 20.0];
+                let p = matrix_from_entity(q.angles, q.origin, 1.0);
+                let o = csrs_world::math::matrix_transform(&p, up);
+                let m = matrix_from_entity(turn, o, 1.0);
+                [m[0], m[1], m[2]]
+            })
+            .collect())
+    }
+}
+
+fn synth_model() -> StudioModel {
+    let hb = |bone, group, s: f32| Hitbox { bone, group, bbmin: [-s, -s, -10.0], bbmax: [s, s, 10.0] };
+    StudioModel {
+        flags: 0,
+        numbones: 3,
+        hitboxes: vec![hb(0, 6, 6.0), hb(1, 2, 9.0), hb(2, 1, 5.0)],
+        sequences: vec![Sequence { bbmin: [-16.0, -16.0, -36.0], bbmax: [16.0, 16.0, 36.0], blendstart: -90.0, blendend: 90.0 }],
+    }
+}
 
 const HULLS: PlayerHulls = PlayerHulls {
     mins: [[-16.0, -16.0, -36.0], [-16.0, -16.0, -18.0], [0.0; 3], [-32.0, -32.0, -32.0]],
@@ -17,13 +48,24 @@ const HULLS: PlayerHulls = PlayerHulls {
 };
 pub const QUERIES: u32 = 20_000;
 
-struct Fnv(u64, u64, u64);
+/// FNV-1a state, text length, error answers, answers with a hitgroup (a studio hitbox hit), and where the
+/// `Debug` writer is in `hitgroup`, `": "`, value (written in separate pieces).
+struct Fnv(u64, u64, u64, u64, u8);
 impl Write for Fnv {
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
         // `Debug` writes a variant's name in one piece: this counts the error answers.
         if s == "Err" {
             self.2 += 1;
         }
+        self.4 = match (self.4, s) {
+            (_, "hitgroup") => 1,
+            (1, ": ") => 2,
+            (2, v) => {
+                self.3 += u64::from(v != "0");
+                0
+            }
+            _ => 0,
+        };
         for &b in s.as_bytes() {
             self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
         }
@@ -56,19 +98,21 @@ impl Rng {
     }
 }
 
-/// (digest, length of the text hashed, error answers)
-pub fn digest(file: &[u8]) -> (u64, u64, u64) {
-    let mut h = Fnv(0xcbf2_9ce4_8422_2325, 0, 0);
+/// (digest, length of the text hashed, error answers, answers with a hitgroup)
+pub fn digest(file: &[u8]) -> (u64, u64, u64, u64) {
+    let mut h = Fnv(0xcbf2_9ce4_8422_2325, 0, 0, 0, 0);
     let bsp = match csrs_bsp::load(file, &LoadOptions { world: true, hulls: HULLS, entities: None }) {
         Ok(b) => b,
         Err(e) => {
             let _ = write!(h, "error {e:?}");
-            return (h.0, h.1, h.2);
+            return (h.0, h.1, h.2, h.3);
         }
     };
     let (lo, hi) = (bsp.models[0].mins, bsp.models[0].maxs);
     let nmodels = bsp.models.len();
     let mut w = SvWorld::new(Map::new(bsp));
+    w.clienttrace = 1.0;
+    w.studio = Studio { models: vec![synth_model()], bones: std::cell::RefCell::new(Box::new(Synth)), ..Studio::default() };
     let mut r = Rng(1);
     w.set_body(0, Some(Body { solid: solid::BSP, movetype: movetype::PUSH, model: Some(ModelRef::Brush(0)), ..Body::default() }));
     let mut pes = vec![PhysEnt { solid: solid::BSP, model: Some(ModelRef::Brush(0)), ..PhysEnt::default() }];
@@ -97,19 +141,28 @@ pub fn digest(file: &[u8]) -> (u64, u64, u64) {
         w.link(ent);
         ent += 1;
     }
-    for _ in 0..8 {
+    for k in 0..8u32 {
         let origin = r.point(lo, hi);
+        let st = StudioRef { id: 0, flags: if k & 1 == 0 { STUDIO_TRACE_HITBOX } else { 0 } };
+        let (angles, frame) = ([r.range(-30.0, 30.0), r.range(-180.0, 180.0), 0.0], r.range(0.0, 255.0));
         let b = Body {
             origin,
+            angles,
             mins: [-16.0, -16.0, -36.0],
             maxs: [16.0, 16.0, 36.0],
             absmin: [origin[0] - 17.0, origin[1] - 17.0, origin[2] - 37.0],
             absmax: [origin[0] + 17.0, origin[1] + 17.0, origin[2] + 37.0],
             size: [32.0, 32.0, 72.0],
             solid: solid::SLIDEBOX,
+            flags: if k & 2 == 0 { flags::CLIENT } else { 0 },
+            model: Some(ModelRef::Studio(st)),
+            frame,
+            controller: [r.below(256) as u8, 0x7F, 3, 0],
+            blending: [r.below(256) as u8, 0],
+            gamestate: (k >> 2) as i32 & 1,
             ..Body::default()
         };
-        pes.push(PhysEnt { origin, mins: b.mins, maxs: b.maxs, solid: solid::SLIDEBOX, ..PhysEnt::default() });
+        pes.push(PhysEnt { origin, angles, mins: b.mins, maxs: b.maxs, solid: solid::SLIDEBOX, studio: Some(st), frame, controller: b.controller, blending: b.blending, ..PhysEnt::default() });
         w.set_body(ent, Some(b));
         w.link(ent);
         ent += 1;
@@ -127,7 +180,7 @@ pub fn digest(file: &[u8]) -> (u64, u64, u64) {
             3 => write!(h, "{:?}", w.trace_model(a, b, r.below(4) as i32, r.below(ent), 0)),
             4 => write!(h, "{:?}", w.trace_texture(r.below(ent.min(nmodels as u32)), a, b)),
             _ => {
-                let pm = PmWorld { map: &w.map, hulls: &hulls, ents: &pes, usehull: [0, 1, 3][r.below(3) as usize], features: Features::default() };
+                let pm = PmWorld { map: &w.map, hulls: &hulls, ents: &pes, usehull: [0, 1, 2, 3][r.below(4) as usize], features: Features::default(), studio: Some(&w.studio) };
                 match k {
                     5 | 6 => write!(h, "{:?}", pm.player_trace(a, b, 0, -1)),
                     7 => write!(h, "{:?}", pm.test_player_position(a, a)),
@@ -136,7 +189,7 @@ pub fn digest(file: &[u8]) -> (u64, u64, u64) {
             }
         };
     }
-    (h.0, h.1, h.2)
+    (h.0, h.1, h.2, h.3)
 }
 
 /// For the wasm host: room for the file.

@@ -30,6 +30,60 @@ pub mod kind {
     /// edict snapshot and again after the last query (the queries must leave it unchanged). Added 2026-12;
     /// older streams lack it.
     pub const AREA_LINKS: u16 = 0x54;
+    /// One call of the game's `SV_StudioSetupBones` during a random-query session ([`BonesRec`]), written just before
+    /// the query whose engine call caused it, in `sv-random.bin` and in `pmove-random.bin` (inside the call, before the
+    /// `QUERY` chunk). Added 2026-12 (S4 task 4, part 2); older streams lack it, readers skip it.
+    pub const STUDIO_BONES: u16 = 0x56;
+}
+
+/// One `SV_StudioSetupBones` call: its arguments as the engine passed them, and the bone matrices the game wrote.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct BonesRec {
+    /// `model_t::name`.
+    pub model: Vec<u8>,
+    pub frame: f32,
+    pub sequence: i32,
+    pub angles: [f32; 3],
+    pub origin: [f32; 3],
+    pub controller: [u8; 4],
+    pub blending: [u8; 2],
+    pub ibone: i32,
+    /// The edict's index, -1 for none, -2 for a pointer outside the edict array.
+    pub edict: i32,
+    /// `numbones` 3x4 matrices, row by row (`float[3][4]`).
+    pub bones: Vec<f32>,
+}
+
+impl BonesRec {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut e = Enc::default();
+        e.str(Some(&self.model)).f32(self.frame).i32(self.sequence);
+        for x in self.angles.iter().chain(&self.origin) {
+            e.f32(*x);
+        }
+        e.bytes(&self.controller).bytes(&self.blending).i32(self.ibone).i32(self.edict);
+        e.u16((self.bones.len() / 12) as u16);
+        for x in &self.bones {
+            e.f32(*x);
+        }
+        e.0
+    }
+    pub fn decode(p: &[u8]) -> Option<BonesRec> {
+        let mut d = Dec(p);
+        let model = d.str()?.unwrap_or(&[]).to_vec();
+        let (frame, sequence) = (d.f32()?, d.i32()?);
+        let angles = [d.f32()?, d.f32()?, d.f32()?];
+        let origin = [d.f32()?, d.f32()?, d.f32()?];
+        let c = d.take(4)?;
+        let b = d.take(2)?;
+        let (ibone, edict) = (d.i32()?, d.i32()?);
+        let n = d.u16()? as usize;
+        let mut bones = Vec::with_capacity(n * 12);
+        for _ in 0..n * 12 {
+            bones.push(d.f32()?);
+        }
+        d.0.is_empty().then_some(BonesRec { model, frame, sequence, angles, origin, controller: [c[0], c[1], c[2], c[3]], blending: [b[0], b[1]], ibone, edict, bones })
+    }
 }
 
 /// One area node from an [`kind::AREA_LINKS`] chunk.
@@ -181,6 +235,8 @@ pub struct Contents {
     pub queries: Vec<SvQuery>,
     /// Every AREA_LINKS chunk, in stream order (two in a stream that has them: before and after the queries).
     pub areas: Vec<Vec<AreaNodeRec>>,
+    /// STUDIO_BONES records by the ordinal of the query they precede (the query whose engine call made them).
+    pub bones: std::collections::BTreeMap<u32, Vec<BonesRec>>,
 }
 
 pub fn read(stream: &[u8]) -> Result<Contents, String> {
@@ -199,6 +255,10 @@ pub fn read(stream: &[u8]) -> Result<Contents, String> {
             kind::STREAM_INFO => c.info.extend(String::from_utf8_lossy(p).lines().map(String::from)),
             kind::EDICT => c.edicts.push(EdictRec::decode(p).ok_or("bad EDICT chunk")?),
             kind::AREA_LINKS => c.areas.push(decode_area(p).ok_or("bad AREA_LINKS chunk")?),
+            kind::STUDIO_BONES => {
+                let b = BonesRec::decode(p).ok_or("bad STUDIO_BONES chunk")?;
+                c.bones.entry(c.queries.len() as u32).or_default().push(b);
+            }
             kind::SV_QUERY => {
                 let q = SvQuery::decode(p).ok_or("bad SV_QUERY chunk")?;
                 if q.ordinal as usize != c.queries.len() {
@@ -284,9 +344,12 @@ mod tests {
         chunk(&mut s, kind::SV_QUERY, &q.encode());
         let area = vec![AreaNodeRec { axis: 0, dist: 1.5, children: [1, -1], lists: [vec![], vec![4, 2], vec![9]] }];
         chunk(&mut s, kind::AREA_LINKS, &encode_area(&area));
+        let bones = BonesRec { model: b"models/player.mdl".to_vec(), frame: 1.5, sequence: 4, angles: [1.0, 2.0, 3.0], origin: [4.0; 3], controller: [1, 2, 3, 4], blending: [5, 6], ibone: -1, edict: 2, bones: vec![0.25; 24] };
+        chunk(&mut s, kind::STUDIO_BONES, &bones.encode());
         chunk(&mut s, 0x7777, b"unknown kinds are skipped");
         let c = read(&s).unwrap();
         assert_eq!(c.areas, vec![area]);
+        assert_eq!(c.bones.get(&1), Some(&vec![bones]), "attached to the query that follows");
         assert_eq!(c.info, vec!["format=1", "map=test"]);
         assert_eq!(c.edicts, vec![e]);
         assert_eq!(c.queries, vec![q]);

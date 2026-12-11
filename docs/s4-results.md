@@ -1,8 +1,8 @@
 # S4 results: a Rust engine that hosts the unmodified ReGameDLL
 
 Status: **in progress** (started 2026-12-11, session 14, D20; native game interface added by D21). Done: tasks 1, 2 (2a-2d)
-and 3 (3a-3d, `csrs-text` and `csrs-bsp`), task 4 part 1 (`csrs-world` without studio hitboxes). Next: task 4 part 2,
-studio hitboxes. Plan: `BUILD-PLAN.md`, stage S4.
+and 3 (3a-3d, `csrs-text` and `csrs-bsp`), and task 4 (`csrs-world`, the collision and world queries, studio hitboxes
+included). Next: task 5, the engine core. Plan: `BUILD-PLAN.md`, stage S4.
 Claim tags: **verified** (read in code, ran, measured), **inherited**, **inferred**.
 
 ## Approach (D20)
@@ -224,6 +224,8 @@ anything.
   - Chunks as in v2: `STREAM_INFO`, then one `EDICT` per entity in use (index, serial number, classname, model,
     raw i386 `entvars_t`), then `SV_QUERY` (ordinal, kind, arguments, result).
   - A `TraceResult` is recorded raw (56 bytes), with `pHit` replaced by the hit edict's index (-1 for null).
+  - Added in task 4: `AREA_LINKS` (`0x54`, the engine's area tree and link lists) and `STUDIO_BONES` (`0x56`, every
+    bone setup the engine asked the game for, with its arguments and matrices; in `pmove-random.bin` too). See 4b, 4g.
 - **`pmove-random.bin`**: the pmove callbacks (`PM_PlayerTrace`, `PM_PointContents`, `PM_TestPlayerPosition`), as a
   v2 stream.
   - Asked in the engine's `playermove_t` as the last live `PM_Move` left it, with `usehull` 0-3 in turn.
@@ -479,8 +481,8 @@ Every non-equivalent mutant is now caught.
 for the server), and whoever owns the edicts (task 5) fills them in. Every walk is index-checked and bounded; where the
 engine would crash, loop or stop the server, the crate returns an `Error` instead (below, "Legacy engine defects").
 
-**Status, part 1 (2026-12-11):** everything except studio hitboxes is done and checked bit for bit. Studio hitbox
-traces return `Error::Unsupported` and are counted as deferred; they are part 2 (below, "Next").
+**Status (2026-12-11): done.** Part 1 (everything but studio hitboxes) and part 2 (studio hitboxes, 4g) are checked bit
+for bit against the SSE2 engine. The bones themselves are the game's: `csrs-world` takes them through a trait.
 
 ### 4a. What is ported [verified, by reading the engine and by the parity runs]
 
@@ -493,10 +495,14 @@ traces return `Error::Unsupported` and are counted as deferred; they are part 2 
 | area tree: `SV_CreateAreaNode`, link and unlink (`sv_world.c:401-693`) | `area.rs` | lists kept in the engine's order (append at the tail, relink moves to the tail) |
 | `SV_HullForBsp`, `SV_HullForEntity`, `SV_ClipMoveToEntity`, `SV_ClipToEntity`, `SV_ClipToLinks`, `SV_Move`, `World_MoveBounds`, `World_CombineTraces` | `sv.rs` | group masks, owner rules, `MONSTERCLIP`, `NOMONSTERS`, `ignoretrans`, missile box |
 | `SV_PointContents` with `SV_WaterLinks`; `pfnTraceLine`, `pfnTraceHull`, `pfnTraceModel`, `pfnTraceTexture`, `pfnPointContents` | `sv.rs` | each wrapper's own rule (`TraceLine` reports the world for no hit; `TraceModel` clips a brush model as a pusher) |
+| `Mod_HullForStudio`, `Mod_SetStudioHullPlane`, the studio cache, `Mod_HitgroupForStudioHull` (`mod_studio.c:205-433`) | `studio.rs` | part 2; the engine's studio globals kept as one state shared by movement and server; bones through the `Bones` trait |
+| `SV_HullForStudioModel`, `SV_StudioPlayerBlend`, `SV_CheckSphereIntersection`, the hitbox loop of `SV_ClipMoveToEntity` | `sv.rs` | part 2 |
+| `PM_HullForStudio`, `PM_AllowHitBoxTrace`, the hitbox loops of `PM_PlayerTraceExt` and `PM_TestPlayerPosition` | `pm.rs` | part 2 |
+| the subset of a `.mdl` the world reads (header flags, bone count, hitboxes, sequence boxes and blend ranges) | `studio.rs` | `StudioModel::parse`, every table bounds-checked |
 
 Engine configuration as for `cstrike` [verified in source]: no `ENGINE_PHYS_PUSHER_EXT`, no `QUAKE_COMPATIBLE`;
 `FWORLD_SKYSPHERE` never set on a dedicated server; `sv_clienttrace` 1. ReGameDLL exports no `ShouldCollide` and no
-physics interface (`dlls/cbase.cpp:57-64`), so no world query calls game code, apart from the studio bones of part 2.
+physics interface (`dlls/cbase.cpp:57-64`), so no world query calls game code, apart from the studio bones (4g).
 
 ### 4b. The oracle, extended: the engine's area links [verified, ran]
 
@@ -547,7 +553,9 @@ Also run: the old `-s1` streams without `AREA_LINKS` (edict-order linking) still
   out); zero-length moves; every hull, the out-of-range hull number; the box hull's half-open faces; `NOMONSTERS` and the
   passed entity; a brush entity offset by its origin; a rolled and a yawed brush model; `TraceModel` on a non-solid brush
   entity; water links; `TraceTexture`; the engine's fatal errors as `Err`; link-order ties both ways. Unit tests: area
-  tree shape and order, box hull, malformed hulls, shared nodes, NaN. 22 tests in the crate.
+  tree shape and order, box hull, malformed hulls, shared nodes, NaN. Part 2 added `tests/studio.rs` (11 tests, 4g) and
+  unit tests for the studio planes, cache, shield rule, `.mdl` parsing, the player blend and the sphere test: 37 tests in
+  the crate.
 - **Depth and work bounds, measured on all 150 maps of the game data** (the parity tool's `deepest`): the deepest clip
   path is 199 nodes (`rocket_frenzy`); the walkers allow 1,024 (and never more than the node count). Four Half-Life maps
   (`contamination`, `disposal`, `pool_party`, `rocket_frenzy`) **share clip nodes between paths**: their graphs are not
@@ -564,7 +572,7 @@ Also run: the old `-s1` streams without `AREA_LINKS` (edict-order linking) still
   22, with every inline model placed as a brush entity (half of them turned) and 20,000 queries of every kind per map,
   **the answers equal the native build's on all 150 maps** (3,000,000 answers, 150 distinct digests). The 1.2 % that
   are refusals are equal too.
-- **Clippy** clean (host, i686, fuzz); hygiene clean; workspace tests 286 passed, 1 ignored.
+- **Clippy** clean (host, i686, fuzz); hygiene clean; workspace tests 286 passed, 1 ignored (part 1; part 2 in 4g).
 
 ### 4e. Required behaviour that looks odd (kept, tested)
 
@@ -588,6 +596,40 @@ These are what the engine does on valid data; the client and the game library se
 9. **Model names are case-insensitive** (the engine's file system): `de_airstrip` names `models/PG-150.mdl` for the file
    `models/pg-150.mdl`. The parity tool resolves names the same way.
 
+Studio hitboxes (part 2):
+
+10. **Which traces use hitboxes.** On the server: when the model has `STUDIO_TRACE_HITBOX`, or the move has no size and no
+    `FTRACE_SIMPLEBOX` (a line). A client then needs `sv_clienttrace` (0 means its box), and its hitboxes are widened by
+    `sv_clienttrace` x 0.5 on every axis instead of by the trace's size. In movement: the model's flag or `usehull` 2,
+    unless `PM_STUDIO_BOX`. The trace is not offset: the box's centre is traced against widened planes.
+11. **Each plane is widened by `DotProductFabs(normal, half size)`**, so a turned bone widens its box by more than the
+    half size on the turned axes (`Mod_SetStudioHullPlane`).
+12. **A client's bones use the engine's blend, not the entity's.** `SV_StudioPlayerBlend` truncates `pitch x 3` to an
+    integer, compares it with the sequence's first blend range, gives 0, 255 or a scaled value (127 if the range is
+    under 0.1), and leaves the pitch 0 inside the range. Controllers are all 0x7F. The pitch reaches the game negated.
+    The float-to-int conversions follow the SSE2 reference (`cvttss2si`: `INT_MIN` for a NaN or an out-of-range value,
+    where C leaves it undefined), so a NaN pitch blends as "below the range".
+13. **The client sphere test is not a sphere of the sequence box.** It applies to clients that are not
+    `SOLID_SLIDEBOX` (`sv_world.c:1138`; live players are slide boxes, so it rarely runs). Its "squared radius" is the sum
+    over the axes of the larger `|bound|`, not a sum of squares (`sv_world.c:107-139`); a 32 x 32 x 72 sequence box gives
+    a radius of about 10. A line through the box but outside that radius skips the client. A NaN counts as an
+    intersection.
+14. **One hitbox is a plain trace**: no hitgroup. Two or more: the first, any solid one or a nearer one replaces the
+    result (a result that started solid stays so), and the hitgroup is the last replacing hitbox's.
+15. **No hitbox left** (one hitbox and the shield rule, item 17): the server keeps the initial trace, all solid with
+    fraction 1, and reads hitgroup slot 0. The movement code clears `allsolid` instead.
+16. **The studio cache.** 16 entries, cleared when the hulls it holds would reach 128; keyed by model, frame, sequence,
+    angles, origin, size, controllers and blending, compared with `==`. Movement and server share it. A hit returns
+    planes without asking the game, so the game sees fewer bone setups than traces.
+17. **The shield rule** (`mod_studio.c:413-425`, "CS stuff"): for an entity with `gamestate == 1` (ReGameDLL: a player
+    without a shield), hitbox 21 is skipped and the count drops by one. CS player models have 21 hitboxes (0-20), so
+    there is no hitbox 21 to skip, and the rule **drops the last hitbox, 20**, for every player without a shield.
+    Measured on the five sessions: all 10 player snapshots had `gamestate` 1, and the engine's answers equal ours,
+    computed with 20 hulls. Movement traces pass no entity and use all 21.
+18. **A physent with neither a brush nor a studio model is skipped by `PM_PlayerTrace` but tested as a box by
+    `PM_TestPlayerPosition`** (`pm_trace.c:375-394`, `:567-575`). Part 1 traced it as a box. No recording has such a
+    physent, so the oracle could not see it; found while porting part 2, fixed and tested.
+
 ### 4f. Legacy engine defects (not reproduced; documented separately)
 
 Inputs on which the engine would hang, crash or read out of bounds. `csrs-world` returns an `Error` instead; none of
@@ -601,21 +643,90 @@ them can occur on the recorded maps, and none changes an answer on valid data.
 3. **`Host_Error` cases** (the engine stops the server): a node number outside the hull's range
    (`PM_RecursiveHullCheck: bad node number`), `SOLID_BSP` without `MOVETYPE_PUSH`/`PUSHSTEP`, `SOLID_BSP` with a model
    that is not a brush model, a trigger in the clipping list. Returned as `Error::Host` with the engine's message.
-4. **`SOLID_CUSTOM`**, `SOLID_PORTAL`'s CSG and the client sphere test against a studio sequence are not ported: no
-   entity on the recorded maps uses the first two (ReGameDLL has no physics interface), and the third is part 2.
-   `Error::Unsupported`, counted as refused if ever met.
+4. **`SOLID_CUSTOM`** and `SOLID_PORTAL`'s CSG are not ported: no entity on the recorded maps uses them (ReGameDLL has
+   no physics interface). `Error::Unsupported`, counted as refused if ever met.
 
-### 4g. Next (part 2): studio hitboxes
+Studio hitboxes (part 2):
 
-ReGameDLL computes the bones (`Server_GetBlendingInterface`, `dlls/animation.cpp:527`). Its `SV_StudioSetupBones`
-reads **private player state**: blending from the player's pitch and yaw, the gait sequence and the gait yaw
-(`animation.cpp:1054-1055`, `:1147`, `:1180`; `player.cpp:9193-9233`). So bone setup is game logic. It cannot live in
-`csrs-world`, which takes bones from the game through a trait. The engine side stays in `csrs-world`: `Mod_HullForStudio`
-(`mod_studio.c:371-433`) with its bone cache, `SV_HullForStudioModel`, the hitbox loops in `SV_ClipMoveToEntity` and
-`PM_PlayerTraceExt`, and `SV_CheckSphereIntersection`. The oracle records the game's bone matrices per call, so the
-engine side can be checked bit for bit whatever precision the game library was built with. Already seen in the source
-and to be classified there: with `gamestate == 1` (a player without a shield), hitbox 21 is skipped and the count drops
-by one. The skipped hull keeps the previous call's planes, and the bone cache is keyed without `gamestate`.
+5. **A client's sequence is not range-checked** in `SV_HullForStudioModel` (`sv_world.c:330`, before
+   `SV_StudioPlayerBlend`): an out-of-range sequence reads past the table. `Error::Malformed`. (The sphere test clamps
+   it to 0 first; that is kept.)
+6. **The skipped hitbox keeps stale planes.** With the shield rule on a model that does have a hitbox 21, slot 21 keeps
+   whatever planes and hitgroup the previous call left there, and since the count drops by one, the last hitbox is the
+   one that is never traced. With CS's 21-hitbox player models only the second half happens (item 17 above). Ported as is
+   (it is the behaviour on valid data); listed here because it is an engine bug, not a design.
+7. **The cache key holds neither the entity nor `gamestate`.** An entry built for a player without a shield (20 hulls)
+   is served to any later request with the same key, a movement trace included, and the reverse. On the recorded
+   sessions the keys never met (the movement and server sizes differ), but a native game must not depend on it.
+8. **The engine trusts the game's bones and the model**: a hitbox on a bone the game did not set up, more than 128
+   hitboxes, or a table outside the file read out of bounds. `StudioModel::parse` and the hull builder refuse them
+   (`Error::Malformed`).
 
-Not part of task 4: the adapter from `csrs_pmove::World` (C `playermove_t`, raw model pointers) to `csrs-world`, which
-belongs to the engine core (task 5).
+### 4g. Part 2: studio hitboxes [verified, ran]
+
+**Design.** ReGameDLL computes the bones (`Server_GetBlendingInterface`, `dlls/animation.cpp:527`). Its
+`SV_StudioSetupBones` reads **private player state**: blending from the player's pitch and yaw, the gait sequence and
+the gait yaw (`animation.cpp:1054-1055`, `:1147`, `:1180`; `player.cpp:9193-9233`). So bone setup is game logic and
+stays out of `csrs-world`, which asks for bones through a trait, `studio::Bones` (one call per cache miss, with the
+engine's arguments: model, frame, sequence, angles with the pitch negated, origin, controllers, blending, bone -1 and
+the entity). The engine side is in `csrs-world`:
+- `studio::StudioHulls`: `Mod_HullForStudio` with the engine's globals (planes, hitgroups, cache) as one state;
+- `studio::Studio`: models, that state and the bone source, owned by the server world and lent to movement queries
+  (`PmWorld::studio`), as the engine's globals are shared;
+- the server's `SV_HullForStudioModel` with the client blend and sphere test, and the movement hitbox paths.
+
+ReGameDLL keeps its bones behind the C adapter (task 5); a native game implements `Bones` itself.
+
+**The oracle: the game's bones per call.** A new spy module (`crates/csrs-spy/src/ffi_blend.rs`) exports
+`Server_GetBlendingInterface`, forwards it to ReGameDLL's and wraps the returned `SV_StudioSetupBones`. While the random
+queries run, each call is recorded after the game returns: its arguments, the entity's index and the model's bone
+matrices. Chunk `STUDIO_BONES` (`0x56`, `wqr.rs`), written before the query that caused it, in `sv-random.bin` and
+`pmove-random.bin`. New recordings (same command as 4b, old folders kept): `wq-{dust2,nuke,oilrig,aztec,airstrip}-s1-bones`,
+same query counts. The engine's bones are then the game's, bit for bit, whatever precision ReGameDLL was built with.
+
+**Replay.** `world_parity --session <dir>` runs a session's server stream, then its movement stream, with one shared
+`Studio`, in the order the spy asked them, so the cache sees what the engine's saw. The bone source looks up the
+recorded matrices by the request's full key (model, every argument by bits, entity). No frame runs during the queries,
+so the game's private state is constant and a key fixes the bones. `.mdl` files are read from the game data (`--game`).
+
+**Results** (five maps, every query of both streams, movement coverage streams as before):
+
+| Map | Compared | Different | Deferred | Bone setups: engine / ours |
+|---|---:|---:|---:|---:|
+| `de_dust2` | 131,498 | **0** | 0 | 3 / 3 |
+| `de_nuke` | 87,115 | **0** | 0 | 2 / 2 |
+| `as_oilrig` | 70,718 | **0** | 0 | 3 / 3 |
+| `de_aztec` | 105,417 | **0** | 0 | 9 / 9 |
+| `de_airstrip` | 88,286 | **0** | 0 | 44 / 45 |
+| **total** | **483,034** | **0** | **0** | 61 / 62 |
+
+- The 9,740 queries deferred in part 1 are all compared now and all equal. Among the server traces: 1,789 hits on a
+  studio entity, 960 of them with a hitgroup.
+- **Bone setups in order.** Besides the answers, the tool checks that the engine's bone calls are ours, in order. The
+  one extra call on `de_airstrip` is explained: the engine's cache is cleared only at a map change and was warm when the
+  session began, so the engine had that key cached and we did not. The check accepts an extra call only for a key the
+  engine had not asked for earlier in the session. A sweep of every possible initial cache fill (0-127 hulls) did not
+  remove the extra call, which rules out a different clear moment. The spy cannot clear the engine's cache: the
+  function is not exported.
+- Bone setups are few because of the cache: the bots stand still, so one setup per player and size serves thousands of
+  traces.
+
+**Tests.**
+- `tests/studio.rs` (11 tests, synthetic model on the minimal map): nearest hitbox and its group; between boxes; boxes
+  for sized traces; `STUDIO_TRACE_HITBOX` widening; the cache (hit, pitch negation, cache off); clients with and
+  without `sv_clienttrace` and the engine's blend; the sphere quirk (a `SOLID_BBOX` client, and a slide box that is not
+  tested); the shield rule; no hitbox left; no bone source;
+  movement with `usehull` 2, `PM_STUDIO_BOX`, `PM_STUDIO_IGNORE` and the position test; the model-less physent (4e, 18);
+  malformed bones and an out-of-range client sequence.
+- **Fuzzing:** `world_query` now also builds a studio model, bones (NaN included, sometimes too few) and studio entities
+  (clients too) from the input, runs movement traces and position tests, and feeds the input to `StudioModel::parse`.
+  A 600 s run: 3,008,781 inputs, no crash, no timeout; then, after the last code change (`c_int`, 4e item 12), a
+  120 s run on the final code that first replays the whole corpus: 615,022 inputs, clean. Logs in `private/s4/world/`.
+- **wasm32:** `experiments/world-wasm` places eight studio entities with a synthetic three-hitbox model and bones made
+  from the request (half clients, half with `STUDIO_TRACE_HITBOX`, half without a shield) and asks movement queries with
+  every `usehull`. **Native and wasm32 answers are equal on all 150 maps** (150 distinct digests); 21,453 answers carry a
+  hitgroup.
+- Workspace tests 301 passed, 1 ignored; Clippy clean (host, i686, fuzz); hygiene clean.
+
+Not part of task 4, though the plan's crate table lists them under `csrs-world`: the adapter from `csrs_pmove::World`
+(C `playermove_t`, raw model pointers) to `csrs-world`, and PVS/PAS. Both serve the engine core and belong to task 5.

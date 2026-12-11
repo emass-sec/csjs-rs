@@ -82,6 +82,9 @@ impl Asker {
         }
     }
     fn push(&mut self, kind: SvKind, args: Enc, result: Vec<u8>) {
+        for b in crate::ffi_blend::take_pending() {
+            pmq::chunk(&mut self.out, wqr::kind::STUDIO_BONES, &b.encode());
+        }
         let q = SvQuery { ordinal: self.next, kind, args: args.0, result };
         pmq::chunk(&mut self.out, wqr::kind::SV_QUERY, &q.encode());
         self.next += 1;
@@ -297,6 +300,7 @@ pub unsafe fn run(out: &Path) -> Option<String> {
     );
     pmq::chunk(&mut a.out, kind::STREAM_INFO, info.as_bytes());
     let ents = snapshot(&mut a, g);
+    crate::ffi_blend::set_recording(true, a.edict(0) as usize);
     let area_before = area_links();
     if let Some(nodes) = &area_before {
         pmq::chunk(&mut a.out, kind::AREA_LINKS, &wqr::encode_area(nodes));
@@ -389,6 +393,7 @@ pub unsafe fn run(out: &Path) -> Option<String> {
         return Some(format!("wq-random: {}: {e}", sv_path.display()));
     }
     let pm_msg = pmove_queries(out, &free, &hits, &mut r, n);
+    crate::ffi_blend::set_recording(false, 0);
     let k = a.per_kind;
     Some(format!(
         "wq-random: {} queries in sv-random.bin ({} entities; {} free points from {probes} probes): TraceLine {}, TraceHull {}, PointContents {}, TraceModel {}, TraceTexture {}; {area_msg}; {pm_msg}",

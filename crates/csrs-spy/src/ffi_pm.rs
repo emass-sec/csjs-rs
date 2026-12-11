@@ -260,6 +260,10 @@ fn leave(t: Option<(u32, u8, i32)>, f: Fn, args: Enc, result: Enc) {
         if let Some(c) = g.as_mut() {
             c.depth = c.depth.saturating_sub(1);
             c.queries += 1;
+            // Studio bone records the engine's answer caused (random-query sessions only; `ffi_blend`).
+            for b in crate::ffi_blend::take_pending() {
+                pmq::chunk(&mut c.buf, crate::wqr::kind::STUDIO_BONES, &b.encode());
+            }
             pmq::chunk(&mut c.buf, kind::QUERY, &q.encode());
         }
     }
