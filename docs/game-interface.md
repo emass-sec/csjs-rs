@@ -1,0 +1,846 @@
+# The native game interface (`csrs-game`): design from measurement
+
+S4 task 5a (D21). Status: **design for architectural review, 2026-12-11.** Nothing here is implemented except the
+throwaway spike in `experiments/game-interface-spike/` (section 10). Tasks 5b and later start only after review.
+
+Claim tags: **verified** (read in code, ran, measured), **inherited** (from the wasm study), **inferred** (a design
+conclusion or a reading not yet tested). Code blocks are **sketches for review**, not the final API: their job is to make
+ownership and borrowing concrete enough to criticise.
+
+Contents:
+1. What this decides, in one page
+2. Inputs
+3. What the engine and ReGameDLL actually do (requirements from measurement)
+4. Principles
+5. Ownership: who holds which state
+6. Entity handles, lifetime and stale references
+7. Borrowing and re-entry
+8. Engine services (game to engine)
+9. Game events (engine to game)
+10. The spike: one engine core, two kinds of game
+11. `csrs-gamedll`: translating between the native interface and ReGameDLL
+12. `csrs-game-synth`: native Rust execution without ReGameDLL
+13. Changes this needs in existing crates
+14. Task 5 implementation steps, refined (PVS/PAS and the `csrs_pmove::World` adapter placed)
+15. Decisions for review
+16. Open coverage items carried forward
+
+---
+
+## 1. What this decides, in one page
+
+The C interface is 159 engine functions, 50 game functions and 5 newer ones, plus `globalvars_t`, `playermove_t` and the
+blending interface. The native interface is **not** a translation of those tables. It is shaped by what the measured
+sessions use and by Rust's ownership rules:
+
+1. **One engine core, generic over where entity fields live** (`EntityStore`). A native game's entity fields are typed Rust
+   records in a `Vec` owned by the engine. ReGameDLL's are the C `entvars_t` in edict memory owned by `csrs-gamedll`,
+   where ReGameDLL writes them directly. Either way there is **exactly one authoritative copy**, and the engine reads it
+   where it lives. The spike shows the same engine code driving both kinds of game to the same state and the same call
+   structure (section 10) [verified, ran].
+2. **Entity state is split by owner** (section 5):
+   - the shared fields: the store;
+   - slot bookkeeping (free flag, serial, free time, area links, visibility leafs): the engine;
+   - private game state: the game;
+   - resources and simulation state: the engine;
+   - per-client network frames: the engine, derived and never written back.
+3. **Stable handles** `EntityId { index, serial }`. The index is also the protocol's entity number. The serial is the
+   engine's `serialnumber`, bumped on free. A stale handle never resolves. The engine's slot reuse rule is kept
+   (section 6).
+4. **Three kinds of engine-to-game call** (section 7):
+   - *events*, at the engine's top level, with the game's `&mut self`;
+   - *hook data*, which the engine evaluates itself during its own services, so no game code runs nested: a per-entity
+     abs-box rule, published bone inputs;
+   - *notifications*, delivered later at top level (an entity freed by the engine).
+
+   A native game is therefore never re-entered while one of its callbacks runs. That is the measured shape
+   `SetOrigin > SetAbsBox`, `RemoveEntity > OnFreeEntPrivateData`, `TraceLine > SetupBones`, redesigned. ReGameDLL keeps
+   the nested C calls through the adapter, where they are measured and needed.
+5. **Globals become parameters.** `globalvars_t` is an input and output channel today (time, the trace of a touch,
+   `v_forward`, `trace_flags`). Natively these become arguments and return values; the adapter projects them into the C
+   globals at single choke points.
+6. **Typed services** for collision, resources, sounds, messages, time, randomness, cvars, commands, clients and
+   visibility (section 8). Each maps onto measured C slots. 77 of the 159 slots were ever called; 4 of them are index
+   conversions that disappear natively.
+7. **`csrs-game` knows nothing of the C ABI, the OS or the transport.** It depends only on pure Rust crates.
+   `csrs-gamedll` is the one place with `unsafe`, edict memory, `string_t`, `dlopen` and the 159-slot table (section 11).
+8. **`csrs-game-synth`** proves the interface in native Rust, without any C, on native and `wasm32-unknown-unknown`, before
+   the adapter exists (section 12).
+
+---
+
+## 2. Inputs
+
+All local, read or run on 2026-12-11 [verified]:
+- **Census**, the S0.5 browser session `session4` (`docs/s05-results.md`): 75 of 159 engine slots used, 1.1 M calls,
+  covering map load, three rounds and disconnects.
+- **Call logs** (`docs/calllog-format.md`, `docs/s4-results.md` task 2b): `calllog-dust2-v3` (54,063 lines, 864 frames,
+  66 slots) and `calllog-oilrig-v3` (33,966 lines, 965 frames, 67 slots). The union of the three runs is **77 slots**:
+  the census's 75, plus `EmitAmbientSound` and `ModelFrames` on `as_oilrig`.
+- **Nesting analysis** of the two call logs (scripts in the session scratch space; results below). It finds, for every
+  game function, the stack it was called from, and for every re-entrant call what it called in turn.
+- **Engine source** (`~/code/csjs/game/engine`, read-only): the frame (`sv_main.c`), physics (`sv_phys.c`), edicts
+  (`sv_game.c`), linking (`sv_world.c`), commands (`sv_pmove.c`), the client frame (`sv_frame.c`), studio
+  (`mod_studio.c`), visibility (`mod_bmodel.c`).
+- **ReGameDLL source** (`~/code/csjs/game/cs16-client/3rdparty/ReGameDLL_CS/regamedll`, read-only), for what its
+  callbacks do.
+- **Task 4** (`csrs-world`, `docs/s4-results.md` 4a-4g): the collision API that the services wrap, and the `Bones` trait.
+- **Existing crates:**
+  - `csrs-pmove`, its `World` trait (`crates/csrs-pmove/src/world.rs:40-66`);
+  - `csrs-abi`, the C layouts;
+  - `csrs-game-thin`, the S1 Rust game behind the C ABI;
+  - `experiments/rust-gamedll-stub`.
+
+---
+
+## 3. What the engine and ReGameDLL actually do (requirements from measurement)
+
+### 3.1 Calls each way
+
+Engine to game: **29 of the 55 game functions** ran in the two call logs [verified]:
+- `GetGameDescription`, `GameInit`, `GetHullBounds`, `PM_Init`, `RegisterEncoders`, `ResetGlobalState`;
+- `KeyValue`, `Spawn`, `CreateBaseline`, `CreateInstancedBaselines`, `ServerActivate`, `StartFrame`;
+- `ClientConnect`, `ClientPutInServer`, `ClientUserInfoChanged`, `ClientCommand`;
+- `CmdStart`, `PlayerPreThink`, `AllowLagCompensation`, `PM_Move`, `PlayerPostThink`, `CmdEnd`;
+- `SetAbsBox`, `Touch`, `Think`, `Use`;
+- `ServerDeactivate`, `OnFreeEntPrivateData`, `GameShutdown`.
+
+The browser sessions add the per-client network path, which fake clients skip (`docs/s4-results.md`, 2b coverage):
+`SetupVisibility`, `AddToFullPack`, `UpdateClientData`, `GetWeaponData`, `ClientDisconnect`. Separately, the
+blending interface's `SV_StudioSetupBones` runs during hitbox traces (`mod_studio.c:400`, task 4g).
+
+ReGameDLL leaves `ShouldCollide`, `CvarValue` and `CvarValue2` null (`dlls/cbase.cpp:57-64`). It exports no
+`Server_GetPhysicsInterface` (grep of `dlls/`, no match) [verified].
+
+Game to engine: the 77 slots group into these services [verified counts: `session4`, then the call logs]:
+
+| Service | Slots (calls in `session4`) |
+|---|---|
+| Index conversions (C only) | `IndexOfEdict` 285,027, `PEntityOfEntIndex` 225,054, `EntOffsetOfPEntity` 93,966, `PEntityOfEntOffset` 9 |
+| Entities | `CreateNamedEntity` 63, `RemoveEntity` 72, `PvAllocEntPrivateData` 166, `SetModel` 114, `SetSize` 122, `SetOrigin` 85, `DropToFloor` 2, `FindEntityByString` 89, `FindEntityInSphere` 28, `SetView` 10 |
+| Collision | `TraceLine` 2,004, `TraceTexture` 180 (and in 2c: `TraceHull`, `TraceModel`, `PointContents`) |
+| Visibility | `CheckVisibility` 228,085, `SetFatPVS` 6,930, `SetFatPAS` 6,930 |
+| Resources | `GetModelPtr` 70,945, `ModelIndex` 13,949, `PrecacheSound` 431, `PrecacheModel` 238, `PrecacheEvent` 37, `PrecacheGeneric` 5, `DecalIndex` 42, `ModelFrames` (`as_oilrig`), `LoadFileForMe` 8, `FreeFile` 5, `GetGameDir` 1 |
+| Sound, events, light | `EmitSound` 155, `EmitAmbientSound` (`as_oilrig`), `PlaybackEvent` 95, `LightStyle` 14 |
+| Messages | `MessageBegin`/`MessageEnd` 1,403 each, `RegUserMsg` 84, `WriteByte`/`Char`/`Short`/`Long`/`Coord`/`String` 3,176 together |
+| Strings | `AllocString` 202 |
+| Cvars | `CVarGetFloat` 10,949, `CVarRegister` 127, `CVarGetPointer` 13, `CVarSetFloat` 21, `CVarSetString` 11, `CVarGetString` 6 |
+| Commands | `AddServerCommand` 5, `ServerCommand` 2, `ServerExecute` 2, `Cmd_Argv` 46, `Cmd_Argc` 10 |
+| Clients | `GetPhysicsInfoString` 6,930, `Voice_SetClientListening` 5,852, `InfoKeyValue` 36, `CanSkipPlayer` 32, `SetPhysicsKeyValue` 20, `GetInfoKeyBuffer` 17, `GetPlayerUserId` 13, `GetPlayerAuthId` 11, `SetClientKeyValue` 4, `SetClientMaxspeed` 2, `SetKeyValue` 1, `ForceUnmodified` 63 |
+| Math | `MakeVectors` 21,287, `VecToAngles` 4 |
+| Randomness | `RandomLong` 51,723, `RandomFloat` 15 |
+| Environment, logging | `IsCareerMatch` 70,815, `IsDedicatedServer` 5, `CheckParm` 1, `ServerPrint` 1, `AlertMessage` 117 |
+| Delta | `DeltaAddEncoder` 3 |
+
+Three observations shape the design:
+- **The heaviest calls are C artefacts.** Index conversions are 54 % of all calls. `IsCareerMatch` is a constant
+  question (always false). `GetModelPtr` returns the engine's raw studio header so that the game can read it. A
+  native interface has handles and typed model data, so none of these exists there [inferred from the counts].
+- **`CheckVisibility` is the hot path of the network frame** (228,085 calls), inside `AddToFullPack`. PVS has to be fast
+  and exact.
+- **`RandomLong` sits inside per-frame player code** (5,306 calls inside `PlayerPostThink` on `de_dust2`). The engine's
+  random stream is part of the game's observable behaviour.
+
+### 3.2 Callback nesting and re-entry [verified, both call logs]
+
+Every game callback that ran while a game-to-engine call was still active, with counts on `de_dust2` / `as_oilrig`:
+
+| Stack (outermost first) | `de_dust2` | `as_oilrig` |
+|---|---:|---:|
+| `Spawn > RemoveEntity > OnFreeEntPrivateData` | 60 | 52 |
+| `Spawn > SetModel > SetAbsBox` | 42 | 51 |
+| `Spawn > SetOrigin > SetAbsBox` | 0 | 15 |
+| `PlayerPreThink > SetSize / SetOrigin / SetModel > SetAbsBox` | 19 | 8 |
+| `CmdEnd > SetSize > SetAbsBox` | 9 | 0 |
+| `ClientPutInServer > SetModel / SetOrigin / SetSize > SetAbsBox` | 10 | 4 |
+| `ClientCommand > SetModel / SetSize > SetAbsBox` | 5 | 1 |
+| `Think > SetOrigin > SetAbsBox` | 0 | 1 |
+
+Facts that follow:
+- **Only two game functions are ever re-entered:** `SetAbsBox` (from every relink, `sv_world.c:636`) and
+  `OnFreeEntPrivateData` (from every free, `sv_game.c:953-954`).
+- **Neither of them calls the engine.** Zero nested calls under either, in both logs [verified].
+  - ReGameDLL's `SetAbsBox` is `SetObjectCollisionBox` (`dlls/cbase.cpp:612-620`, `:783-829`): a pure function of the
+    entity's fields. Three classes override it with fixed offsets from the origin (`CBasePlayerItem`, `CWeaponBox`,
+    `CArmoury`; `dlls/weapons.cpp:451-455`, `:2471-2475`, `:2847`).
+  - ReGameDLL's `OnFreeEntPrivateData` (`dlls/cbase.cpp:1617-…`) runs the C++ destructor. Under `REGAMEDLL_FIXES` it
+    also removes a freed item from its owner's inventory, so it **writes another entity's private state**.
+- **From source, not in the logs:**
+  - **Hitbox traces call back into the game.** `TraceLine` against a player's hitboxes calls `SV_StudioSetupBones`
+    (`mod_studio.c:400`), which reads private player state (task 4g). The same happens from movement's hitbox traces
+    (usehull 2).
+  - **Touch from linking.** `SV_LinkEdict(…, true)` calls `Touch` (`sv_world.c:562`), but only from physics and
+    movement. The services the census uses all relink with `false`: `SetSize` and `SetModel` through `SV_SetMinMaxSize`
+    (`sv_game.c:165-183`), `DropToFloor` (`:1868`), `SetOrigin` (`:1918`). `WalkMove` and `MoveToOrigin` would touch from inside a game call. They are
+    never called (0 in the census).
+- **Top-level callbacks that themselves call the engine:**
+  - `Touch` does messages, sounds, strings and random numbers;
+  - `Think` does `SetOrigin` and sounds;
+  - `PlayerPreThink` and `PlayerPostThink` call almost everything;
+  - `PM_Move` calls the `playermove_t` callbacks: traces, contents and, through hitboxes, bones. These are not
+    `enginefuncs_t` calls, so the call log does not show them; the `pmove-v2.bin` recordings do.
+
+### 3.3 Entity lifecycle [verified, source and logs]
+
+- **Allocation** (`SV_AllocEdict`, `sv_game.c:1027-1052`):
+  - The first free slot after the players is taken if it was freed during the first 2 s of server time, or more than
+    0.5 s ago. Otherwise a new slot is added; at `max_edicts` the server stops (`Host_Error`).
+  - The slot is cleared (`SV_InitEdict`, `:969-982`): the fields are zeroed except the four controllers (0x7F) and the
+    back pointer.
+- **Class creation** (`SV_AllocPrivateData`, `:1078-1130`): the class name is looked up as an exported symbol (`dlsym`).
+  The class function calls `PvAllocEntPrivateData` (`:2923`), which is why that call appears at depth 0, right after the
+  `classname` key/value. An unknown class frees the slot at once.
+- **Freeing** (`SV_FreeEdict`, `:990-1018`), in this order:
+  1. unlink from the area tree;
+  2. `OnFreeEntPrivateData`, then free the private memory (`:947-961`);
+  3. record the free time;
+  4. **bump the serial** ("invalidate EHANDLEs");
+  5. clear a dozen fields and mark the slot free.
+
+  The memory stays readable, so a C pointer to a freed edict still reads plausible values.
+- **Deferred freeing:**
+  - `FL_KILLME` frees the entity at the end of its physics step (`sv_phys.c:1750`), but only once the server is active.
+  - It also suppresses touches (`:287`) and thinks (`:237-243`).
+  - `MakeStatic` sets it (`sv_game.c:1807`ff.).
+  - A player's `FL_KILLME` is cleared instead (`:270-271`).
+- **Never freed:** the world (0) and the client slots (1..=maxclients) (`pfnRemoveEntity`, `:1774-1789`).
+- **Measured churn:**
+  - Map load: 48 `CreateNamedEntity` and 60 `RemoveEntity` inside `Spawn`, ReGameDLL precaching weapon classes by
+    creating and removing them. One slot went through **50 serials** during the map load, on both maps, because of the
+    2-second rule.
+  - During the frames: 6 entities created and 1 freed by the engine (`de_dust2`).
+  - Session end: 96 freed after `ServerDeactivate`.
+  - No call ever passed a freed entity to the engine (0 `!free` arguments in both logs).
+
+### 3.4 Simulation order [verified, source; the shapes match the call logs]
+
+- **Map load** (`sv_game.c:5231-5341`, `sv_init.c:598`):
+  - `GetGameDescription`, `GameInit`, `GetHullBounds` ×4, `PM_Init`, `RegisterEncoders`, `ResetGlobalState`;
+  - per entity of the lump: the class first (`dlsym`, private data), then `KeyValue` for each key, then `Spawn`;
+  - then `ServerActivate`, `CreateBaseline` per entity, and `CreateInstancedBaselines`.
+- **A server frame** (`Host_ServerFrame`, `sv_main.c:754`ff.):
+  1. **`SV_ReadPackets`.** Each client's commands run as their packets are read (`SV_RunCmd`, `sv_pmove.c:878`). Per
+     command, in order: `CmdStart`, the player's think (`SV_PlayerRunThink`, `:946`), `PlayerPreThink`,
+     `AllowLagCompensation` once per other player, `PM_Move` (`:956`), the relink and touches of the moved player,
+     `PlayerPostThink`, `CmdEnd` (`:996-997`).
+  2. **`SV_RunGameFrame` → `SV_Physics`** (`sv_phys.c:1780`ff.): `StartFrame`, then every slot in index order except
+     the clients. The bound is re-read on every step, so an entity created during the frame runs in it. Per entity:
+     base velocity, then the move type's physics with its think (`Think`, `Touch`, `Blocked`), then the `FL_KILLME`
+     free.
+  3. **`SV_SendClientMessages`** (`sv_frame.c:811`ff.): per client, `SetupVisibility` (`:85`) and `AddToFullPack` per
+     candidate entity (`:122`), then `UpdateClientData` (`:559`) and `GetWeaponData` (`:581`).
+- **Time:**
+  - `sv.time` is a double. The game sees `globals->time` as a float, set before `StartFrame` and before every impact
+    (`sv_phys.c:1784`, `:285`).
+  - With `sv_fps` the physics can run several fixed steps per host frame (`sv_main.c:678-709`). The call logs show
+    0.0099 s frames at 100 fps (`docs/s4-results.md`, 2b).
+
+### 3.5 Globals as a hidden channel [verified]
+
+`globalvars_t` carries values both ways:
+- `time` and `frametime` in;
+- the trace of the current touch (`SV_CopyTraceToGlobal` before `Touch`);
+- `v_forward`, `v_right` and `v_up` out of `MakeVectors`;
+- `trace_flags` **in**: ReGameDLL sets `FTRACE_BULLET` or `FTRACE_FLASH` before some traces
+  (`dlls/cbase.cpp:1063`, `:1209`, `:1369`; `dlls/combat.cpp:45`). The engine reads only `FTRACE_SIMPLEBOX` from it
+  (`sv_world.c:296`) and resets it to 0 after every trace (`sv_game.c:204`, `:290`);
+- `msg_entity`, `force_retouch`, `found_secrets`, `maxClients`, `mapname`, `startspot` and more.
+
+The C game writes them and the engine reads them, or the other way round, with no call marking the moment.
+
+---
+
+## 4. Principles
+
+- **P1. Engine and game are separate.**
+  - General machinery is the engine's: collision, visibility, physics move types, scheduling, networking, resources,
+    cvars, commands.
+  - Counter-Strike behaviour is the game's: classes, rules, damage, animation, what a touch means.
+  - Where the C engine calls game code in the middle of its own work (bones, abs box), the native interface asks the
+    game for **data** in advance, not for code at that moment.
+- **P2. One authority per piece of state** (section 5). A derived structure (area links, visibility leafs, the studio
+  hull cache, network frames) is legitimate only if the engine itself derives it at defined points, exactly as the C
+  engine does. It is never a second place where a game-visible value lives.
+- **P3. Typed values instead of C conventions:**
+  - `EntityId`, not `edict_t *`;
+  - `StrId` or `&str`, not `string_t`;
+  - `ModelIndex` and `SoundIndex`, not `int`;
+  - enums for `solid`, `movetype` and message destinations;
+  - `Result` where the engine stops the server (`Host_Error`).
+- **P4. Explicit context.** Every service is a method on a context the engine lends to the callback. There are no
+  globals, no thread-locals in the native path, and no hidden channels.
+- **P5. No C ABI, no OS, no transport** in `csrs-game` and `csrs-engine`. `unsafe` stays in `csrs-gamedll` and
+  `csrs-abi` (D20).
+- **P6. Native and wasm32 are both first-class.** The interface is single-threaded and synchronous, takes time from the
+  scheduler, and does no I/O of its own (files come through a resource service that the host fills).
+- **P7. Grown from measurement.** A service or event enters `csrs-game` when a measured need (census, call log,
+  milestone) or the synthetic game needs it. Everything else stays a logged stub in the adapter.
+
+---
+
+## 5. Ownership: who holds which state
+
+| State | Authority | Where it lives | Who writes | How others see it |
+|---|---|---|---|---|
+| **Shared entity fields** (the `entvars_t` role: origin, angles, velocity, bounds, solid, movetype, flags, model, animation, render, think time, owner, …) | the **entity store** | native: a `Vec` of typed records owned by the engine (`csrs-engine`); C: edict memory in the C layout, owned by `csrs-gamedll` | the game during its callbacks; the engine in its services and physics | read where they live, at the moment of use; never cached (O2) |
+| **Slot bookkeeping**: free flag, serial, free time, area link, visibility leafs and headnode, `num_leafs` | the **engine** | `csrs-engine` (slots), `csrs-world` (area tree, leafs) | the engine only | handles resolve through it; the game cannot write it |
+| **Private game state** (the `CBaseEntity` objects, player inventory, round state) | the **game** | native: the game's own storage keyed by `EntityId`; C: `pvPrivateData`, allocated through the adapter for ReGameDLL | the game only | the engine never reads it; bones and abs box get what they need as published data (section 7) |
+| **Resources**: precache tables (models, sounds, events, generic), model data (BSP, studio), decal list, user messages, string pool | the **engine** | `csrs-engine`, with `csrs-bsp` and `csrs-world` for model data | the engine, at the game's request (precache, register) | typed indices; read-only views of model data |
+| **Simulation state**: server time, frame time, tick count, random generator, cvars, light styles, `force_retouch`, the map name | the **engine** | `csrs-engine` | the engine; cvars also by the game through the service | parameters of the callbacks, or service calls |
+| **Client slots**: connection, netchan, userinfo, physics info, command queue, voice masks | the **engine** | `csrs-engine` with the S3 crates | the engine; the game through client services | `ClientId`; the player entity is `EntityId` index = slot + 1 |
+| **Network state**: the per-client `entity_state_t` frames, `clientdata`, weapon data, baselines | the **engine** | `csrs-engine`, encoded by `csrs-delta` | filled by the game's network events, quantized only when encoded | derived; **never written back** into the shared fields (D20) |
+| **Movement state** for one command (`playermove_t`) | the **engine**, for the duration of the call | built by the engine from the shared fields and client state (`SV_SetupPMove`, `sv_pmove.c:515`), copied back after `PM_Move` as the C engine does | the game's movement code during `player_move` | an explicit argument, not a store |
+
+Rules:
+- **O1. One record per slot**, of one type per configuration. Records implement neither `Clone` nor `Copy`, so a second copy
+  cannot be made by accident. The spike does this (section 10).
+- **O2. No cached copies of shared fields.** The engine reads a field when it needs it. This matters for ReGameDLL, which
+  writes `pev` fields directly at any point of its callbacks; the engine sees such a write the next time it reads the
+  field. The spike's first fake C game lost an abs box by doing just that (section 10).
+  - The values the engine derives at link time (the area tree's copy of the abs box, the visibility leafs) are the
+    **engine's own state**. The C engine has them too (`SV_LinkEdict`), with the same staleness rules.
+  - **This changes `csrs-world`.** `SvWorld` today keeps a `Body` per entity, a copy of the collision fields, set by
+    `set_body`. It must read through a view of the store instead (section 13).
+- **O3. Projections for C are one-way and happen at one choke point each** (adapter only):
+  - `globalvars_t`: written before each call into ReGameDLL, its inputs (`trace_flags`, `msg_entity`) read at the
+    service that consumes them;
+  - the `cvar_t` structs ReGameDLL holds pointers to: written whenever the engine changes the cvar;
+  - the string base: the engine's pool in C-addressable memory.
+
+  None of these is an authority. Each is written from the engine's value and read back only where the C engine reads
+  it.
+- **O4. Private data is never the engine's business.** The C engine allocates and frees ReGameDLL's private memory
+  (`PvAllocEntPrivateData`, `SV_FreePrivateData`). Natively, the game owns its objects outright. The engine only reports
+  that a slot was freed (section 7).
+
+---
+
+## 6. Entity handles, lifetime and stale references
+
+```rust
+/// Sketch. The slot (= the protocol's entity number) and its serial at the time the handle was made.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct EntityId { index: u16, serial: u32 }   // index < max_edicts (≤ 4096 in the protocol)
+pub struct ClientId(u8);                          // slot 0..maxclients; player entity index = slot + 1
+```
+
+- **Resolution.** `cx.resolve(e)` returns the slot if it is in use and has the same serial, else `None`. Every service
+  that takes an `EntityId` resolves first.
+  - A stale handle is a defined outcome: `None`, an error, or no effect, per service. It is never another entity's
+    data.
+  - The C engine has no such check (`SV_IsValidEdict` tests only the free flag). That is a deliberate deviation for
+    native games and is invisible to ReGameDLL (below).
+- **Index stability.** The index is the wire entity number (`svc_packetentities`, `MSG_ONE` targets, events), so it is
+  kept as the engine assigns it: world 0, clients `1..=maxclients`, then the reuse rule of section 3.3. That includes the
+  2-second relaxation, which produces the measured 50 serials on one slot.
+- **Entity references inside the shared fields** (`owner`, `aiment`, `groundentity`, `enemy`, …):
+  - Natively they are `Option<EntityId>` with serials, so a stale owner is detectable.
+  - In the C store they are edict pointers without serials. The C store presents them with the slot's current serial,
+    which reproduces C behaviour: a pointer is never stale-checked.
+  - So the same engine code (collision filters on `owner`, `FOLLOW` on `aiment`) is exact for ReGameDLL and safe for
+    native games [inferred; the spike covers handles, not reference fields].
+- **Freeing:**
+  - `cx.remove(e)` frees at once (unlink, serial bump, clear), as `pfnRemoveEntity` does. Later handles to the slot are
+    stale at once.
+  - `FL_KILLME` keeps its deferred meaning (freed at the end of the entity's physics step, touches and thinks
+    suppressed), because ReGameDLL depends on it and native games need a "remove after this frame" too.
+- **The world and the clients** cannot be removed (refused, logged, as at `sv_game.c:1780-1786`).
+- **During iteration** the engine walks slots by index, re-reading the bound, as `SV_Physics` does (section 3.4). An
+  entity freed during the frame is skipped when reached. One created during the frame runs in that frame. The spike
+  tests both [verified, ran].
+- **Native private data and stale handles.** The game keys its objects by `EntityId`, serial included. A notification
+  about a freed slot names the old handle, so the game drops exactly the object that belonged to it.
+- **ReGameDLL's `EHANDLE`** compares a stored serial with the edict's own `serialnumber`. The C store keeps
+  `edict_t.serialnumber` equal to the engine's slot serial, so EHANDLEs keep working (adapter, section 11).
+
+---
+
+## 7. Borrowing and re-entry
+
+### 7.1 The shape
+
+```rust
+// Sketch. The server owns the engine parts; the game is a separate value the server never stores.
+pub struct Server<S: EntityStore> { engine: Engine<S>, /* scheduler, transport, … */ }
+impl<S: EntityStore> Server<S> {
+    pub fn tick<G: Game<S>>(&mut self, game: &mut G, now: SimTime, inbox: &mut Inbox) { /* … */ }
+}
+// Each game call borrows the engine's services for exactly that call.
+pub struct Cx<'a, S: EntityStore> { /* &'a mut Engine<S> parts: store, slots, world, resources, rng, out messages */ }
+```
+
+- The engine never holds a reference to the game, and the game never stores a reference to the engine. Each callback
+  gets `(&mut self, &mut Cx)`, so both mutable borrows are distinct and the borrow checker accepts them. There is no
+  `Rc<RefCell<…>>` in the core.
+- **The record-across-call rule enforces itself.** Every service that can run hooks, or change links or slots, takes
+  `&mut Cx`. A record reference borrowed from the context therefore cannot be held across such a call: it does not
+  compile. The spike hit exactly this (`E0503`) while being written (section 10). In the native path, holding a record
+  reference while another part of the engine changes the record is ruled out by the type system, not by convention.
+
+### 7.2 Every measured re-entry, and its native treatment
+
+| C re-entry (section 3.2) | Native interface | ReGameDLL through `csrs-gamedll` |
+|---|---|---|
+| `SetOrigin`/`SetSize`/`SetModel` → `SetAbsBox` | **Hook data.** Each record carries an `AbsBoxRule`, set by the game at spawn: `Standard`, the HLSDK `SetObjectCollisionBox` with its rotated-BSP branch (`dlls/cbase.cpp:783-826`), or `Offsets { mins, maxs }` from the origin, which covers all three ReGameDLL overrides. The engine computes the box itself during the relink, and no game code runs | the nested C call to `SetAbsBox`, as measured, with the context withdrawn (7.3) |
+| `RemoveEntity` → `OnFreeEntPrivateData` | **Nothing nested.** The game asked for the removal, so it tidies its own objects before or after calling `remove`. Frees the engine starts itself (`FL_KILLME`, map end) are reported as a top-level notification, `entity_freed(old_id)`, after the physics step | the nested C call, as measured. Its inventory fix-up (writes to the owner's private data) stays inside C |
+| `TraceLine` (hitbox) → `SV_StudioSetupBones` | **Hook data and a pure function.** The game publishes bone inputs in the record (`frame`, `sequence`, `controller`, `blending`, `gamestate` exist today; ReGameDLL's private pitch, yaw and gait fields become an `anim` block of the record). Bone setup is a stateless `Bones` object the game gives at init (`csrs_world::studio::Bones`, task 4), called with read access to the store only | the C `SV_StudioSetupBones`, called through the blending interface the adapter got from `Server_GetBlendingInterface` |
+| `SV_LinkEdict(…, true)` → `Touch`, from inside a service (`WalkMove`, `MoveToOrigin`; unused) | **Not offered as such.** A native movement service returns the contacts, and the game dispatches them itself. Added only when a measured need appears | slots stay logging stubs until a session calls them (P7) |
+| `PM_Move` → `playermove_t` callbacks → bones | **Explicit.** `player_move(&mut self, cx, client, &mut PlayerMove)`. The game runs `csrs_pmove::pm_move` with a `World` that the context lends (section 14, 5b). Bones go through the same `Bones` object | the C `PM_Move` with C callbacks: adapter trampolines over the same engine world |
+
+The result: **a native game is never re-entered**. Everything the C engine does by calling game code in the middle of a
+service is either data the game published earlier or a notification delivered at top level. This follows the measured
+fact that both re-entered C functions are pure or local (3.2), and it is what makes `&mut self` callbacks possible
+without interior mutability.
+
+### 7.3 Rules
+
+- **R1.** No engine reference to a record lives across a call into game code, hooks included. Natively the borrow checker
+  enforces this. In the adapter it is the rule that makes C writes through raw pointers sound (section 11).
+- **R2.** Native services never call game events. Results come back to the caller.
+- **R3.** Hooks, where they run code at all (`Bones`), get read access to the store and to model data only. They cannot
+  reach mutating services: the type of their context does not offer them.
+- **R4.** In the adapter, a C hook that tries to call the engine is refused and logged, never allowed to alias the active
+  context. The spike tests this (section 10). The logs show ReGameDLL never does it (3.2).
+- **R5.** Notifications (`entity_freed`) are queued and delivered at the next top-level point, in the order they
+  happened, before the next event for any entity.
+- **R6.** The engine iterates slots by index and re-checks each slot after every game call. It never holds an iterator
+  over the store across a game call.
+
+---
+
+## 8. Engine services (game to engine)
+
+All are methods on `Cx`, grouped in sub-objects so signatures stay short. Each line names the C slots it replaces
+(section 3.1). Names are sketches.
+
+**Entities**
+```rust
+fn create(&mut self, class: ClassId) -> Result<EntityId, Full>;       // SV_AllocEdict + class (native: game's factory)
+fn remove(&mut self, e: EntityId);                                     // RemoveEntity
+fn ent(&self, e: EntityId) -> Option<&S::Rec>;  fn ent_mut(&mut self, e: EntityId) -> Option<&mut S::Rec>;
+fn set_origin(&mut self, e: EntityId, o: Vec3); fn set_size(&mut self, e: EntityId, mins: Vec3, maxs: Vec3);
+fn set_model(&mut self, e: EntityId, m: ModelIndex);                   // SetModel: also sets bounds from the model
+fn drop_to_floor(&mut self, e: EntityId) -> DropResult;                // DropToFloor
+fn find_by_field(&self, after: Option<EntityId>, f: StrField, v: &str) -> Option<EntityId>; // FindEntityByString
+fn find_in_sphere(&self, after: Option<EntityId>, c: Vec3, r: f32) -> Option<EntityId>;     // FindEntityInSphere
+```
+`IndexOfEdict`, `PEntityOfEntIndex`, `EntOffsetOfPEntity` and `PEntityOfEntOffset` have no native counterpart: a handle is
+already the index.
+
+**Collision** (wrapping `csrs_world::SvWorld`, task 4)
+```rust
+pub struct TraceOptions { pub ignore: IgnoreMonsters, pub skip: Option<EntityId>, pub simple_box: bool, pub game_flags: u32 }
+fn trace_line(&mut self, from: Vec3, to: Vec3, o: TraceOptions) -> Trace;          // TraceLine
+fn trace_hull(&mut self, from: Vec3, to: Vec3, hull: HullKind, o: TraceOptions) -> Trace; // TraceHull
+fn trace_model(&mut self, from: Vec3, to: Vec3, hull: HullKind, e: EntityId) -> Option<Trace>;
+fn trace_texture(&self, e: EntityId, from: Vec3, to: Vec3) -> Option<TextureName>;
+fn point_contents(&self, p: Vec3) -> Contents;                                    // PointContents
+// Trace { all_solid, start_solid, in_open, in_water, fraction, end, plane, hit: Option<EntityId>, hitgroup }
+```
+- `trace_flags` becomes `TraceOptions`. `simple_box` is the engine's `FTRACE_SIMPLEBOX`. `game_flags` carries
+  ReGameDLL's own bits, which the engine ignores (3.5) but keeps for the adapter's projection.
+- These take `&mut self` because a hitbox trace updates the studio hull cache and calls `Bones`.
+
+**Visibility** (new in `csrs-world`, step 5c)
+```rust
+fn fat_pvs(&mut self, org: Vec3) -> VisSet;  fn fat_pas(&mut self, org: Vec3) -> VisSet;  // SetFatPVS, SetFatPAS
+fn check_visibility(&self, e: EntityId, set: &VisSet) -> bool;                          // CheckVisibility
+```
+`VisSet` is an engine-owned bit set with a lifetime or a generation, not a raw `byte *`.
+
+**Resources**
+```rust
+fn precache_model(&mut self, path: &str) -> Result<ModelIndex, PrecacheError>;   // PrecacheModel (load phase only)
+fn precache_sound(&mut self, path: &str) -> Result<SoundIndex, PrecacheError>;   // PrecacheSound
+fn precache_event(&mut self, path: &str) -> Result<EventIndex, PrecacheError>;   // PrecacheEvent
+fn precache_generic(&mut self, path: &str) -> Result<(), PrecacheError>;         // PrecacheGeneric
+fn model_index(&self, path: &str) -> Option<ModelIndex>;                         // ModelIndex
+fn model_info(&self, m: ModelIndex) -> ModelInfo;                                // ModelFrames, bounds, type
+fn studio(&self, m: ModelIndex) -> Option<&StudioModel>;                         // GetModelPtr, typed
+fn decal_index(&self, name: &str) -> Option<DecalIndex>;                         // DecalIndex
+fn load_file(&self, path: &str) -> Option<Arc<[u8]>>;                            // LoadFileForMe / FreeFile
+```
+- The phase rule of the C engine (precache only during load) becomes a `Result`.
+- `load_file` reads through the host's resource provider, so wasm and native hosts supply files their own way (P6).
+- `StudioModel` grows from `csrs-world`'s subset parser as the game needs fields (sequences, events, attachments).
+
+**Sound, events, light**
+```rust
+fn emit_sound(&mut self, e: EntityId, ch: Channel, s: SoundIndex, vol: Volume, attn: Attenuation, f: SoundFlags, pitch: Pitch);
+fn ambient_sound(&mut self, at: Vec3, s: SoundIndex, vol: Volume, attn: Attenuation, f: SoundFlags, pitch: Pitch);
+fn playback_event(&mut self, ev: EventArgs);      // PlaybackEvent, typed args instead of 12 positional ones
+fn light_style(&mut self, style: u8, pattern: &str);
+```
+The C slots take sample names; the adapter maps names to indices with the precache table, as the engine does.
+
+**Messages**
+```rust
+pub enum Dest { All, AllReliable, One(ClientId), OneUnreliable(ClientId), Pvs(Vec3), Pas(Vec3), PvsReliable(Vec3), PasReliable(Vec3), Init, Spec }
+fn register_message(&mut self, name: &str, size: MsgSize) -> UserMsgId;           // RegUserMsg
+fn send(&mut self, dest: Dest, msg: UserMsgId, payload: &MsgBuf);                 // MessageBegin..Write*..MessageEnd
+fn send_engine(&mut self, dest: Dest, msg: EngineMsg, payload: &MsgBuf);          // svc_* the game may send (temp entities, …)
+```
+- The payload is the protocol's byte layout (the client decodes it), built with a writer that reuses `csrs-msg`. It is
+  protocol, not transport. The engine routes by `Dest` and the transport never appears.
+- Typed message structs (`TextMsg`, `Money`, …) belong to the game's own crate.
+
+**Time and randomness**
+```rust
+fn time(&self) -> f32;  fn frame_time(&self) -> f32;  fn tick(&self) -> u64;       // globals->time, ->frametime
+fn random_long(&mut self, lo: i32, hi: i32) -> i32; fn random_float(&mut self, lo: f32, hi: f32) -> f32;
+```
+- Simulation time is the tick count times the interval (`legacy-to-modern.md` rows 5 and 12). The wall clock is only
+  for scheduling.
+- The engine's generator follows Xash3D's algorithm (`common.c`, seeded from `time(NULL)` on first use,
+  `docs/calllog-format.md`), with an explicit seed instead of the clock. The game sees the same distribution, and runs
+  are reproducible in tests [inferred: the algorithm is to be ported and checked against the call log's results in 5c].
+
+**Cvars and commands**
+```rust
+fn cvar_register(&mut self, def: CvarDef) -> CvarId;   fn cvar(&self, id: CvarId) -> CvarValue;  // CVarRegister, CVarGet*
+fn cvar_set(&mut self, id: CvarId, v: CvarValue);      fn cvar_find(&self, name: &str) -> Option<CvarId>;
+fn add_server_command(&mut self, name: &str, cmd: CommandId);   // AddServerCommand: the engine calls game.server_command(cmd)
+fn server_command(&mut self, line: &str);                       // ServerCommand / ServerExecute
+```
+`Cmd_Argv` and `Cmd_Argc` disappear: `client_command` and `server_command` events receive the parsed arguments (a
+`&[&str]` made with `csrs-text`'s tokenizer).
+
+**Clients**
+```rust
+fn userinfo(&self, c: ClientId, key: &str) -> Option<&str>;   fn set_userinfo(&mut self, c: ClientId, key: &str, v: &str);
+fn physinfo(&self, c: ClientId) -> &str;  fn set_physinfo(&mut self, c: ClientId, key: &str, v: &str);
+fn user_id(&self, c: ClientId) -> i32;    fn auth_id(&self, c: ClientId) -> &str;
+fn set_max_speed(&mut self, c: ClientId, v: f32); fn set_view(&mut self, c: ClientId, e: EntityId);
+fn voice_listen(&mut self, rx: ClientId, tx: ClientId, on: bool); fn can_skip(&self, c: ClientId) -> bool;
+```
+- `GetInfoKeyBuffer`, `InfoKeyValue`, `SetKeyValue` and `SetClientKeyValue` collapse into the two userinfo calls.
+- `ForceUnmodified` (consistency checks) becomes a resource flag.
+
+**Environment and logging.**
+- `is_dedicated()` is always true.
+- `IsCareerMatch` is answered by the adapter as a constant and is not offered natively.
+- `CheckParm` reads the server's own options.
+- `ServerPrint` and `AlertMessage` become `log(level, …)`.
+
+**Math.** `MakeVectors` and `VecToAngles` are pure functions from `csrs-math` and need no engine. The adapter still
+writes `v_forward`, `v_right` and `v_up` into `globalvars_t`.
+
+---
+
+## 9. Game events (engine to game)
+
+```rust
+// Sketch. The trait a game implements; every method has the engine's context.
+pub trait Game<S: EntityStore> {
+    // Load and lifecycle
+    fn init(&mut self, cx: &mut Cx<S>);                                        // GameInit, RegisterEncoders, PM_Init
+    fn hull_bounds(&self, hull: HullKind) -> Option<(Vec3, Vec3)>;             // GetHullBounds (pure)
+    fn create(&mut self, cx: &mut Cx<S>, class: &str) -> Option<ClassId>;      // dlsym on the class name, natively a factory
+    fn key_value(&mut self, cx: &mut Cx<S>, e: EntityId, key: &str, value: &str) -> bool;
+    fn spawn(&mut self, cx: &mut Cx<S>, e: EntityId) -> SpawnResult;
+    fn activate(&mut self, cx: &mut Cx<S>, max_clients: u8);                   // ServerActivate
+    fn deactivate(&mut self, cx: &mut Cx<S>);  fn shutdown(&mut self);         // ServerDeactivate, GameShutdown
+    // Simulation
+    fn start_frame(&mut self, cx: &mut Cx<S>);
+    fn think(&mut self, cx: &mut Cx<S>, e: EntityId);
+    fn touch(&mut self, cx: &mut Cx<S>, e: EntityId, other: EntityId, contact: &Trace); // trace was a global
+    fn use_(&mut self, cx: &mut Cx<S>, e: EntityId, activator: EntityId);
+    fn blocked(&mut self, cx: &mut Cx<S>, e: EntityId, other: EntityId);
+    fn entity_freed(&mut self, cx: &mut Cx<S>, old: EntityId);                 // notification (7.2)
+    // Clients
+    fn client_connect(&mut self, cx: &mut Cx<S>, c: ClientId, name: &str, addr: &PeerLabel) -> Result<(), Reject>;
+    fn client_put_in_server(&mut self, cx: &mut Cx<S>, c: ClientId);
+    fn client_disconnect(&mut self, cx: &mut Cx<S>, c: ClientId);
+    fn client_command(&mut self, cx: &mut Cx<S>, c: ClientId, args: &[&str]);
+    fn userinfo_changed(&mut self, cx: &mut Cx<S>, c: ClientId);
+    fn server_command(&mut self, cx: &mut Cx<S>, cmd: CommandId, args: &[&str]);
+    // One user command (order of section 3.4)
+    fn cmd_start(&mut self, cx: &mut Cx<S>, c: ClientId, cmd: &UserCmd, seed: u32);
+    fn pre_think(&mut self, cx: &mut Cx<S>, c: ClientId);
+    fn allow_lag_compensation(&self) -> bool;
+    fn player_move(&mut self, cx: &mut Cx<S>, c: ClientId, pm: &mut PlayerMove);
+    fn post_think(&mut self, cx: &mut Cx<S>, c: ClientId);
+    fn cmd_end(&mut self, cx: &mut Cx<S>, c: ClientId);
+    // Network frame: the game's own state may change, the simulation may not (NetCx: queries only)
+    fn setup_visibility(&mut self, cx: &mut NetCx<S>, viewer: ClientId) -> ViewPoint;
+    fn add_to_full_pack(&mut self, cx: &mut NetCx<S>, viewer: ClientId, e: EntityId, vis: &VisSet) -> Option<EntityState>;
+    fn client_data(&mut self, cx: &mut NetCx<S>, c: ClientId) -> ClientData;
+    fn weapon_data(&mut self, cx: &mut NetCx<S>, c: ClientId) -> Option<WeaponData>;
+    fn baseline(&mut self, cx: &mut NetCx<S>, e: EntityId) -> Option<EntityState>; // CreateBaseline, CreateInstancedBaselines
+    fn description(&self) -> &str;                                            // GetGameDescription
+}
+```
+
+Of the 55 C game functions:
+- **Kept:** the 29 measured ones and the 5 browser-only ones, merged where they always run together (`GameInit` with
+  `RegisterEncoders` and `PM_Init`; the two baseline calls).
+- **Dropped:**
+  - `SetAbsBox` and `OnFreeEntPrivateData`, replaced by hook data and the notification;
+  - save and restore (single-player only);
+  - `Sys_Error`;
+  - `ShouldCollide`, `CvarValue`, `CvarValue2` (null in ReGameDLL);
+  - the spectator and `ConnectionlessPacket` functions;
+  - `PM_FindTextureType` (internal to movement);
+  - `InconsistentFile`.
+
+  Any of them comes back if a measurement shows a need (P7).
+- **Network events cannot change the simulation.** `AddToFullPack` and the other network events get a `NetCx`: reads
+  of the shared fields, visibility, and collision queries, but no service that changes the simulation (no field
+  writes, no create or remove, no messages, no random numbers). They keep `&mut self`, because ReGameDLL's need it
+  [verified, `dlls/client.cpp`]:
+  - `AddToFullPack` keeps a per-client "recently in PVS" table in the game's own memory (`MarkEntityInPVS`, `:4551`,
+    called at `:4754-4762`);
+  - with the `player_occlusion` cvar on, it traces lines to decide whether a player is hidden (`IsPlayerOccluded`,
+    `:4657`ff., through `FVisible`);
+  - with a viewer `groupinfo`, it sets the engine's group trace mask (`UTIL_SetGroupTrace`, `:4775`; `SetGroupMask`
+    was never called in the census).
+
+  The network frame therefore depends on the simulation state and the game's own state, and changes nothing the next
+  tick reads except those. In the adapter, C is unchecked; the call log of a browser session (task 6) shows whether
+  ReGameDLL writes shared fields there.
+- **A default implementation** of the network events, the HLSDK's mapping from shared fields to `EntityState`, lives in
+  `csrs-game` as library code, so a simple native game need not write it.
+
+---
+
+## 10. The spike: one engine core, two kinds of game
+
+`experiments/game-interface-spike/` (README there) answers the riskiest assumption D21 added: one interface serving a C
+game that writes into C memory and a native game with typed state, without copying every entity every frame.
+
+**What it is:**
+- An engine core generic over `EntityStore`, with no `unsafe`: slots, serials, the reuse rule, services, and a frame
+  that thinks in slot order.
+- A native game: typed records in a `Vec`, private state keyed by handle, pure hooks.
+- A C-style game: `extern "C"` tables, raw record pointers, private data keyed by address, fields written in place,
+  re-entry through the engine table.
+- The adapter between the C-style game and the engine: a fixed-capacity C-layout store, the active context published
+  as a scoped raw pointer during C calls, trampolines, and hooks run with the context withdrawn.
+
+**Results** (2026-12-11) [verified, ran]:
+- **The two games end equal.** 6 of 6 tests pass on x86_64 and i686, and Clippy is clean on both with `-D warnings`.
+  The library builds for `wasm32-unknown-unknown`. The same engine code drives both games to the same final state and
+  the **same call structure**: depth and service of every engine step, including the measured shapes
+  `think > set_origin > abs_box` and `think > remove > on_free`.
+- **One copy.** Records are not `Clone`; the engine reads fields where they live.
+- **The borrow checker enforces R1.** Writing the native game, `cx.time` could not be read while a record from
+  `cx.ent_mut` was held (`E0503`). The fix was to read first and borrow second: the discipline the C engine follows by
+  convention.
+- **Handles.**
+  - Stale handles never resolve, also after the slot is reused.
+  - Reuse follows the engine's rule: at once during the first 2 s, else after 0.5 s.
+  - An entity created in a frame thinks in that frame.
+- **Re-entry from a hook is refused.** A C abs-box hook that calls the engine is refused and counted (R4).
+
+**What it taught:**
+1. **The C store must be fixed-capacity.** C keeps record pointers, so records may never move. The adapter allocates
+   `max_edicts` records once, as Xash3D does. Only the native store may grow.
+2. **Direct field writes are invisible until the next read.** That is why O2 is a rule. The first fake C game wrote
+   `mins`/`maxs` directly instead of calling `SetSize` and never got an abs box.
+3. **The adapter's soundness argument is small.** C writes through raw pointers derived from the store's base. Rust
+   references to records exist only between C calls. The context is reached from trampolines only while the adapter
+   call that published it is on the stack.
+
+**Limits:**
+- The "C" game is Rust with `extern "C"` functions, not the i386 ReGameDLL. Task 6 and M1 test the real one.
+- Not run under Miri: no local toolchain has it, and adding it needs the network (section 15).
+- The spike does not cover entity references inside fields, messages or traces: those are mechanical extensions,
+  checked in 5b.
+
+---
+
+## 11. `csrs-gamedll`: translating between the native interface and ReGameDLL
+
+`csrs-gamedll` implements the native traits **towards the engine** (`EntityStore` as `CEdictStore`, `Game`, the bones
+hook) and the C tables **towards ReGameDLL**. The engine sees only the native side (D21 exit criterion: `csrs-engine`
+does not depend on `csrs-abi`).
+
+| Native concept | C side in the adapter |
+|---|---|
+| `EntityStore` | `CEdictStore`: `max_edicts` × `edict_t` in one fixed allocation (i386 layout from `csrs-abi`). Accessors read and write `entvars_t` fields in place. `EntityId` ↔ `edict_t *` by index arithmetic. `edict_t.serialnumber` and `free` mirror the engine's slot, written at alloc and free |
+| `EntityId` in fields (`owner`, …) | edict pointers; read as the slot with its current serial (section 6) |
+| `StrId` | `string_t`, an offset from `pStringBase`. The engine's string pool lives in memory the adapter can address. `MAKE_STRING` offsets into the game's own data also work, because only the adapter turns them into text [inferred; ReGameDLL is built with `USE_QSTRING`, which needs checking in task 6] |
+| `Game` events | calls through `DLL_FUNCTIONS`/`NEW_DLL_FUNCTIONS`, each wrapped in the scoped-context pattern of the spike |
+| `create(class)` | `dlsym` of the class name in `cs_server.so`, then `PvAllocEntPrivateData` from inside the class function (3.3) |
+| hook data: `AbsBoxRule` | not used: the C `SetAbsBox` is called on every relink, nested, context withdrawn |
+| notification `entity_freed` | not used: `OnFreeEntPrivateData` is called nested inside the free, as measured |
+| `Bones` | `Server_GetBlendingInterface` (`dlls/animation.cpp:527`), the C `SV_StudioSetupBones`; the adapter supplies the engine studio API and the rotation and bone matrices it asks for |
+| `TraceOptions` | built from `globalvars_t.trace_flags` at the trace; the global is reset to 0 after it (3.5) |
+| `Touch(…, contact)` | the contact written into the `trace_*` globals before the call |
+| time, frame time, map name, … | written into `globalvars_t` before every call into C (O3) |
+| `CvarId` | `cvar_t` structs in adapter memory, which ReGameDLL holds pointers to (`CVarRegister`, `CVarGetPointer`), written whenever the engine's value changes (O3) |
+| `send(dest, msg, payload)` | `MessageBegin`, the 8 `Write*` and `MessageEnd` collected into one payload, then one call |
+| `studio(m)` | `GetModelPtr`: the raw `.mdl` bytes kept alive at a stable address, because ReGameDLL reads them directly (`BUILD-PLAN.md` S4 risks) |
+| `player_move` | `playermove_t` in adapter memory (325,072 bytes on i386), filled from the engine's `PlayerMove`. Its callbacks are trampolines into the engine's `PmWorld`; ReGameDLL's own `PM_Move` runs, and the result is copied back |
+| unused slots | the 82 never-called `enginefuncs_t` slots (159 − 77) are logging stubs that fail loudly; coverage reported as "N of 159" (task 6) |
+| index conversions, `IsCareerMatch` | answered inside the adapter, never reaching the engine |
+
+**Soundness rules for the adapter** (from the spike):
+- edict memory is never behind a Rust `&mut` while C runs;
+- the active context is a scoped raw pointer, restored on return, null during hooks;
+- one thread.
+
+The real adapter adds:
+- `catch_unwind` at every trampoline, because a panic must not unwind into C;
+- a check that every pointer ReGameDLL passes in falls inside the edict block.
+
+The adapter runs only in the i686 process that can load `cs_server.so`. It is never part of the wasm build.
+
+---
+
+## 12. `csrs-game-synth`: native Rust execution without ReGameDLL
+
+**Purpose.** Prove the interface by using it, in Rust only, before the adapter exists, and keep proving it after. It is a
+test game, not a rules port (D21: no S5 work).
+
+**Contents** (each item exercises one part of the interface):
+
+| Item | Exercises |
+|---|---|
+| a `worldspawn` and `info_player_start` from a real map's entity lump (`csrs-bsp`) | load order, `create`/`key_value`/`spawn`, `StrId`, precache phase |
+| a player that joins, spawns and walks, ducks and jumps through `csrs-pmove` | clients, the command sequence, `player_move` with the `World` adapter (5b), user messages |
+| a `func_door` (`MOVETYPE_PUSH`) opened by `use_` | push physics, `think` timing, `blocked`, brush-model collision |
+| a dropped item (`MOVETYPE_TOSS`) with `AbsBoxRule::Offsets` (the `CWeaponBox` rule) | toss physics, touch, hook data, `remove`, stale handles |
+| a trigger (`SOLID_TRIGGER`) that counts touches | area tree, touch dispatch with the contact |
+| a precache list (models, sounds, an event) | resources, indices, the load-phase rule |
+| a hitbox target with published bone inputs and a stateless `Bones` | bones as hook data, hitgroups (task 4 code reached natively) |
+| an entity that removes itself in `think`, and one freed by `FL_KILLME` | removal paths, `entity_freed` |
+
+**Tests:**
+- **Scripted scenarios** with an in-memory transport: inputs (commands at ticks) in, a deterministic record out (state
+  hashes per tick, the event sequence). The same seed gives the same record [inferred design; the spike's tests are the
+  model].
+- **Call-structure comparison with ReGameDLL.** The engine writes its own call log in `csrs-calllog` form (event and
+  service names, depth). For the shared shapes (map-load order, the per-command sequence, a removal during `Spawn`),
+  the synthetic game's structure is compared with the recorded ReGameDLL logs. A shape test, not a value test, since
+  the games differ.
+- **Interface invariants as tests:**
+  - stale handles never resolve;
+  - no re-entry into the native game (a debug assertion in the engine);
+  - notification order;
+  - created-in-frame runs in frame.
+- **Native and wasm32.** The scenario runs natively and as `wasm32-unknown-unknown` under Node, with equal per-tick
+  hashes (the `experiments/world-wasm` method).
+- **Movement parity.** The synthetic player's `pm_move` calls go through the engine's `World` adapter. The S2 `pm-replay`
+  corpus run through the same adapter gives the same bits as through the recorded callbacks.
+- **Fuzzing.** One target feeds random command streams and entity actions (create, remove, set fields) through the
+  interface and checks the invariants.
+
+`csrs-game-synth` depends on `csrs-game`, `csrs-pmove` and `csrs-math` only. No C, no `unsafe`, no OS.
+
+---
+
+## 13. Changes this needs in existing crates
+
+1. **`csrs-world`: read entity fields through the store, drop the `Body` copy** (O2).
+   - Today `SvWorld` owns `bodies: Vec<Option<Body>>`, set by `set_body` (`crates/csrs-world/src/sv.rs:26-53`,
+     `:227-237`).
+   - It becomes a trait the store implements (`BodyView`: the 20 fields `Body` has today, read on demand), passed to
+     every query and link.
+   - `SvWorld` keeps only what the engine derives: the area tree, the studio hull cache, the settings.
+   - `world_parity` implements the trait over decoded snapshots, so the 483,034-query oracle runs unchanged before and
+     after the change. That is the check.
+2. **`csrs-world`: PVS/PAS.**
+   - The PAS (PHS) derivation at load (`Mod_CalcPHS`, `mod_bmodel.c:3651`).
+   - The point leaf, fat PVS/PAS (`Mod_FatPVS`, `:1203-1227`, with its merge and `fullvis` flags), the entity leafs
+     and headnode at link time (`SV_FindTouchedLeafs`, `sv_world.c:581`), and `CheckVisibility`
+     (`sv_game.c:4297`ff.).
+   - Bit for bit, oracle first (section 14).
+3. **`csrs-world::studio::Bones`: an `EntityId` and a read view.** The request carries `edict: Option<u32>`
+   (`crates/csrs-world/src/studio.rs`). It becomes `Option<EntityId>` and gets read access to the store, so a native
+   `Bones` can read the published bone inputs.
+4. **`csrs-pmove::World`: kept, with a pointer-free path added later if needed.**
+   - The trait passes the C struct (`PlayerMove` is `playermove_t`) and raw pointers (`HullRef.ptr`, model
+     `*mut c_void`, `load_file`'s buffers), and its `Callbacks` implementation is the crate's only `unsafe`
+     (`crates/csrs-pmove/src/world.rs`).
+   - The native adapter needs no `unsafe`: it encodes model and hull references as integer tokens in those pointer
+     fields (`ptr::without_provenance_mut`) and never dereferences them [inferred; checked in 5b by the `pm-replay`
+     corpus].
+   - A cleaner, pointer-free trait is a later refactor that needs the S2 parity rerun; it is not needed for task 5.
+5. **Where the `World` adapter lives:** in `csrs-engine`, not `csrs-world`.
+   - The adapter needs `csrs-pmove`, which brings in `csrs-abi`. `csrs-world`'s rule is "no C ABI here"
+     (`crates/csrs-world/src/lib.rs`).
+   - Building `PlayerMove` from the shared fields and client state (`SV_SetupPMove`) is engine work anyway.
+   - This moves one line of the `BUILD-PLAN.md` crate table, which put "a native `csrs_pmove::World` backend" in
+     `csrs-world`; recorded as a decision for review (section 15).
+
+---
+
+## 14. Task 5 implementation steps, refined (PVS/PAS and the `csrs_pmove::World` adapter placed)
+
+Each step ends with a measured check, a commit, and the docs updated. Oracle first wherever the C engine defines the
+answer.
+
+**5b. `csrs-game` and `csrs-game-synth`, first slice.**
+- **`csrs-game`**: handles, the `EntityStore` and record traits, the native typed record, `Cx` with entity, collision,
+  resource and time services, the `Game` trait with the load, frame and entity events. Grown only as the synthetic game
+  needs it (P7).
+- **A minimal `csrs-engine`**: slots with the reuse rule, the store, a load sequence and the physics frame for
+  `NONE`/`NOCLIP`/`TOSS`/`PUSH`. The scheduler and transport come in 5c.
+- **`csrs-world` refactor** (section 13, items 1 and 3): `BodyView` instead of `Body`; `Bones` with `EntityId`.
+  - Check: `world_parity` on the five `-bones` sessions, still 483,034 equal and 0 deferred.
+- **The `csrs_pmove::World` adapter in `csrs-engine`** over `csrs_world::PmWorld`.
+  - Check: the S2 `pm-replay` corpus through the adapter instead of the recorded callbacks, bit for bit, and the
+    `sse2full-cov-*` movement queries through it.
+- **Check:** the synthetic game loads a real map's lump, spawns, runs a scripted walk and a door, natively and on
+  `wasm32-unknown-unknown`, with equal per-tick hashes. The interface invariants are tests. A shape comparison with the
+  ReGameDLL call log for map load and removal during `Spawn`. No `unsafe` in `csrs-game`, `csrs-engine` or
+  `csrs-game-synth`.
+
+**5c. Engine core, complete for M1 and M2.**
+- **Engine parts:**
+  - the `Server` with strings, precache tables, cvars and commands;
+  - the scheduler `tick(now, inbox)` with an accumulator (tick rate 100 unless measurement says otherwise), simulation
+    time as tick count × interval;
+  - `Transport` with an in-memory backend and WebSocket (`/ws`, binary frames, `/healthz`, the 60 s idle rule);
+  - client slots on the S3 crates; the command sequence of 3.4.
+- **Entity physics** for the move types CS uses: `TOSS`/`BOUNCE`, `PUSH`, `FOLLOW`, `NOCLIP`, checked against the call
+  log's `SetAbsBox` lines (they carry origin and velocity after every relink).
+- **The random generator** ported from Xash3D's and checked against the call log's `RandomLong`/`RandomFloat` results
+  once seeded the same.
+- **PVS/PAS in `csrs-world`, oracle first:**
+  1. Extend the spy's random-query driver (2c) to ask `pfnSetFatPVS`, `pfnSetFatPAS` and `pfnCheckVisibility` at
+     generated points, and to record each linked entity's leafs and headnode next to `AREA_LINKS`.
+  2. Port `Mod_CalcPHS`, `Mod_FatPVS` with its merge and `fullvis` rules, `SV_FindTouchedLeafs` and `CheckVisibility`.
+  3. Strict parity on the five maps, plus a fuzz case and a wasm32 build check.
+
+  This comes before M2 because `AddToFullPack` (228,085 `CheckVisibility` calls in `session4`) and the `MSG_PVS`/`PAS`
+  destinations depend on it.
+- **Check:** the synthetic game played by one scripted in-memory client, then by the unmodified browser client over
+  WebSocket (sign-on, spawn, walk). The capture passes the S3 verifiers. This is M2's shape on the native path, before
+  the adapter.
+
+**6. `csrs-gamedll`** (unchanged in aim; the design is section 11).
+- `CEdictStore`, the scoped context, the 77 measured slots in census order, the rest as logging stubs, the blending
+  interface, `playermove_t` trampolines.
+- Check: M1 (the call log of a Rust-hosted map load matches the C engine's), then M2-M4 as planned.
+
+---
+
+## 15. Decisions for review
+
+| # | Question | Recommendation |
+|---|---|---|
+| G1 | Engine generic over the store (static dispatch, two instantiations) or `dyn EntityStore`? | **Generic.** Field access is the hottest path, and only two stores exist. `dyn` stays possible later for tools |
+| G2 | Native record: one flat struct with the `entvars_t` fields the engine uses, or several component structs (kinematics, collision, render, animation)? | **One flat record first**, with typed fields and grouped accessors. Split only if the synthetic game shows a reason. Components bring no gain while the engine reads them all in one place |
+| G3 | Re-entry: hook data plus notifications (no native re-entry) as in section 7, or allow nested events with interior mutability? | **Hook data and notifications.** Measured re-entry is pure or local (3.2), so nothing is lost, and the borrow checker then guards the whole core |
+| G4 | Stale handles: checked natively (`None`), unchecked for C (current serial)? | **Yes**, as section 6 |
+| G5 | The `csrs_pmove::World` adapter in `csrs-engine` instead of `csrs-world` (changes one row of the crate table)? | **Yes** (section 13, item 5) |
+| G6 | `csrs-game` dependencies: types from `csrs-math` and `csrs-world` (traces, contents, studio types) rather than its own copies? | **Yes.** Both are pure Rust with no C ABI. Avoiding duplicate trace types matters more than a zero-dependency interface crate |
+| G7 | Engine random generator: the Xash3D algorithm with an explicit seed? | **Yes**, so ReGameDLL sees the same distribution and tests are reproducible |
+| G8 | Miri on the adapter's pattern (the spike, later `csrs-gamedll`'s tests)? It needs `rustup component add miri` inside a container, with the network | **Recommended for task 6.** It is a toolchain component in a container, not a system package, but it needs the network and your approval |
+
+---
+
+## 16. Open coverage items carried forward
+
+- **Shield-equipped players** (task 4g). No recording has a player with a shield, so the shield branch of the
+  hitbox rule (all 21 hitboxes traced) is untested against the engine. It stays open until a session with a shield
+  (M3, or a scripted buy) can be recorded with the bones oracle.
+- **Warm studio cache** (task 4g). Accepted as documented. The engine's hitbox cache may hold entries from before a
+  recording; the replay's ordering check allows one extra bone call per earlier unseen request.
+- **Browser-only paths** (2b). `SetupVisibility`, `AddToFullPack`, `UpdateClientData`, `GetWeaponData`, `ModelIndex`,
+  `PlaybackEvent`, `TraceTexture` and `SetFatPVS`/`PAS` are typed in the call log but recorded only by browser
+  sessions. The PVS oracle of 5c covers the engine side; M2 covers the rest.
+- **Shared-field writes in ReGameDLL's network events** (section 9). Its game-private writes are known; whether it
+  writes shared fields there is checked in task 6, with the call log on a browser session.

@@ -1,7 +1,31 @@
 # STATUS (resume point)
 
-Updated: 2026-12-11, session 17 (task 4 done). **S4 in progress on `stage/s4` (D20, D21). S3 accepted and closed; `stage/s3`
-merged into `main` (fast-forward, `13ef58e`).** S1 and S2 were closed and merged earlier (D18). Nothing pushed.
+Updated: 2026-12-11, session 18 (task 5a design written; **stopped for architectural review**). **S4 in progress on
+`stage/s4` (D20, D21). S3 accepted and closed; `stage/s3` merged into `main` (fast-forward, `13ef58e`).** S1 and S2 were
+closed and merged earlier (D18). Nothing pushed.
+
+Session 18, S4 task 5a (you accepted task 4 with the warm-cache limitation, kept the shield case open, and asked for
+the native game interface as a design document, then a stop for review):
+- **`docs/game-interface.md`**, the native game interface derived from measurement:
+  - inputs: census plus call logs (77 of 159 engine slots ever called), a nesting analysis (only `SetAbsBox` and
+    `OnFreeEntPrivateData` are re-entered, and neither calls the engine), the entity lifecycle, frame order and
+    globals from the engine source;
+  - ownership table; `EntityId { index, serial }` and stale handles;
+  - no re-entry into a native game (hook data and notifications); typed services and events;
+  - the `csrs-gamedll` translation table; the `csrs-game-synth` plan; the changes to existing crates;
+  - refined steps 5b, 5c and 6, with the `csrs_pmove::World` adapter (in `csrs-engine`, 5b) and PVS/PAS (in
+    `csrs-world`, oracle first, 5c) placed.
+- **Spike** `experiments/game-interface-spike` (throwaway, std only): one generic engine core drives a native game and a
+  C-style game (raw pointers, `extern "C"` re-entry) to the same state and call structure. 6/6 tests on x86_64 and
+  i686, Clippy clean, builds for wasm32.
+- **Fuzz:** the full 600 s `world_query` run on the final task 4 code: 2,824,274 inputs, clean
+  (`private/s4/world/fuzz-world_query-final600.txt`).
+- **Waiting on you:** review of `docs/game-interface.md`, above all decisions G1-G8 (section 15). G5 moves the
+  `csrs_pmove::World` adapter from `csrs-world` to `csrs-engine` in the crate table; G8 would need the network to add
+  Miri to a container toolchain.
+- **Next action after review: 5b** (`csrs-game` and `csrs-game-synth`, first slice; `csrs-world` reads entity fields
+  through a view; the `World` adapter checked with `pm-replay`).
+- **Machine state:** the spike's `target/` (gitignored); fuzz log added in `private/s4/world/`; no containers left running.
 
 Session 17, S4 task 4 part 2 (studio hitboxes; task 4 is done):
 - **Bones from the game through a trait** (`csrs_world::studio::Bones`): ReGameDLL's bone setup reads private player
