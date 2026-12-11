@@ -1,7 +1,17 @@
 # STATUS (resume point)
 
-Updated: 2026-12-10, session 13 (continued). **S3 complete on `stage/s3` (tasks 1-7); stopped for your review
-before S4.** S1 and S2 are closed and merged into `main` (D18). Nothing pushed.
+Updated: 2026-12-11, session 14. **S3 accepted and closed (D20); `stage/s3` merged into `main` (fast-forward).**
+S1 and S2 were closed and merged earlier (D18). Nothing pushed.
+
+Session 14, S3 closure (you accepted S3 with its four documented limitations and approved the merge, D20):
+- `docs/s3-results.md`: status closed; the `svc_packetentities` criterion is now described as **partially
+  verified** (codec equal to the engine's C on random cases, every captured frame round-trips; the engine's C decoder
+  was not run on the captured frames); a "Closure (D20)" section lists the accepted limitations.
+- Checks before the merge, on `stage/s3` at `c24f23c`: `main` (`70803ff`) is its ancestor, so the merge is a
+  fast-forward; workspace 225 passed and 1 ignored; Clippy clean (host, i686, fuzz); hygiene clean (332 files).
+- Fuzzing kept: `fuzz/`, the regression tests and the local corpus (109 MB). The `csrs-fuzz` image is kept too:
+  the disk has room, and it can be rebuilt from `fuzz/Dockerfile` (base pinned by digest, `nightly-2026-12-08`,
+  `cargo-fuzz 0.13.2`).
 
 Session 13, task 7 (you accepted task 6, approved the pinned nightly and `cargo-fuzz` in the container, then
 approved the three first fixes and asked for `encode` to refuse unsendable datagrams in every build):
