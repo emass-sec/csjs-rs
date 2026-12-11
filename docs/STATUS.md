@@ -43,7 +43,8 @@ and M2 need, studio hitboxes left to task 4):
   - model 1 is the map and `*n` is at n + 1;
   - every resource-list entry at the call log's index or explained (the map, its inline models, the 2 WADs it uses);
   - hull sizes equal to `svc_serverdata`.
-- **Checks:** workspace 232 passed, 1 ignored; Clippy clean (host, i686, fuzz); hygiene clean. Nothing pushed.
+- **Checks:** workspace 232 passed, 1 ignored; Clippy clean (host, i686, fuzz); hygiene clean. Commit on
+  `stage/s4`: `8b95aff`. Nothing pushed.
 - **Next action: task 3, `csrs-bsp`** (evaluate `goldsrc-rs` against our reader; synthetic BSPs in tests; real
   maps checked privately against 2d's six facts).
 - **Machine state:**
