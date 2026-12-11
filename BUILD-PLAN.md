@@ -485,10 +485,13 @@ Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 censu
 
 | Crate | Job | `unsafe` | Depends on |
 |---|---|---|---|
-| `csrs-bsp` | BSP v30 bytes to typed server data: planes, nodes, clipnodes, leafs, models, entity lump, vis, texture names, map CRC. No I/O, no lighting or pixels | forbidden | nothing (bytes in) |
+| `csrs-text` *(D21)* | The engine's text routines: the `COM_ParseFile` tokenizer with its flags, `Q_atof`, `Q_atoi`, `Q_atov`. One copy, shared by `csrs-signon` (console commands) and `csrs-bsp` (the entity lump) | forbidden | nothing |
+| `csrs-bsp` | BSP v30 bytes to typed server data, as the engine derives it at load time: planes, nodes, clipnodes and the four hulls per submodel, leafs, submodels, surfaces with their face bevels (for `TraceTexture`), texture names, vis bytes, entity text. No I/O, no lighting or pixels. The map CRC stays in `csrs-signon` | forbidden | `csrs-text` |
 | `csrs-world` | Hull traces, point contents, hull 0 from the nodes, box hulls, the area tree and entity links, `SV_Move`-style traces against world and entities, PVS/PAS. A native `csrs_pmove::World` backend | forbidden | `csrs-bsp` |
-| `csrs-engine` | The `Server` struct (no globals): edict store, string pool, precache, cvars, commands, entity physics, the fixed-timestep scheduler, the `Transport` trait and its backends, client slots on the S3 crates | forbidden | `csrs-world`, S3 crates |
-| `csrs-gamedll` | Loads the unmodified i386 `cs_server.so` with `libloading`, fills the 159/50/5 tables and `playermove_t` callbacks through `csrs-abi`, keeps edict memory in the C layout, and forwards each call into `csrs-engine` | **only here** | `csrs-abi`, `csrs-engine` |
+| `csrs-game` *(D21)* | The **native game interface**: Rust traits for the calls each way (engine to game, game to engine), stable entity handles (index and serial), typed entity state and typed values instead of `string_t` and raw pointers. Grown from the census and the call log, one measured need at a time | forbidden | nothing at first |
+| `csrs-game-synth` *(D21)* | A small synthetic Rust game, used only to validate `csrs-game` before it grows: a player that spawns and walks with `csrs-pmove`, a door, a precache list | forbidden | `csrs-game`, `csrs-pmove` |
+| `csrs-engine` | The `Server` struct (no globals): edict store, string pool, precache, cvars, commands, entity physics, the fixed-timestep scheduler, the `Transport` trait and its backends, client slots on the S3 crates. It sees games **only through `csrs-game`** | forbidden | `csrs-world`, `csrs-game`, S3 crates |
+| `csrs-gamedll` | The **compatibility adapter** (D21): loads the unmodified i386 `cs_server.so` with `libloading`, fills the 159/50/5 tables and `playermove_t` callbacks through `csrs-abi`, keeps edict memory in the C layout, and implements `csrs-game`'s traits over the C ABI, so the engine never sees a C pointer | **only here** | `csrs-abi`, `csrs-game` |
 
 **Tasks (in order; refined 2026-12-11, D20)**
 1. **Licensing and provenance.** S4 hosts ReGameDLL as an unmodified local binary: it is not ported and not distributed,
@@ -508,20 +511,39 @@ Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 censu
    - d. *BSP facts:* what the engine derives from the map, seen from outside: the map CRC (`experiments/bsp-map-crc`),
      the entity key/values in the order ReGameDLL receives them (call log), model indices and submodel bounds (the
      precache lists in the S3 captures), hull sizes.
-3. **`csrs-bsp`.** Evaluate `goldsrc-rs` against our own reader for the geometry lumps (`experiments/goldsrc-rs-eval`).
-   Synthetic BSPs in the tests; real maps checked privately against 2d.
+3. **`csrs-bsp`** (refined 2026-12-11, D21), oracle first:
+   - a. *Oracle:* the in-memory layout of the engine's brush models measured from the engine's own headers and build
+     flags (`experiments/model-layout`); a spy mode (`BSPDUMP=1`) that writes every brush model the SSE2 engine loaded,
+     reached through the engine's physics interface (`pfnGetModel`), with pointers turned into indices; recorded on
+     `de_dust2`, `de_nuke`, `as_oilrig`, `de_aztec`.
+   - b. *`csrs-text`:* the engine's tokenizer and number parsers, moved out of `csrs-signon` and shared.
+   - c. *`csrs-bsp`:* the lump reader with the engine's acceptance rules (bounds-checked where the engine is not), and
+     the load-time derivation (`mod_bmodel.c`): plane sign bits, submodel bounds and origins, hull 0 from the nodes,
+     the hulls 1-3 per submodel from the game's hull sizes, node and leaf links, surface flags and face bevels.
+     Synthetic BSPs in the unit tests.
+   - d. *Strict parity:* every derived field equal, bit for bit, to the dump on the four maps; the 2d facts reproduced
+     with `csrs-bsp`; every map in the game data read without a panic; a fuzz target; `goldsrc-rs` cross-checked on the
+     raw lumps; a `wasm32-unknown-unknown` build check.
 4. **`csrs-world`.** Plain traces first, bit for bit against the SSE2 engine: every recorded query in `sse2full-cov-*` and
    every random query from 2c. Then entities (box hulls, brush entities, the area tree). Studio hitbox traces (through
    ReGameDLL's `Server_GetBlendingInterface`, `dlls/animation.cpp:527`) come last, as a separate step.
-5. **`csrs-engine` core.** `Server` with the edict store, strings, precache, cvars and commands; the scheduler
+5. **Native game interface, then `csrs-engine` core** (D21).
+   - a. *Design from measurement:* `docs/game-interface.md` derives the first `csrs-game` traits from the census and the
+     call log: the calls M1 and M2 need, their argument and result types, entity handles, and who owns entity state. The
+     central question is settled there with a spike, not assumed: ReGameDLL writes its entity fields straight into C
+     memory, while a native game should hold typed Rust state.
+   - b. *Synthetic game:* `csrs-game-synth` runs through the interface on the engine core, natively, and builds for
+     `wasm32-unknown-unknown`. The interface grows only when a measured need appears.
+   - c. *Engine core:* `Server` with the edict store, strings, precache, cvars and commands; the scheduler
    `tick(now, inbox)` with an accumulator, tick rate 100 (`sys_ticrate`) unless measurement says otherwise, simulation
    time = tick count x interval, the wall clock only for scheduling [verified design, `legacy-to-modern.md` rows 5 and
    12]; `Transport` (`recv`, `send`) with an in-memory backend for tests and WebSocket (keep `/ws`, binary frames,
    `/healthz`, the 60 s idle rule), UDP optional; client slots built on the S3 crates; entity physics for the move
    types CS uses without rules work (`TOSS`/`BOUNCE` for dropped weapons and grenades, `PUSH`, `FOLLOW`, `NOCLIP`),
    checked against the call log.
-6. **`csrs-gamedll`.** Host the C-ABI game library (32-bit build) and implement `enginefuncs_t` in census order; the 84
-   unused slots are logging stubs that fail loudly. Coverage reported as "N of 159 implemented".
+6. **`csrs-gamedll`, the compatibility adapter.** Host the C-ABI game library (32-bit build) and implement
+   `enginefuncs_t` in census order on top of `csrs-game`; the 84 unused slots are logging stubs that fail loudly. Coverage
+   reported as "N of 159 implemented".
 7. **Milestones against the unmodified client**, each a measured check:
    - M1: the map loads, `GameInit` and `ServerActivate` run, and the entity spawns match the call log;
    - M2: one browser signs on (map CRC accepted), spawns and walks; the Rust server's traffic, recorded with
@@ -537,6 +559,8 @@ Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 censu
 - Coverage table of the 159 engine functions: implemented, stubbed, never called.
 - *Added by D20:* `csrs-world` answers every recorded SSE2 world query and every random query bit for bit; `unsafe`
   appears only in `csrs-gamedll` and `csrs-abi`.
+- *Added by D21:* `csrs-engine` depends on `csrs-game` and not on `csrs-abi`; the C ABI is reached only through
+  `csrs-gamedll`. `csrs-game-synth` runs through the native interface and builds for `wasm32-unknown-unknown`.
 
 **Riskiest assumptions [inferred], each with its early test**
 - ReGameDLL uses only the tables and the shared structs, never engine-private memory. Test: the call log (2b) and M1.
@@ -546,8 +570,12 @@ Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 censu
   against 2a and 2c.
 - The edict and string memory model (`string_t` offsets from `pStringBase`, private data allocated by the engine)
   works from Rust in an i686 process. Test: M1.
+- *(D21)* One native interface can serve both a C game that writes entity fields into C memory and a native game with
+  typed Rust state, without copying every entity every frame. Test: the 5a spike, with `csrs-game-synth` and a
+  prototype of the adapter.
 
-**Ask before continuing:** whether the engine keeps its C ABI host only for ReGameDLL, or whether to start a native trait-based game interface now (stage C of the legacy-to-modern table).
+**Decided (D21, 2026-12-11):** a native Rust game interface is developed during S4, and the C ABI host stays as an
+isolated compatibility adapter for ReGameDLL (section 12). This is stage C of `docs/legacy-to-modern.md`, started early.
 
 ---
 
@@ -683,3 +711,4 @@ Update it at every stop. A session that crashes must be resumable from this file
 | D18 | End of S1, start of S3 (**decided 2026-12-08, owner**) | (1) S1 accepted, with the map-change check of about 10 s and headless testing as documented limits; S2's last criterion accepted; both closed. Measured prediction consistency (0 corrections) stays distinct from visual confirmation of no rubber-banding, which was not done. `TeamInfo` and `ScoreInfo` are documented as contextual differences, not as identical in every occurrence. (2) Merge `stage/s2` then `stage/s1` into `main` after checking ancestry, dependencies, the earlier A0 and S0.5 work and the merged test results; history preserved; no push. (3) Proceed to S3 as planned; S1 is not extended with weapons or rules. S3's reference captures come from the original ReGameDLL server with multiplayer, weapons, damage and round transitions; oracle first, byte-for-byte comparison, synthetic fixtures, private capture storage. (4) Clippy installed in the pinned toolchain image and run on the workspace (`scripts/clippy.sh`). The headless browser memory issue stays open and is investigated only if it blocks development or validation. Priorities: educational value and technical correctness over production readiness and exhaustive coverage |
 | D19 | The netchan cookie and S3 task 3 (**decided 2026-12-09, owner**) | Implement `NET_EXT_NETCHAN_COOKIE` with the engine's negotiation, packet semantics, random first sequences and sequence arithmetic; support connections with and without it; separate the codec from the channel state; injectable randomness for tests; test valid, invalid, missing and previous-session cookies, wraparound, duplicates and fragment reassembly; verify every `cap2` packet and LZSS byte for byte; keep the bit serialization without unsafe uninitialized memory; protocol 49 only, not GoldSrc 48; the headless browser issue stays separate unless it blocks protocol coverage. **Done in session 13** (`docs/s3-results.md`, task 3) |
 | D20 | End of S3, start of S4 (**decided 2026-12-11, owner**) | (1) S3 accepted and closed, with four documented limitations: the trailing pad bits, the indirect validation of captured entity frames (described as **partially verified**, not as direct C decoder parity on every captured frame), the 17 unmatched player commands and the unexplained client sequence gaps. The suspected legacy engine defects are not investigated further. (2) Merge `stage/s3` into `main` after checking ancestry, workspace tests, Clippy and hygiene; no push. (3) Keep the fuzzing infrastructure and regression tests, and the corpus locally if storage permits; the `csrs-fuzz` image may be removed if it can be rebuilt from the pinned versions. (4) Proceed to S4 on `stage/s4`, with these rules: the unmodified browser client and the original ReGameDLL stay the compatibility references; oracle first, above all for BSP parsing, collision and engine callbacks; the **SSE2 engine** is the strict numerical collision reference; reuse the S3 protocol crates, no duplicated networking; incremental, independently testable components; full-precision authoritative game state kept apart from quantized network state; C ABI compatibility and `unsafe` FFI isolated; engine functions implemented in the order of the observed ReGameDLL census; no S5 game-rule work. Priorities restated: learning, measurable correctness and manageable increments over production readiness |
+| D21 | Native Rust game interface (**decided 2026-12-11, owner**) | (1) Tasks 2b and 2d accepted; proceed with task 3, `csrs-bsp`. (2) Develop a **native Rust game interface during S4**, and keep the original C ABI host as an **isolated compatibility adapter** for ReGameDLL (`csrs-gamedll`). The long-term aim is the whole server stack in Rust, even where that costs more development time, effort or tokens: this is a private educational project, and learning Rust-native engine architecture matters more than minimising effort. (3) Objectives: the engine is designed around safe native Rust interfaces, not permanently around the C ABI; the interface grows incrementally from measured engine and game-library needs; traits, typed state, explicit ownership and stable entity handles where they fit; legacy C structs, raw pointers, dynamic loading and the necessary `unsafe` stay inside the ABI and compatibility layers; ReGameDLL compatibility is kept through `csrs-gamedll`; the original ReGameDLL and Xash3D stay behavioural references and test oracles; native Rust game rules will later run through the Rust interface without C function pointers; native and WebAssembly execution are both design targets; the interface is validated with a small synthetic Rust game before it grows; `csrs-pmove`, `csrs-math` and the protocol crates are reused; the full S5 rules are not started in S4. (4) S4's milestones are unchanged: host the original ReGameDLL, support the unmodified browser client. (5) The superseded development recordings are kept. Oracle first, strict parity, Clippy and hygiene stay; commits without pushing |
