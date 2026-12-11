@@ -1,8 +1,9 @@
 # S4 results: a Rust engine that hosts the unmodified ReGameDLL
 
 Status: **in progress** (started 2026-12-11, session 14, D20; native game interface added by D21). Done: tasks 1, 2 (2a-2d)
-and 3 (3a-3d, `csrs-text` and `csrs-bsp`), and task 4 (`csrs-world`, the collision and world queries, studio hitboxes
-included). Next: task 5, the engine core. Plan: `BUILD-PLAN.md`, stage S4.
+and 3 (3a-3d, `csrs-text` and `csrs-bsp`), task 4 (`csrs-world`, the collision and world queries, studio hitboxes
+included; accepted), and the 5a design (`docs/game-interface.md`, **awaiting architectural review**). Next, after
+review: 5b. Plan: `BUILD-PLAN.md`, stage S4.
 Claim tags: **verified** (read in code, ran, measured), **inherited**, **inferred**.
 
 ## Approach (D20)
@@ -721,7 +722,8 @@ so the game's private state is constant and a key fixes the bones. `.mdl` files 
 - **Fuzzing:** `world_query` now also builds a studio model, bones (NaN included, sometimes too few) and studio entities
   (clients too) from the input, runs movement traces and position tests, and feeds the input to `StudioModel::parse`.
   A 600 s run: 3,008,781 inputs, no crash, no timeout; then, after the last code change (`c_int`, 4e item 12), a
-  120 s run on the final code that first replays the whole corpus: 615,022 inputs, clean. Logs in `private/s4/world/`.
+  120 s run on the final code that first replays the whole corpus: 615,022 inputs, clean. **Full 600 s on the final
+  code** (`77f87dd`, session 18): 2,824,274 inputs, no crash, no timeout, no new artifact. Logs in `private/s4/world/`.
 - **wasm32:** `experiments/world-wasm` places eight studio entities with a synthetic three-hitbox model and bones made
   from the request (half clients, half with `STUDIO_TRACE_HITBOX`, half without a shield) and asks movement queries with
   every `usehull`. **Native and wasm32 answers are equal on all 150 maps** (150 distinct digests); 21,453 answers carry a
@@ -730,3 +732,44 @@ so the game's private state is constant and a key fixes the bones. `.mdl` files 
 
 Not part of task 4, though the plan's crate table lists them under `csrs-world`: the adapter from `csrs_pmove::World`
 (C `playermove_t`, raw model pointers) to `csrs-world`, and PVS/PAS. Both serve the engine core and belong to task 5.
+Both are now placed in task 5's steps (`docs/game-interface.md`, section 14).
+
+**Accepted (session 18):** task 4, with the warm-cache limitation as documented. **Open coverage item:** a player with
+a shield (all 21 hitboxes traced) has not been recorded with the bones oracle.
+
+## Task 5a: the native game interface, designed from measurement (D21)
+
+Design document: **`docs/game-interface.md`**, written for architectural review before any interface code. Inputs, all
+measured or read on 2026-12-11 [verified]:
+- the census and the two call logs (union: 77 of 159 engine slots ever called; 29 of 55 game functions in the call logs,
+  plus 5 browser-only ones and the blending interface);
+- a nesting analysis of the call logs, which finds that **only `SetAbsBox` and `OnFreeEntPrivateData` are ever
+  re-entered, and neither calls the engine** (0 nested calls on both maps);
+- the entity lifecycle: the reuse rule, which gives 50 serials on one slot during the map loads; 108 and 100
+  create-and-remove calls inside `Spawn`; 96 frees at session end;
+- the frame order and the `globalvars_t` channels, from the engine source.
+
+What it proposes, in short:
+- **One engine core, generic over where entity fields live:** typed Rust records for native games, C edict memory for
+  ReGameDLL. Exactly one authoritative copy either way.
+- **Ownership split:** shared fields in the store; slot bookkeeping in the engine; private state in the game; resources,
+  simulation and network state in the engine.
+- **`EntityId { index, serial }`**, with stale handles checked natively and C pointers left unchecked as in C.
+- **No re-entry into a native game.** The two measured re-entries and the bone callback become hook data (an abs-box
+  rule, published bone inputs) and a top-level notification.
+- **Typed services and events** mapped to the measured slots; globals become parameters.
+- **`csrs-gamedll`** translates both ways. **`csrs-game-synth`** proves the interface natively and on wasm32.
+- **Crate changes:** `csrs-world` reads entity fields through a view instead of its `Body` copy. The
+  `csrs_pmove::World` adapter goes in `csrs-engine` (5b); PVS/PAS goes in `csrs-world`, oracle first (5c).
+- Eight decisions (G1-G8) for review.
+
+**Spike** (`experiments/game-interface-spike`, throwaway, std only) [verified, ran]:
+- one generic engine core drives a native game and a C-style game (raw pointers, `extern "C"` re-entry) to the same
+  state and the same call structure;
+- 6 of 6 tests on x86_64 and i686, Clippy clean on both, builds for `wasm32-unknown-unknown`.
+
+Found on the way:
+- the C store must be fixed-capacity;
+- the borrow checker enforces "no record reference across a game call";
+- direct field writes by a C game are invisible until the next read, so the engine may not cache fields.
+

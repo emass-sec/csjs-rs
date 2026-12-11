@@ -535,3 +535,38 @@ Local, read-only; same fork state as above.
   - S3's `verify_capture` on `cap1` and `cap2` after the tokenizer moved;
   - mutation runs on `load.rs` (scratch copies, restored).
 - No web sources were used for these tasks.
+
+## Read and run in session 18 (S4 task 5a), 2026-12-11
+
+- **Xash3D engine** (`~/code/csjs/game/engine/engine/`, read-only):
+  - `server/sv_game.c`: `SV_SetMinMaxSize` 165-183; `SV_FreePrivateData` 947-961; `SV_InitEdict` 969-982;
+    `SV_FreeEdict` 990-1018; `SV_AllocEdict` 1027-1052; `SV_AllocPrivateData` 1078-1130; `pfnRemoveEntity` 1774-1789;
+    `pfnMakeStatic` 1807; `pfnDropToFloor` around 1868; `pfnSetOrigin` 1912-1919; `pfnPvAllocEntPrivateData` 2923;
+    `pfnSetFatPVS` 4223, `pfnSetFatPAS` around 4257, `pfnCheckVisibility` 4297; `trace_flags` resets 204, 290;
+    `ShouldCollide` call in `sv_world.c`.
+  - `server/sv_phys.c`: `SV_TryThink` 206, `SV_RunThink` 235-246, `SV_PlayerRunThink` 259-274, `SV_Impact` 283-303,
+    `SV_Physics_Entity` 1692-1752, `SV_Physics` 1780-1819.
+  - `server/sv_world.c`: `SV_HullForStudioModel` test of `trace_flags` 296; `SV_TouchLinks` 499 and its `Touch` 562;
+    `SV_FindTouchedLeafs` 581; `SV_LinkEdict` 627-636; `ShouldCollide` 1105.
+  - `server/sv_main.c`: `SV_RunGameFrame` 678-709; `Host_ServerFrame` 754ff.
+  - `server/sv_pmove.c`: `SV_SetupPMove` 515; `SV_RunCmd` 878-1003.
+  - `server/sv_frame.c`: `SetupVisibility` 85, `AddToFullPack` 122, `UpdateClientData` 559, `GetWeaponData` 581,
+    `SV_SendClientMessages` 811.
+  - `common/mod_studio.c`: bone calls 400, 761, 787; blending interface 1254-1276.
+  - `common/mod_bmodel.c`: `Mod_GetPVSForPoint` 1139, `Mod_FatPVS` 1203-1227, `Mod_BoxVisible` 1311,
+    `Mod_CalcPHS` 3651.
+- **ReGameDLL** (`~/code/csjs/game/cs16-client/3rdparty/ReGameDLL_CS/regamedll/`, read-only):
+  - `dlls/cbase.cpp`: `gNewDLLFunctions` 57-64; `GetNewDLLFunctions` 303-313; `DispatchSpawn` 315ff.;
+    `DispatchObjectCollsionBox` 612-620; `SetObjectCollisionBox` 783-829; `trace_flags` 1063, 1209, 1369;
+    `OnFreeEntPrivateData` 1617ff.
+  - `dlls/combat.cpp:45`; `dlls/weapons.h` 152, 278, 479; `dlls/weapons.cpp` 451-455, 2471-2475, 2847.
+  - `dlls/client.cpp`: `MarkEntityInPVS` 4551, `IsPlayerOccluded` 4657ff., `AddToFullPack` 4717-4903;
+    `dlls/animation.cpp:527`.
+  - A grep of `dlls/` for `Server_GetPhysicsInterface`: no match.
+- **Recordings analysed (private):** `calllog-dust2-v3` and `calllog-oilrig-v3` (`calllog.jsonl`, `census.tsv`);
+  nesting, parent stacks and lifecycle counted with scratch scripts that were not kept.
+- **Built and run:**
+  - `experiments/game-interface-spike`: tests on x86_64 (`rust:1-bookworm`) and i686 (`csrs-rust-i686`), Clippy on
+    both, the wasm32 build (`csrs-rust-wasm`);
+  - the `world_query` fuzz target for 600 s on `77f87dd`.
+- No web sources were used.
