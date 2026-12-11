@@ -31,6 +31,11 @@ pub struct PhysEnt {
     pub model: Option<ModelRef>,
     /// `pe->studiomodel`: set for entities with a studio model (players).
     pub studio: Option<StudioRef>,
+    /// What a hitbox trace passes to the game's bone setup.
+    pub frame: f32,
+    pub sequence: i32,
+    pub controller: [u8; 4],
+    pub blending: [u8; 2],
 }
 
 /// The player hull sizes by `usehull` (`host.player_mins`/`player_maxs`): the game's `GetHullBounds`, or the
@@ -50,26 +55,51 @@ pub struct PmWorld<'a> {
     pub ents: &'a [PhysEnt],
     pub usehull: i32,
     pub features: Features,
+    /// The studio models, the engine's studio state and the game's bones; `None`: hitbox traces are refused.
+    pub studio: Option<&'a crate::studio::Studio>,
 }
 
-/// A hull chosen for a physent: a brush model's (with its `clip_mins`) or a box (`pm_boxhull`, whose
-/// `clip_mins` are never set: zero).
+/// A hull chosen for a physent: a brush model's (with its `clip_mins`), a box (`pm_boxhull`) or hitboxes (the
+/// studio hulls); the last two never have `clip_mins` set: zero.
 enum Chosen<'a> {
     Bsp(Hull<'a>, Vec3),
     Box(BoxHull),
+    Studio(crate::studio::StudioHullSet),
 }
 
 impl Chosen<'_> {
-    fn hull(&self) -> Hull<'_> {
-        match self {
-            Chosen::Bsp(h, _) => *h,
-            Chosen::Box(b) => b.hull(),
-        }
-    }
     fn clip_mins(&self) -> Vec3 {
         match self {
             Chosen::Bsp(_, m) => *m,
-            Chosen::Box(_) => [0.0; 3],
+            Chosen::Box(_) | Chosen::Studio(_) => [0.0; 3],
+        }
+    }
+
+    /// The trace in the hull's frame (`PM_PlayerTraceExt`, `pm_trace.c:449-491`).
+    fn trace(&self, start_l: Vec3, end_l: Vec3, end: Vec3) -> Result<Trace, Error> {
+        let mut tb = Trace::init(end);
+        match self {
+            Chosen::Bsp(h, _) => h.trace(start_l, end_l, &mut tb)?,
+            Chosen::Box(b) => b.hull().trace(start_l, end_l, &mut tb)?,
+            Chosen::Studio(set) => return set.trace(start_l, end_l, end, true),
+        }
+        Ok(tb)
+    }
+
+    /// Whether any of the hulls holds the point in solid (`PM_TestPlayerPosition`, `pm_trace.c:631-646`).
+    fn solid_at(&self, p: Vec3) -> Result<bool, Error> {
+        let one = |h: Hull<'_>| h.point_contents(h.firstclipnode, p).map(|c| c == contents::SOLID);
+        match self {
+            Chosen::Bsp(h, _) => one(*h),
+            Chosen::Box(b) => one(b.hull()),
+            Chosen::Studio(set) => {
+                for j in 0..set.numhitboxes {
+                    if one(set.hull(j))? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
         }
     }
 }
@@ -135,13 +165,16 @@ impl<'a> PmWorld<'a> {
                     continue;
                 }
                 if st.allow_hitbox_trace(self.usehull) && flags & pm_flags::STUDIO_BOX == 0 {
-                    return Err(Error::Unsupported("studio hitbox trace (task 4, last step)"));
+                    // Hitboxes, with the offset cleared.
+                    (Chosen::Studio(self.hull_for_studio(pe, *st, uh)?), [0.0; 3])
+                } else {
+                    (Chosen::Box(self.box_for(pe, uh)), pe.origin)
                 }
-                (Chosen::Box(self.box_for(pe, uh)), pe.origin)
             } else {
-                (Chosen::Box(self.box_for(pe, uh)), pe.origin)
+                // Neither a brush nor a studio model: skipped here (`pm_trace.c:394`), but a box for
+                // PM_TestPlayerPosition.
+                continue;
             };
-            let hull = chosen.hull();
             let rotated = pe.solid == solid::BSP && !is_null(pe.angles);
             let transform_bbox = self.features.pusher_ext
                 && (crate::consts::check_angles(pe.angles[0]) || crate::consts::check_angles(pe.angles[2]))
@@ -160,8 +193,7 @@ impl<'a> PmWorld<'a> {
             } else {
                 (sub(start, offset), sub(end, offset), None)
             };
-            let mut tb = Trace::init(end);
-            hull.trace(start_l, end_l, &mut tb)?;
+            let mut tb = chosen.trace(start_l, end_l, end)?;
             finish_pm_trace(&mut tb, start, end, matrix.as_ref());
             if tb.fraction < total.fraction {
                 total = tb;
@@ -169,6 +201,15 @@ impl<'a> PmWorld<'a> {
             }
         }
         Ok(total)
+    }
+
+    /// `PM_HullForStudio` (`pm_trace.c:180-187`): the physent's hitboxes, widened by half the player box, without
+    /// an entity (so no shield rule).
+    fn hull_for_studio(&self, pe: &PhysEnt, st: StudioRef, uh: usize) -> Result<crate::studio::StudioHullSet, Error> {
+        let studio = self.studio.ok_or(Error::Unsupported("studio hitbox trace without studio models"))?;
+        let d = sub(self.hulls.maxs[uh], self.hulls.mins[uh]);
+        let size = [d[0] * 0.5, d[1] * 0.5, d[2] * 0.5];
+        studio.hull_for_studio(st, pe.frame, pe.sequence, pe.angles, pe.origin, size, pe.controller, pe.blending, None)
     }
 
     fn box_for(&self, pe: &PhysEnt, uh: usize) -> BoxHull {
@@ -192,12 +233,11 @@ impl<'a> PmWorld<'a> {
             } else if pe.model.is_some() {
                 let (h, clip_mins, off) = self.hull_for_bsp(pe)?;
                 (Chosen::Bsp(h, clip_mins), off)
-            } else if pe.studio.as_ref().is_some_and(|s| s.allow_hitbox_trace(self.usehull)) {
-                return Err(Error::Unsupported("studio hitbox position test (task 4, last step)"));
+            } else if let Some(st) = pe.studio.filter(|s| s.allow_hitbox_trace(self.usehull)) {
+                (Chosen::Studio(self.hull_for_studio(pe, st, uh)?), [0.0; 3])
             } else {
                 (Chosen::Box(self.box_for(pe, uh)), pe.origin)
             };
-            let hull = chosen.hull();
             let pos_l = if pe.solid == solid::BSP && !is_null(pe.angles) {
                 let transform_bbox = self.features.pusher_ext
                     && (crate::consts::check_angles(pe.angles[0]) || crate::consts::check_angles(pe.angles[2]))
@@ -212,7 +252,7 @@ impl<'a> PmWorld<'a> {
             } else {
                 sub(pos, offset)
             };
-            if hull.point_contents(hull.firstclipnode, pos_l)? == contents::SOLID {
+            if chosen.solid_at(pos_l)? {
                 return Ok((i as i32, trace));
             }
         }

@@ -41,11 +41,18 @@ pub struct Body {
     pub owner: Option<u32>,
     /// `SV_ModelHandle(modelindex)`: `None` when no model is set.
     pub model: Option<ModelRef>,
+    /// What a studio hitbox trace reads: the animation state passed to the game's bone setup, and `gamestate`
+    /// (ReGameDLL: 1 for a player without a shield).
+    pub frame: f32,
+    pub sequence: i32,
+    pub controller: [u8; 4],
+    pub blending: [u8; 2],
+    pub gamestate: i32,
 }
 
 /// One server world: the map, the entities by edict number, the area tree, and the settings that change
 /// answers.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct SvWorld {
     pub map: Map,
     pub features: Features,
@@ -59,26 +66,35 @@ pub struct SvWorld {
     pub groupmask: i32,
     bodies: Vec<Option<Body>>,
     pub area: AreaTree,
+    /// Studio models, the engine's studio hull state and the game's bones (shared with the movement queries).
+    pub studio: crate::studio::Studio,
 }
 
-/// The hull chosen for an entity, with its `clip_mins` (box hulls have none: zero).
+/// The hull chosen for an entity, with its `clip_mins` (box and studio hulls have none: zero).
 enum Chosen<'a> {
     Bsp(Hull<'a>, Vec3),
     Box(BoxHull),
+    /// Hitbox hulls (`hullcount` > 1, or 1 without a hitgroup).
+    Studio(crate::studio::StudioHullSet),
 }
 
 impl Chosen<'_> {
-    fn hull(&self) -> Hull<'_> {
-        match self {
-            Chosen::Bsp(h, _) => *h,
-            Chosen::Box(b) => b.hull(),
-        }
-    }
     fn clip_mins(&self) -> Vec3 {
         match self {
             Chosen::Bsp(_, m) => *m,
-            Chosen::Box(_) => [0.0; 3],
+            Chosen::Box(_) | Chosen::Studio(_) => [0.0; 3],
         }
+    }
+
+    /// The trace in the hull's frame.
+    fn trace(&self, start_l: Vec3, end_l: Vec3, end: Vec3) -> Result<Trace, Error> {
+        let mut trace = Trace::init(end);
+        match self {
+            Chosen::Bsp(h, _) => h.trace(start_l, end_l, &mut trace)?,
+            Chosen::Box(b) => b.hull().trace(start_l, end_l, &mut trace)?,
+            Chosen::Studio(set) => return set.trace(start_l, end_l, end, false),
+        }
+        Ok(trace)
     }
 }
 
@@ -98,6 +114,63 @@ struct MoveClip {
     ignoretrans: bool,
     monsterclip: bool,
     trace_flags: i32,
+}
+
+/// The end of `SV_ClipMoveToEntity` (`sv_world.c:918-937`): the end point and the plane in world terms.
+fn finish(trace: &mut Trace, start: Vec3, end: Vec3, matrix: Option<&crate::math::Matrix4>) {
+    if trace.fraction != 1.0 {
+        // compute endpos (generic case)
+        trace.endpos = lerp(start, trace.fraction, end);
+        if let Some(m) = matrix {
+            let (n, d) = matrix_transform_positive_plane(m, trace.plane.normal, trace.plane.dist);
+            trace.plane.normal = n;
+            trace.plane.dist = d;
+        } else {
+            trace.plane.dist = dot(trace.endpos, trace.plane.normal);
+        }
+    }
+}
+
+/// C's `(int)f` as the SSE2 reference executes it (`cvttss2si`): truncation, and `INT_MIN` for a NaN or a value
+/// outside the `int` range (undefined in C; Rust's `as` would saturate instead).
+fn c_int(f: f32) -> i32 {
+    if f.is_nan() || f >= 2_147_483_648.0 || f < -2_147_483_648.0 {
+        i32::MIN
+    } else {
+        f as i32
+    }
+}
+
+/// `SV_StudioPlayerBlend` (`sv_world.c:76-98`): the blend value for a client's pitch, and the pitch left for the
+/// bones. C conversions kept: `pitch * 3` truncated to an int, compared with the float range.
+fn player_blend(seq: &crate::studio::Sequence, pitch: &mut f32) -> i32 {
+    let mut blend = c_int(*pitch * 3.0);
+    if (blend as f32) < seq.blendstart {
+        *pitch -= seq.blendstart / 3.0;
+        blend = 0;
+    } else if (blend as f32) > seq.blendend {
+        *pitch -= seq.blendend / 3.0;
+        blend = 255;
+    } else {
+        if seq.blendend - seq.blendstart < 0.1 {
+            blend = 127; // catch qc error
+        } else {
+            blend = c_int(255.0 * (blend as f32 - seq.blendstart) / (seq.blendend - seq.blendstart));
+        }
+        *pitch = 0.0;
+    }
+    blend
+}
+
+/// `SphereIntersect` (`public/xash3d_mathlib.c:244-257`).
+#[allow(clippy::neg_cmp_op_on_partial_ord)] // the engine's `<=` test negated: NaN must give true
+fn sphere_intersect(center: Vec3, radius_sq: f32, pt: Vec3, dir: Vec3) -> bool {
+    let p = sub(pt, center);
+    let a = dot(dir, dir);
+    let b = 2.0 * dot(p, dir);
+    let c = dot(p, p) - radius_sq;
+    // `if (insideSqr <= 0.000001f) return false;`: a NaN counts as an intersection.
+    !(b * b - 4.0 * a * c <= 0.000001)
 }
 
 /// `World_MoveBounds` (`engine/common/world.h:33-50`).
@@ -146,6 +219,7 @@ impl SvWorld {
             groupop: 0,
             groupmask: 0,
             bodies: Vec::new(),
+            studio: crate::studio::Studio::default(),
         }
     }
 
@@ -254,29 +328,17 @@ impl SvWorld {
 
     #[allow(clippy::too_many_arguments)]
     fn clip_move_body(&self, ent: u32, b: &Body, start: Vec3, mins: Vec3, maxs: Vec3, end: Vec3, trace_flags: i32) -> Result<Trace, Error> {
-        let mut trace = Trace::init(end);
         let (chosen, mut offset) = match b.model {
-            Some(ModelRef::Studio(st)) => {
-                // SV_HullForStudioModel (`:279-352`)
-                let size = sub(maxs, mins);
-                let mut complex = false;
-                if is_null(size) && trace_flags & FTRACE_SIMPLEBOX == 0 {
-                    complex = true;
-                    if b.flags & (flags::CLIENT | flags::FAKECLIENT) != 0 && self.clienttrace == 0.0 {
-                        complex = false; // no hitboxes for clients: their box
-                    }
-                }
-                if st.flags & crate::studio::STUDIO_TRACE_HITBOX != 0 || complex {
-                    return Err(Error::Unsupported("studio hitbox trace (task 4, last step)"));
-                }
-                self.hull_for_entity(b, mins, maxs)?
-            }
+            // Hitboxes: the offset is cleared. A SOLID_BSP studio entity with angles still turns the move below.
+            Some(ModelRef::Studio(st)) => match self.hull_for_studio_model(ent, b, st, mins, maxs, trace_flags)? {
+                Some(set) => (Chosen::Studio(set), [0.0; 3]),
+                None => self.hull_for_entity(b, mins, maxs)?,
+            },
             _ => self.hull_for_entity(b, mins, maxs)?,
         };
         let rotated = (b.solid == solid::BSP || b.solid == solid::PORTAL) && !is_null(b.angles);
         // keep untransformed bbox less than 45 degress or train on subtransit.bsp will stop working
         let transform_bbox = self.features.pusher_ext && (check_angles(b.angles[0]) || check_angles(b.angles[2])) && !is_null(mins);
-        let hull = chosen.hull();
         let mut matrix = None;
         let (start_l, end_l) = if rotated {
             let m = matrix_from_entity(b.angles, if transform_bbox { b.origin } else { offset }, 1.0);
@@ -302,34 +364,70 @@ impl SvWorld {
         } else {
             (sub(start, offset), sub(end, offset))
         };
-        hull.trace(start_l, end_l, &mut trace)?;
-        if trace.fraction != 1.0 {
-            // compute endpos (generic case)
-            trace.endpos = lerp(start, trace.fraction, end);
-            if let Some(m) = &matrix {
-                let (n, d) = matrix_transform_positive_plane(m, trace.plane.normal, trace.plane.dist);
-                trace.plane.normal = n;
-                trace.plane.dist = d;
-            } else {
-                trace.plane.dist = dot(trace.endpos, trace.plane.normal);
-            }
-        }
+        let mut trace = chosen.trace(start_l, end_l, end)?;
+        finish(&mut trace, start, end, matrix.as_ref());
         if trace.fraction < 1.0 || trace.startsolid {
             trace.ent = Some(ent);
         }
         Ok(trace)
     }
 
-    /// `SV_CheckSphereIntersection` (`sv_world.c:107-139`): only clients are tested, against a sphere from
-    /// their studio sequence's box.
-    fn sphere_intersection(&self, b: &Body) -> Result<bool, Error> {
+    /// `SV_HullForStudioModel` (`sv_world.c:279-352`): hitboxes when the model asks for them or the move is a
+    /// line without `FTRACE_SIMPLEBOX` (for clients only with `sv_clienttrace` on, and then with a box of
+    /// `sv_clienttrace` units); `None`: the entity's box. A client's hitboxes use the engine's own pitch blend and
+    /// centred controllers, not the entity's.
+    #[allow(clippy::too_many_arguments)]
+    fn hull_for_studio_model(&self, ent: u32, b: &Body, st: crate::studio::StudioRef, mins: Vec3, maxs: Vec3, trace_flags: i32) -> Result<Option<crate::studio::StudioHullSet>, Error> {
+        let mut size = sub(maxs, mins);
+        let mut scale = 0.5f32;
+        let mut complex = false;
+        let client = b.flags & (flags::CLIENT | flags::FAKECLIENT) != 0;
+        if is_null(size) && trace_flags & FTRACE_SIMPLEBOX == 0 {
+            complex = true;
+            if client {
+                if self.clienttrace == 0.0 {
+                    complex = false; // so no way to trace studiomodels by hitboxes
+                } else {
+                    scale = self.clienttrace * 0.5;
+                    size = [1.0, 1.0, 1.0];
+                }
+            }
+        }
+        if st.flags & crate::studio::STUDIO_TRACE_HITBOX == 0 && !complex {
+            return Ok(None);
+        }
+        size = [size[0] * scale, size[1] * scale, size[2] * scale];
+        let edict = Some((ent, b.gamestate));
+        let set = if client {
+            // Legacy defect: the engine indexes the sequences without a range check here.
+            let m = self.studio.model(st)?;
+            let seq = usize::try_from(b.sequence).ok().and_then(|i| m.sequences.get(i)).ok_or(Error::Malformed("client sequence out of range (the engine would read past the table)"))?;
+            let mut angles = b.angles;
+            let blend = player_blend(seq, &mut angles[0]);
+            self.studio.hull_for_studio(st, b.frame, b.sequence, angles, b.origin, size, [0x7F; 4], [blend as u8, 0], edict)?
+        } else {
+            self.studio.hull_for_studio(st, b.frame, b.sequence, b.angles, b.origin, size, b.controller, b.blending, edict)?
+        };
+        Ok(Some(set))
+    }
+
+    /// `SV_CheckSphereIntersection` (`sv_world.c:107-139`): clients only, against a sphere around the origin
+    /// whose "squared radius" is, as written there, the sum over the axes of the larger of `|bbmin|` and `|bbmax|` of
+    /// the current sequence (out of range: sequence 0). Without a studio model: true.
+    fn sphere_intersection(&self, b: &Body, start: Vec3, end: Vec3) -> Result<bool, Error> {
         if b.flags & (flags::CLIENT | flags::FAKECLIENT) == 0 {
             return Ok(true);
         }
-        match b.model {
-            Some(ModelRef::Studio(_)) => Err(Error::Unsupported("sphere test against a client's studio sequence")),
-            _ => Ok(true), // no model, or not a studio model: no extradata
+        let Some(ModelRef::Studio(st)) = b.model else { return Ok(true) };
+        let m = self.studio.model(st)?;
+        let seq = usize::try_from(b.sequence).ok().filter(|&i| i < m.sequences.len()).unwrap_or(0);
+        let Some(sd) = m.sequences.get(seq) else { return Err(Error::Malformed("studio model without sequences")) };
+        let mut r = 0.0f32;
+        for i in 0..3 {
+            let (a, c) = (sd.bbmin[i].abs(), sd.bbmax[i].abs());
+            r += if a > c { a } else { c };
         }
+        Ok(sphere_intersect(b.origin, r, start, sub(end, start)))
     }
 
     /// `SV_ClipToEntity` (`sv_world.c:1090-1179`): false stops the walk of the current list (the trace is
@@ -363,7 +461,7 @@ impl SvWorld {
         if !bounds_intersect(clip.boxmins, clip.boxmaxs, t.absmin, t.absmax) {
             return Ok(true);
         }
-        if t.solid != solid::SLIDEBOX && !self.sphere_intersection(t)? {
+        if t.solid != solid::SLIDEBOX && !self.sphere_intersection(t, clip.start, clip.end)? {
             return Ok(true);
         }
         if let Some(p) = pass {
@@ -533,8 +631,7 @@ impl SvWorld {
             if !bounds_intersect(p, p, t.absmin, t.absmax) {
                 continue;
             }
-            let (chosen, offset) = self.hull_for_bsp(t, [0.0; 3], [0.0; 3])?;
-            let hull = chosen.hull();
+            let (Chosen::Bsp(hull, _), offset) = self.hull_for_bsp(t, [0.0; 3], [0.0; 3])? else { unreachable!("hull_for_bsp gives a bsp hull") };
             let test = if crate::consts::model_flags_has_origin(self.map.model(model)?.flags) && !is_null(t.angles) {
                 matrix_itransform(&matrix_from_entity(t.angles, offset, 1.0), p)
             } else {
@@ -558,5 +655,34 @@ impl SvWorld {
             self.water_links(p, c, n.children[1])?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_blend_converts_as_the_sse2_engine_does() {
+        let seq = crate::studio::Sequence { bbmin: [0.0; 3], bbmax: [0.0; 3], blendstart: -90.0, blendend: 90.0 };
+        // 10.9 * 3 = 32.7, truncated to 32: 255 * 122 / 180 = 172.83 -> 172, pitch zeroed.
+        let mut p = 10.9;
+        assert_eq!((player_blend(&seq, &mut p), p), (172, 0.0));
+        // Below the range: blend 0, the pitch moved by start / 3.
+        let mut p = -40.0;
+        assert_eq!((player_blend(&seq, &mut p), p), (0, -10.0));
+        // A NaN pitch converts to INT_MIN (cvttss2si), which is below the range, as in the engine.
+        let mut p = f32::NAN;
+        assert_eq!(player_blend(&seq, &mut p), 0);
+        assert!(p.is_nan());
+        assert_eq!((c_int(-0.9), c_int(3e9), c_int(-3e9)), (0, i32::MIN, i32::MIN));
+    }
+
+    #[test]
+    fn sphere_test_keeps_the_engines_comparison() {
+        // Through the centre, past it, and a NaN (the engine returns false only for `<= 0.000001`).
+        assert!(sphere_intersect([0.0; 3], 4.0, [-10.0, 0.0, 0.0], [20.0, 0.0, 0.0]));
+        assert!(!sphere_intersect([0.0; 3], 4.0, [-10.0, 3.0, 0.0], [20.0, 0.0, 0.0]));
+        assert!(sphere_intersect([0.0; 3], 4.0, [f32::NAN, 0.0, 0.0], [20.0, 0.0, 0.0]));
     }
 }

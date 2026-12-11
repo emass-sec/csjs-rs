@@ -37,6 +37,8 @@ mod ffi_pm;
 #[cfg(all(target_arch = "x86", target_os = "linux"))]
 mod ffi_director;
 #[cfg(all(target_arch = "x86", target_os = "linux"))]
+mod ffi_blend;
+#[cfg(all(target_arch = "x86", target_os = "linux"))]
 mod ffi_mdump;
 #[cfg(all(target_arch = "x86", target_os = "linux"))]
 mod ffi_reask;

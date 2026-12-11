@@ -21,7 +21,9 @@ use std::path::PathBuf;
 use csrs_bsp::{LoadOptions, PlayerHulls as BspHulls};
 use csrs_spy::pmq::{self, kind, Dec};
 use csrs_world::pm::{PhysEnt, PlayerHulls, PmWorld};
-use csrs_world::studio::StudioRef;
+use csrs_world::studio::{BoneMatrix, BoneRequest, Bones, Studio, StudioModel, StudioRef};
+use std::cell::RefCell;
+use std::rc::Rc;
 use csrs_spy::wqr::{self, SvKind};
 use csrs_world::{consts::Features, Body, Error, Map, ModelRef, SvWorld, Trace};
 
@@ -158,6 +160,11 @@ mod pe {
     pub const SOLID: usize = 96;
     pub const SKIN: usize = 100;
     pub const RENDERMODE: usize = 104;
+    pub const INFO: usize = 80;
+    pub const FRAME: usize = 108;
+    pub const SEQUENCE: usize = 112;
+    pub const CONTROLLER: usize = 116;
+    pub const BLENDING: usize = 120;
 }
 
 /// STATE_BEFORE payload offsets: head[592] (origin at 56), cmd[52], nummoveent, numvisent, physinfo[256],
@@ -187,7 +194,7 @@ fn model_ref(name: &[u8], ty: i32, map_name: &str) -> Option<ModelRef> {
     (name == format!("maps/{map_name}.bsp").as_bytes()).then_some(ModelRef::Brush(0))
 }
 
-fn decode_entities(p: &[u8], map_name: &str) -> Option<(u8, Vec<PhysEnt>)> {
+fn decode_entities(p: &[u8], map_name: &str, session: Option<&SvWorld>) -> Option<(u8, Vec<PhysEnt>)> {
     let mut d = Dec(p);
     let list = d.u8()?;
     let n = d.u32()?;
@@ -197,7 +204,11 @@ fn decode_entities(p: &[u8], map_name: &str) -> Option<(u8, Vec<PhysEnt>)> {
         let name = d.str()?.unwrap_or(&[]);
         let ty = d.i32()?;
         let model = if u32_at(raw, pe::MODEL) == 0 { None } else { model_ref(name, ty, map_name) };
-        let studio = (u32_at(raw, pe::STUDIOMODEL) != 0).then(StudioRef::default);
+        // `pe->studiomodel` is the entity's studio model: the session's snapshot names it (`pe->info` is the edict).
+        // Without a session the model is unknown (flags 0) and hitbox traces are deferred.
+        let studio = (u32_at(raw, pe::STUDIOMODEL) != 0).then(|| {
+            session.and_then(|w| w.body(u32_at(raw, pe::INFO))).and_then(|b| if let Some(ModelRef::Studio(st)) = b.model { Some(st) } else { None }).unwrap_or_default()
+        });
         out.push(PhysEnt {
             origin: v3_at(raw, pe::ORIGIN),
             angles: v3_at(raw, pe::ANGLES),
@@ -208,6 +219,10 @@ fn decode_entities(p: &[u8], map_name: &str) -> Option<(u8, Vec<PhysEnt>)> {
             rendermode: i32_at(raw, pe::RENDERMODE),
             model,
             studio,
+            frame: f32_at(raw, pe::FRAME),
+            sequence: i32_at(raw, pe::SEQUENCE),
+            controller: [raw[pe::CONTROLLER], raw[pe::CONTROLLER + 1], raw[pe::CONTROLLER + 2], raw[pe::CONTROLLER + 3]],
+            blending: [raw[pe::BLENDING], raw[pe::BLENDING + 1]],
         });
     }
     Some((list, out))
@@ -217,7 +232,7 @@ fn physref(d: &mut Dec) -> Option<(u8, u32)> {
     Some((d.u8()?, d.u32()?))
 }
 
-fn pm_stream(map: &Map, map_name: &str, bytes: &[u8], tag: &str, r: &mut Report) {
+fn pm_stream(map: &Map, map_name: &str, bytes: &[u8], tag: &str, r: &mut Report, session: Option<&SvWorld>) {
     assert!(bytes.starts_with(pmq::MAGIC), "{tag}: not a v2 stream");
     let mut call: Option<Call> = None;
     for (k, p) in pmq::chunks(bytes) {
@@ -245,13 +260,13 @@ fn pm_stream(map: &Map, map_name: &str, bytes: &[u8], tag: &str, r: &mut Report)
             }
             kind::ENTITIES => {
                 let c = call.as_mut().expect("ENTITIES outside a call");
-                let (list, ents) = decode_entities(p, map_name).expect("bad ENTITIES chunk");
+                let (list, ents) = decode_entities(p, map_name, session).expect("bad ENTITIES chunk");
                 c.lists[list as usize] = ents;
             }
             kind::QUERY => {
                 let q = pmq::Query::decode(p).expect("bad QUERY");
                 let c = call.as_mut().expect("QUERY outside a call");
-                pm_query(map, c, &q, tag, r);
+                pm_query(map, c, &q, tag, r, session.map(|w| &w.studio));
             }
             kind::CALL_END => call = None,
             _ => {}
@@ -259,8 +274,8 @@ fn pm_stream(map: &Map, map_name: &str, bytes: &[u8], tag: &str, r: &mut Report)
     }
 }
 
-fn pm_query(map: &Map, c: &mut Call, q: &pmq::Query, tag: &str, r: &mut Report) {
-    let w = PmWorld { map, hulls: &c.hulls, ents: &c.lists[0], usehull: q.usehull, features: Features::default() };
+fn pm_query(map: &Map, c: &mut Call, q: &pmq::Query, tag: &str, r: &mut Report, studio: Option<&Studio>) {
+    let w = PmWorld { map, hulls: &c.hulls, ents: &c.lists[0], usehull: q.usehull, features: Features::default(), studio };
     let mut d = Dec(&q.args);
     let res = &q.result;
     let at = || format!("{tag} ordinal {} usehull {}", q.ordinal, q.usehull);
@@ -412,6 +427,11 @@ mod ev {
     pub const FLAGS: usize = 420;
     pub const CONTAINING: usize = 520;
     pub const GROUPINFO: usize = 576;
+    pub const SEQUENCE: usize = 296;
+    pub const FRAME: usize = 304;
+    pub const CONTROLLER: usize = 316;
+    pub const BLENDING: usize = 320;
+    pub const GAMESTATE: usize = 568;
 }
 
 /// Reads `rel` under `dir`, matching each path component without regard to case, as the engine's file
@@ -429,22 +449,102 @@ fn read_nocase(dir: &std::path::Path, rel: &str) -> Option<Vec<u8>> {
     std::fs::read(at).ok()
 }
 
-/// `studiohdr_t::flags` (offset 136: id, version, name[64], length, five vec3) of a model in the game data.
-fn studio_flags(game: Option<&PathBuf>, name: &[u8], cache: &mut BTreeMap<Vec<u8>, u32>) -> u32 {
-    if let Some(&f) = cache.get(name) {
-        return f;
-    }
-    let rel = String::from_utf8_lossy(name).into_owned();
-    let f = game
-        .and_then(|g| ["cstrike", "valve"].iter().find_map(|d| read_nocase(&g.join(d), &rel)))
-        .filter(|b| b.len() >= 140 && &b[..4] == b"IDST")
-        .map(|b| u32_at(&b, 136))
-        .unwrap_or_else(|| panic!("studio model {rel} not found in --game"));
-    cache.insert(name.to_vec(), f);
-    f
+/// The studio models met so far, by name, parsed from the game data (`--game`).
+#[derive(Default)]
+struct StudioTable {
+    by_name: BTreeMap<Vec<u8>, u32>,
+    models: Vec<StudioModel>,
 }
 
-fn sv_model(name: Option<&[u8]>, modelindex: i32, map_name: &str, game: Option<&PathBuf>, cache: &mut BTreeMap<Vec<u8>, u32>) -> Option<ModelRef> {
+impl StudioTable {
+    fn get(&mut self, game: Option<&PathBuf>, name: &[u8]) -> StudioRef {
+        if let Some(&id) = self.by_name.get(name) {
+            return StudioRef { id, flags: self.models[id as usize].flags };
+        }
+        let rel = String::from_utf8_lossy(name).into_owned();
+        let bytes = game.and_then(|g| ["cstrike", "valve"].iter().find_map(|d| read_nocase(&g.join(d), &rel))).unwrap_or_else(|| panic!("studio model {rel} not found in --game"));
+        let m = StudioModel::parse(&bytes).unwrap_or_else(|e| panic!("studio model {rel}: {e}"));
+        let id = self.models.len() as u32;
+        self.by_name.insert(name.to_vec(), id);
+        self.models.push(m);
+        StudioRef { id, flags: self.models[id as usize].flags }
+    }
+}
+
+/// The key of one bone setup: model name and every argument, floats by bits.
+#[allow(clippy::too_many_arguments)]
+fn bones_key(model: &[u8], frame: f32, sequence: i32, angles: [f32; 3], origin: [f32; 3], controller: [u8; 4], blending: [u8; 2], ibone: i32, edict: i32) -> Vec<u32> {
+    let mut k: Vec<u32> = model.iter().map(|&b| u32::from(b)).collect();
+    k.push(u32::MAX);
+    k.extend(bits(&[frame]));
+    k.push(sequence as u32);
+    k.extend(bits(&angles));
+    k.extend(bits(&origin));
+    k.extend(controller.iter().chain(&blending).map(|&b| u32::from(b)));
+    k.push(ibone as u32);
+    k.push(edict as u32);
+    k
+}
+
+/// Bones as the game computed them in the recorded session, looked up by the request's full key (no frame runs
+/// during the queries, so the game's private state is constant). `log` keeps our requests in order, to compare
+/// with the engine's.
+struct Recorded {
+    by_key: BTreeMap<Vec<u32>, Vec<BoneMatrix>>,
+    names: Vec<Vec<u8>>,
+    log: BoneLog,
+}
+
+/// Our bone setups, as keys, in the order we asked them.
+type BoneLog = Rc<RefCell<Vec<Vec<u32>>>>;
+
+impl Bones for Recorded {
+    fn setup_bones(&mut self, q: &BoneRequest) -> Result<Vec<BoneMatrix>, Error> {
+        let name = self.names.get(q.model.id as usize).ok_or(Error::Malformed("unknown studio id"))?;
+        let key = bones_key(name, q.frame, q.sequence, q.angles, q.origin, q.controller, q.blending, q.ibone, q.edict.map_or(-1, |e| e as i32));
+        self.log.borrow_mut().push(key.clone());
+        self.by_key.get(&key).cloned().ok_or(Error::Unsupported("bones not recorded in the session (engine cache warm before it, or a different request)"))
+    }
+}
+
+fn rec_key(b: &wqr::BonesRec) -> Vec<u32> {
+    bones_key(&b.model, b.frame, b.sequence, b.angles, b.origin, b.controller, b.blending, b.ibone, b.edict)
+}
+
+fn rec_bones(b: &wqr::BonesRec) -> Vec<BoneMatrix> {
+    b.bones.chunks_exact(12).map(|m| [[m[0], m[1], m[2], m[3]], [m[4], m[5], m[6], m[7]], [m[8], m[9], m[10], m[11]]]).collect()
+}
+
+/// The bone-setup order check. The engine's cache is not empty when a session starts (it is cleared only at a map
+/// change, and not exported), so we may ask for bones the engine had cached: its calls must be ours in order, and
+/// each extra call of ours a key the engine has not asked for earlier in the session.
+fn bone_order(engine: &[Vec<u32>], ours: &[Vec<u32>]) -> (bool, usize, String) {
+    let show = |k: &Vec<u32>| {
+        let n = k.iter().position(|&x| x == u32::MAX).unwrap_or(0);
+        format!("{} edict {} seq {}", k[..n].iter().map(|&b| b as u8 as char).collect::<String>(), k[k.len() - 1] as i32, k[n + 2] as i32)
+    };
+    let (mut j, mut extra) = (0, 0);
+    for (i, k) in ours.iter().enumerate() {
+        if engine.get(j) == Some(k) {
+            j += 1;
+        } else if engine[..j].contains(k) {
+            return (false, extra, format!("our call {i} ({}) was asked by the engine earlier in the session, so it was cached", show(k)));
+        } else {
+            extra += 1;
+        }
+    }
+    if j < engine.len() {
+        return (false, extra, format!("engine call {j} ({}) is not among ours in order", show(&engine[j])));
+    }
+    (true, extra, String::new())
+}
+
+/// Every STUDIO_BONES record of a movement stream, in order.
+fn pm_bones(bytes: &[u8]) -> Vec<wqr::BonesRec> {
+    pmq::chunks(bytes).filter(|(k, _)| *k == wqr::kind::STUDIO_BONES).map(|(_, p)| wqr::BonesRec::decode(p).expect("bad STUDIO_BONES chunk")).collect()
+}
+
+fn sv_model(name: Option<&[u8]>, modelindex: i32, map_name: &str, game: Option<&PathBuf>, table: &mut StudioTable) -> Option<ModelRef> {
     if modelindex == 0 {
         return None;
     }
@@ -453,7 +553,7 @@ fn sv_model(name: Option<&[u8]>, modelindex: i32, map_name: &str, game: Option<&
         return Some(m);
     }
     if name.ends_with(b".mdl") {
-        return Some(ModelRef::Studio(StudioRef { flags: studio_flags(game, name, cache) }));
+        return Some(ModelRef::Studio(table.get(game, name)));
     }
     Some(ModelRef::Other)
 }
@@ -494,7 +594,7 @@ fn describe_trace_result(b: &[u8]) -> String {
 }
 
 /// Counts the edge cases an equal `TraceResult` exercised. `rotated` lists brush entities with angles.
-fn cover(r: &mut Report, start: [f32; 3], end: [f32; 3], res: &[u8], rotated: &std::collections::BTreeSet<i32>) {
+fn cover(r: &mut Report, start: [f32; 3], end: [f32; 3], res: &[u8], rotated: &std::collections::BTreeSet<i32>, studio: &std::collections::BTreeSet<i32>) {
     let mut add = |k: &'static str| *r.coverage.entry(k).or_default() += 1;
     add("traces");
     if start == end {
@@ -517,6 +617,12 @@ fn cover(r: &mut Report, start: [f32; 3], end: [f32; 3], res: &[u8], rotated: &s
         0 => add("hit: world"),
         -1 => {}
         e if rotated.contains(&e) => add("hit: rotated brush entity"),
+        e if studio.contains(&e) => {
+            add("hit: studio entity");
+            if i32_at(res, 52) != 0 {
+                add("hit: studio entity, hitgroup set");
+            }
+        }
         _ => add("hit: other entity"),
     }
     let n = v3_at(res, 36);
@@ -608,10 +714,12 @@ fn deepest(map: &Map) -> (usize, String, usize) {
 
 static SHOW: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-fn sv_stream(map: &Map, map_name: &str, game: Option<&PathBuf>, bytes: &[u8], tag: &str, r: &mut Report) {
+/// The server stream; returns the world (its studio state) for the session's movement stream, and the engine's
+/// bone setups in order.
+fn sv_stream(map: &Map, map_name: &str, game: Option<&PathBuf>, bytes: &[u8], tag: &str, r: &mut Report, pm_extra: &[wqr::BonesRec]) -> (SvWorld, Vec<Vec<u32>>, BoneLog) {
     let c = wqr::read(bytes).unwrap_or_else(|e| panic!("{tag}: {e}"));
     let mut w = SvWorld::new(map.clone());
-    let mut cache = BTreeMap::new();
+    let mut cache = StudioTable::default();
     // Pointers in the snapshot are identities: each edict's own address is its pContainingEntity.
     let by_ptr: BTreeMap<u32, i32> = c.edicts.iter().map(|e| (u32_at(&e.entvars, ev::CONTAINING), e.index)).collect();
     for e in &c.edicts {
@@ -636,9 +744,29 @@ fn sv_stream(map: &Map, map_name: &str, game: Option<&PathBuf>, bytes: &[u8], ta
             groupinfo: i32_at(v, ev::GROUPINFO),
             owner,
             model: sv_model(e.model.as_deref(), i32_at(v, ev::MODELINDEX), map_name, game, &mut cache),
+            frame: f32_at(v, ev::FRAME),
+            sequence: i32_at(v, ev::SEQUENCE),
+            controller: [v[ev::CONTROLLER], v[ev::CONTROLLER + 1], v[ev::CONTROLLER + 2], v[ev::CONTROLLER + 3]],
+            blending: [v[ev::BLENDING], v[ev::BLENDING + 1]],
+            gamestate: i32_at(v, ev::GAMESTATE),
         };
         w.set_body(e.index as u32, Some(body));
     }
+    // Studio models and the recorded bones (this stream's and the session's movement stream's).
+    let names: Vec<Vec<u8>> = {
+        let mut v = vec![Vec::new(); cache.models.len()];
+        for (n, &id) in &cache.by_name {
+            v[id as usize] = n.clone();
+        }
+        v
+    };
+    let engine_order: Vec<Vec<u32>> = c.bones.values().flatten().chain(pm_extra).map(rec_key).collect();
+    let mut by_key = BTreeMap::new();
+    for b in c.bones.values().flatten().chain(pm_extra) {
+        by_key.insert(rec_key(b), rec_bones(b));
+    }
+    let log = Rc::new(RefCell::new(Vec::new()));
+    w.studio = Studio { models: std::mem::take(&mut cache.models), bones: RefCell::new(Box::new(Recorded { by_key, names, log: log.clone() })), ..Studio::default() };
     let rotated: std::collections::BTreeSet<i32> = c
         .edicts
         .iter()
@@ -646,6 +774,13 @@ fn sv_stream(map: &Map, map_name: &str, game: Option<&PathBuf>, bytes: &[u8], ta
         .map(|e| e.index)
         .collect();
     *r.coverage.entry("brush entities with angles in the snapshot").or_default() += rotated.len() as u64;
+    for e in &c.edicts {
+        if let Some(b) = w.body(e.index as u32).filter(|b| matches!(b.model, Some(ModelRef::Studio(_)))) {
+            let k = if b.flags & (csrs_world::consts::flags::CLIENT | csrs_world::consts::flags::FAKECLIENT) != 0 { "client" } else { "other" };
+            *r.coverage.entry(if b.gamestate == 1 { format!("studio entities in the snapshot: {k}, gamestate 1 (last hitbox dropped)") } else { format!("studio entities in the snapshot: {k}, gamestate {}", b.gamestate) }.leak()).or_default() += 1;
+        }
+    }
+    let studio_ents: std::collections::BTreeSet<i32> = c.edicts.iter().filter(|e| w.body(e.index as u32).is_some_and(|b| matches!(b.model, Some(ModelRef::Studio(_))))).map(|e| e.index).collect();
     // Link order. A stream with AREA_LINKS holds the engine's lists: link in that order, then offer every other
     // edict to `link` (none may land in a list), and compare the whole tree. Older streams: edict order, an
     // approximation that can change which of two tied entities a trace reports.
@@ -711,7 +846,7 @@ fn sv_stream(map: &Map, map_name: &str, game: Option<&PathBuf>, bytes: &[u8], ta
                 let (nm, sk) = (d.i32().unwrap(), d.i32().unwrap());
                 let out = w.trace_line(s, e, nm, skip(sk), 0).map(|t| trace_result_bytes(&t));
                 if out.as_ref().is_ok_and(|b| b == res) {
-                    cover(r, s, e, res, &rotated);
+                    cover(r, s, e, res, &rotated, &studio_ents);
                 }
                 let label = format!("pfnTraceLine no_monsters {nm}");
                 r.note(&label, out.clone().map(|b| b == *res), || format!("{}: engine {} | ours {}", at(), describe_trace_result(res), out.map(|b| describe_trace_result(&b)).unwrap_or_default()));
@@ -721,7 +856,7 @@ fn sv_stream(map: &Map, map_name: &str, game: Option<&PathBuf>, bytes: &[u8], ta
                 let (nm, hull, sk) = (d.i32().unwrap(), d.i32().unwrap(), d.i32().unwrap());
                 let out = w.trace_hull(s, e, nm, hull, skip(sk), 0).map(|t| trace_result_bytes(&t));
                 if out.as_ref().is_ok_and(|b| b == res) {
-                    cover(r, s, e, res, &rotated);
+                    cover(r, s, e, res, &rotated, &studio_ents);
                 }
                 let label = format!("pfnTraceHull hull {hull}");
                 r.note(&label, out.clone().map(|b| b == *res), || format!("{}: engine {} | ours {}", at(), describe_trace_result(res), out.map(|b| describe_trace_result(&b)).unwrap_or_default()));
@@ -736,7 +871,7 @@ fn sv_stream(map: &Map, map_name: &str, game: Option<&PathBuf>, bytes: &[u8], ta
                 let (hull, ent) = (d.i32().unwrap(), d.i32().unwrap());
                 let out = w.trace_model(s, e, hull, ent as u32, 0).map(|t| t.map(|t| trace_result_bytes(&t)));
                 if out.as_ref().is_ok_and(|b| b.as_deref() == Some(&res[..])) {
-                    cover(r, s, e, res, &rotated);
+                    cover(r, s, e, res, &rotated, &studio_ents);
                 }
                 let label = format!("pfnTraceModel hull {hull}");
                 r.note(&label, out.clone().map(|b| b.as_deref() == Some(&res[..])), || format!("{}: engine {} | ours {}", at(), describe_trace_result(res), out.ok().flatten().map(|b| describe_trace_result(&b)).unwrap_or_default()));
@@ -753,6 +888,7 @@ fn sv_stream(map: &Map, map_name: &str, game: Option<&PathBuf>, bytes: &[u8], ta
             }
         }
     }
+    (w, engine_order, log)
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -760,11 +896,13 @@ fn sv_stream(map: &Map, map_name: &str, game: Option<&PathBuf>, bytes: &[u8], ta
 fn main() {
     let mut args = std::env::args().skip(1);
     let (mut bsp, mut pms, mut svs, mut out, mut max_examples, mut game) = (None, Vec::new(), Vec::new(), None, 20usize, None);
+    let mut sessions: Vec<PathBuf> = Vec::new();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--bsp" => bsp = args.next().map(PathBuf::from),
             "--pm" => pms.push(PathBuf::from(args.next().expect("--pm <file>"))),
             "--sv" => svs.push(PathBuf::from(args.next().expect("--sv <file>"))),
+            "--session" => sessions.push(PathBuf::from(args.next().expect("--session <dir>"))),
             "--out" => out = args.next().map(PathBuf::from),
             "--game" => game = args.next().map(PathBuf::from),
             "--show" => {
@@ -785,12 +923,28 @@ fn main() {
     for p in &pms {
         let b = std::fs::read(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
         let tag = p.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() + "/" + &p.file_name().unwrap().to_string_lossy();
-        pm_stream(&map, &map_name, &b, &tag, &mut r);
+        pm_stream(&map, &map_name, &b, &tag, &mut r, None);
     }
     for p in &svs {
         let b = std::fs::read(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
         let tag = p.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() + "/" + &p.file_name().unwrap().to_string_lossy();
-        sv_stream(&map, &map_name, game.as_ref(), &b, &tag, &mut r);
+        sv_stream(&map, &map_name, game.as_ref(), &b, &tag, &mut r, &[]);
+    }
+    // A session: its server stream, then its movement stream with the same studio state and bones, in the order
+    // the engine asked them (ffi_wqrandom.rs).
+    for d in &sessions {
+        let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let sv = std::fs::read(d.join("sv-random.bin")).unwrap_or_else(|e| panic!("{}: {e}", d.display()));
+        let pm = std::fs::read(d.join("pmove-random.bin")).unwrap_or_else(|e| panic!("{}: {e}", d.display()));
+        let extra = pm_bones(&pm);
+        let (w, engine_order, log) = sv_stream(&map, &map_name, game.as_ref(), &sv, &format!("{name}/sv-random.bin"), &mut r, &extra);
+        pm_stream(&map, &map_name, &pm, &format!("{name}/pmove-random.bin"), &mut r, Some(&w));
+        let ours = log.borrow().clone();
+        *r.coverage.entry("studio bone setups recorded by the engine").or_default() += engine_order.len() as u64;
+        *r.coverage.entry("studio bone setups asked by csrs-world").or_default() += ours.len() as u64;
+        let (ok, extra, why) = bone_order(&engine_order, &ours);
+        *r.coverage.entry("studio bone setups asked only by csrs-world (engine cache warm before the session)").or_default() += extra as u64;
+        r.note("studio bone setups: the engine's calls, in order", Ok(ok), || format!("{name}: {why}"));
     }
     let mut s = String::new();
     writeln!(s, "# world_parity: `{map_name}`\n").unwrap();
