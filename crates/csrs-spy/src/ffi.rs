@@ -81,6 +81,11 @@ fn now() -> f32 {
     unsafe { if GLOBALS.is_null() { 0.0 } else { *GLOBALS } }
 }
 
+/// The engine's `globalvars_t` (null before `GiveFnptrsToDll`).
+pub(crate) unsafe fn globals_ptr() -> *const u8 {
+    GLOBALS as *const u8
+}
+
 pub(crate) unsafe fn orig<F: Copy>(slot: usize) -> F {
     debug_assert_eq!(core::mem::size_of::<F>(), core::mem::size_of::<usize>());
     core::mem::transmute_copy(&csrs_spy_orig[slot])

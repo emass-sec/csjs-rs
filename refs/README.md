@@ -88,6 +88,10 @@ denormals-are-zero), unchanged for the whole session. Neither the engine nor ReG
   recorded world answers (`crates/csrs-spy/src/bin/pm-replay.rs`). Strict result plus ULP and absolute-error diagnostics.
 - `REASK=<pmove-v2.bin> e2e/s05/scenario.sh ...`: asks a recording's world queries again through the running engine
   (`crates/csrs-spy/src/ffi_reask.rs`); with `ENGINE=` another engine build.
+- `WQRANDOM=<n>[,<seed>] e2e/s05/scenario.sh e2e/s05/scenarios/wq-random.scn <map> <name>` (S4 task 2c): asks the
+  running engine generated world queries and records the answers (`sv-random.bin`, `pmove-random.bin`;
+  `crates/csrs-spy/src/ffi_wqrandom.rs`). With `ENGINE=target/refs/engine-sse2/xash`, the collision oracle for
+  `csrs-world`. `cargo run -p csrs-spy --example wq_inventory` summarizes and compares the files.
 - `python3 -I refs/fp-census.py [--focus=...] target/refs/<build>/asm ...`: the instruction census.
 - `experiments/libm-parity/`: glibc's `sinf`/`cosf` against the Rust `libm` crate, exhaustively and on the recordings.
 - `experiments/math-parity/`: glibc, Arm optimized-routines, the Rust `libm` crate, Emscripten's musl and the deployed engine's

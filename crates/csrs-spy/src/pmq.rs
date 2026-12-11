@@ -17,7 +17,8 @@ pub const MAGIC: &[u8; 8] = b"CSRSPM02";
 pub mod kind {
     /// Text `key=value` lines: format version, measured layout sizes, environment facts.
     pub const STREAM_INFO: u16 = 0x01;
-    /// u32 seq, u8 entry (0 = PM_Init, 1 = PM_Move), i32 server argument (-1 for PM_Init),
+    /// u32 seq, u8 entry (0 = PM_Init, 1 = PM_Move, 2 = synthetic query batch, wq-random mode), i32 server
+    /// argument (-1 for PM_Init and synthetic calls),
     /// f32 server time, i32 player_index.
     pub const CALL_BEGIN: u16 = 0x10;
     /// head[592] cmd[52] i32 nummoveent i32 numvisent physinfo[256] movevars[160] hulls[96] i32 runfuncs.
@@ -335,6 +336,9 @@ pub fn chunks(stream: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
 pub struct Summary {
     pub calls_init: u64,
     pub calls_move: u64,
+    /// Entry 2: synthetic calls of wq-random mode (`pmove-random.bin`): no movement call, only queries
+    /// the spy asked through the engine's callbacks.
+    pub calls_synthetic: u64,
     pub queries: u64,
     pub per_fn: BTreeMap<u16, u64>,
     pub nested: u64,
@@ -369,6 +373,7 @@ pub fn validate(stream: &[u8]) -> Result<Summary, String> {
                 match d.u8() {
                     Some(0) => s.calls_init += 1,
                     Some(1) => s.calls_move += 1,
+                    Some(2) => s.calls_synthetic += 1,
                     e => return Err(format!("bad entry {e:?}")),
                 }
                 open = Some((seq, Vec::new()));
