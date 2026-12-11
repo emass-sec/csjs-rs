@@ -4,10 +4,13 @@
 //! part. Prints Markdown. Nothing is replayed or compared; this only maps the oracle's coverage.
 //!
 //! Usage: `wq_inventory <out-dir>...` (each a spy output folder holding `pmove-v2.bin` and `reference.txt`).
+//! A folder from wq-random mode (task 2c) also holds `pmove-random.bin` and `sv-random.bin`: both are checked
+//! structurally and summarized the same way.
 //!
 //! Raw structs in the stream are i386 layouts (`docs/pmove-format.md`), so the offsets below are the i386 ones
 //! (`csrs_abi::pm::PhysEnt` measured on i686), not the host's.
-use csrs_spy::pmq::{chunks, kind, Dec, Query};
+use csrs_spy::pmq::{chunks, kind, validate, Dec, Query};
+use csrs_spy::wqr::{self, SvKind, TR_PHIT};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -86,8 +89,10 @@ fn classify_hit(ents: &[Ent], ent: i32) -> &'static str {
     }
 }
 
-fn read(dir: &Path) -> Inv {
-    let stream = std::fs::read(dir.join("pmove-v2.bin")).expect("pmove-v2.bin");
+fn read(dir: &Path, file: &str) -> Inv {
+    let stream = std::fs::read(dir.join(file)).expect(file);
+    let v = validate(&stream).unwrap_or_else(|e| panic!("{file}: {e}"));
+    println!("`{file}`: valid; {} PM_Move, {} synthetic calls, {} queries\n", v.calls_move, v.calls_synthetic, v.queries);
     let mut inv = Inv {
         reference: std::fs::read_to_string(dir.join("reference.txt"))
             .ok()
@@ -212,11 +217,29 @@ fn contents_name(c: i32) -> String {
 
 fn main() {
     let dirs: Vec<String> = std::env::args().skip(1).collect();
-    assert!(!dirs.is_empty(), "usage: wq_inventory <out-dir>...");
+    assert!(!dirs.is_empty(), "usage: wq_inventory <out-dir>... | wq_inventory --same <out-dir> <out-dir>");
+    if dirs[0] == "--same" {
+        return same(Path::new(&dirs[1]), Path::new(&dirs[2]));
+    }
     for d in &dirs {
         let path = Path::new(d);
-        let inv = read(path);
-        let name = path.file_name().unwrap().to_string_lossy();
+        let mut files = vec!["pmove-v2.bin"];
+        if path.join("pmove-random.bin").exists() {
+            files.push("pmove-random.bin");
+        }
+        for file in files {
+            report(path, file);
+        }
+        if path.join("sv-random.bin").exists() {
+            sv_report(path);
+        }
+    }
+}
+
+fn report(path: &Path, file: &str) {
+    {
+        let inv = read(path, file);
+        let name = format!("{}/{file}", path.file_name().unwrap().to_string_lossy());
         println!("### `{name}` (reference `{}`)\n", inv.reference);
         println!("Calls: {}. Largest physent list: {}.\n", inv.calls, inv.max_physents);
         println!("| callback | usehull | queries |\n|---|---:|---:|");
@@ -237,6 +260,91 @@ fn main() {
         let brush: Vec<&String> = inv.brush_models.iter().collect();
         println!("\nBrush entities seen ({}): {}\n", brush.len(), brush.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
     }
+}
+
+/// Reproducibility: two wq-random runs with the same map and seed must ask the same questions and get the same
+/// answers. Entity snapshots and STREAM_INFO are not compared (they hold process pointers and times).
+fn same(a: &Path, b: &Path) {
+    let sv = |d: &Path| wqr::read(&std::fs::read(d.join("sv-random.bin")).unwrap()).unwrap().queries;
+    let (qa, qb) = (sv(a), sv(b));
+    let diff = qa.iter().zip(&qb).filter(|(x, y)| x != y).count();
+    println!("sv-random.bin: {} and {} queries, {} differ", qa.len(), qb.len(), diff + qa.len().abs_diff(qb.len()));
+    let pmq_queries = |d: &Path| -> Vec<Query> {
+        let bytes = std::fs::read(d.join("pmove-random.bin")).unwrap();
+        chunks(&bytes).filter(|(k, _)| *k == kind::QUERY).map(|(_, p)| Query::decode(p).unwrap()).collect()
+    };
+    let (pa, pb) = (pmq_queries(a), pmq_queries(b));
+    let diff = pa.iter().zip(&pb).filter(|(x, y)| x != y).count();
+    println!("pmove-random.bin: {} and {} queries, {} differ", pa.len(), pb.len(), diff + pa.len().abs_diff(pb.len()));
+}
+
+fn sv_report(path: &Path) {
+    let bytes = std::fs::read(path.join("sv-random.bin")).expect("sv-random.bin");
+    let c = wqr::read(&bytes).unwrap_or_else(|e| panic!("sv-random.bin: {e}"));
+    let class: BTreeMap<i32, String> = c
+        .edicts
+        .iter()
+        .map(|e| (e.index, e.classname.as_deref().map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default()))
+        .collect();
+    let mut per: BTreeMap<String, u64> = BTreeMap::new();
+    let mut hit: BTreeMap<String, u64> = BTreeMap::new();
+    let mut contents: BTreeMap<i32, u64> = BTreeMap::new();
+    let (mut startsolid, mut partial, mut textures) = (0u64, 0u64, BTreeSet::new());
+    for q in &c.queries {
+        let mut d = Dec(&q.args);
+        let label = match q.kind {
+            SvKind::TraceHull => {
+                for _ in 0..6 {
+                    d.f32();
+                }
+                let _nm = d.i32();
+                format!("{} hull {}", q.kind.name(), d.i32().unwrap())
+            }
+            SvKind::TraceLine => {
+                for _ in 0..6 {
+                    d.f32();
+                }
+                format!("{} no_monsters {}", q.kind.name(), d.i32().unwrap())
+            }
+            k => k.name().to_string(),
+        };
+        *per.entry(label).or_default() += 1;
+        match q.kind {
+            SvKind::PointContents => *contents.entry(i32::from_le_bytes(q.result[..4].try_into().unwrap())).or_default() += 1,
+            SvKind::TraceTexture => {
+                if let Some(Some(t)) = Dec(&q.result).str() {
+                    textures.insert(String::from_utf8_lossy(t).into_owned());
+                }
+            }
+            _ => {
+                let r = &q.result;
+                let f = f32_at(r, TR_FRACTION);
+                if i32_at(r, TR_STARTSOLID) != 0 {
+                    startsolid += 1;
+                }
+                if f > 0.0 && f < 1.0 {
+                    partial += 1;
+                }
+                let idx = i32_at(r, TR_PHIT);
+                let what = if f >= 1.0 && idx <= 0 {
+                    "clear".to_string()
+                } else {
+                    class.get(&idx).cloned().unwrap_or_else(|| format!("index {idx}"))
+                };
+                *hit.entry(format!("{}: {what}", q.kind.name())).or_default() += 1;
+            }
+        }
+    }
+    println!("### `{}/sv-random.bin`\n", path.file_name().unwrap().to_string_lossy());
+    println!("Valid; {} queries, {} entities. {}\n", c.queries.len(), c.edicts.len(), c.info.iter().filter(|l| l.starts_with("map=") || l.starts_with("seed=") || l.starts_with("bounds=")).cloned().collect::<Vec<_>>().join("; "));
+    println!("| query | count |\n|---|---:|");
+    for (k, v) in &per {
+        println!("| `{k}` | {v} |");
+    }
+    println!("\nTrace outcomes (by the hit entity's class): {}", fmt_map(&hit, |k| k.clone()));
+    println!("\nTraces: startsolid {startsolid}, partial fraction {partial}");
+    println!("\n`pfnPointContents` results: {}", fmt_map(&contents, |k| contents_name(*k)));
+    println!("\nTexture names returned: {}\n", textures.len());
 }
 
 fn fmt_map<K, F: Fn(&K) -> String>(m: &BTreeMap<K, u64>, f: F) -> String {

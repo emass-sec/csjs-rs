@@ -74,7 +74,18 @@ static CALL: Mutex<Option<Call>> = Mutex::new(None);
 static STREAM: Mutex<Option<Stream>> = Mutex::new(None);
 
 pub fn open(dir: &Path) -> Result<(), String> {
-    let path = dir.join("pmove-v2.bin");
+    open_named(dir, "pmove-v2.bin")
+}
+
+/// Ends the current stream (flushed and closed) and continues in a new file. Used at the end of a scenario
+/// for the synthetic query calls of wq-random mode (`ffi_wqrandom.rs`), so the live recording stays as it was.
+pub fn switch_stream(dir: &Path, name: &str) -> Result<(), String> {
+    flush();
+    open_named(dir, name)
+}
+
+fn open_named(dir: &Path, name: &str) -> Result<(), String> {
+    let path = dir.join(name);
     let file = OpenOptions::new().create(true).write(true).truncate(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut w = BufWriter::with_capacity(4 << 20, file);
     let mut head = pmq::MAGIC.to_vec();

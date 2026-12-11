@@ -41,6 +41,11 @@ fi
 if [ -n "${REASK:-}" ]; then
   refmounts+=(--mount "type=bind,src=$(realpath "$REASK"),dst=/reask.bin,readonly" -e CSRS_SPY_REASK=/reask.bin)
 fi
+# Random world queries (S4 task 2c, crates/csrs-spy/src/ffi_wqrandom.rs): WQRANDOM=<n>[,<seed>] asks generated
+# questions at the end of the scenario; the answers go to sv-random.bin and pmove-random.bin.
+if [ -n "${WQRANDOM:-}" ]; then
+  refmounts+=(-e CSRS_SPY_WQRANDOM="$WQRANDOM")
+fi
 printf 'reference=%s\ngame_library_sha256=%s\nengine_sha256=%s\nmap=%s\nscenario=%s\n' \
   "$reference" "$gamelib_sha" "$engine_sha" "$map" "$(basename "$scn")" > "$out/reference.txt"
 cname=csrs-s05-scn-$$

@@ -19,6 +19,7 @@ pub mod fpenv;
 pub mod pmq;
 pub mod record;
 pub mod stream;
+pub mod wqr;
 
 #[cfg(all(target_arch = "x86", target_os = "linux"))]
 mod ffi;
@@ -28,3 +29,5 @@ mod ffi_pm;
 mod ffi_director;
 #[cfg(all(target_arch = "x86", target_os = "linux"))]
 mod ffi_reask;
+#[cfg(all(target_arch = "x86", target_os = "linux"))]
+mod ffi_wqrandom;

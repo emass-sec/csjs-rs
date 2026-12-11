@@ -341,6 +341,10 @@ unsafe fn finish(d: &mut Director, now: f32, why: &str) {
         server_print(&msg);
     }
     crate::ffi_pm::mark(now, &format!("director end: {why}"));
+    // After the mark: wq-random mode closes the live stream and writes its own files.
+    if let Some(msg) = crate::ffi_wqrandom::run(&out) {
+        server_print(&msg);
+    }
     server_print(&format!("director: end ({why})"));
     crate::ffi::flush_all();
     d.phase = Phase::Done;
