@@ -12,6 +12,7 @@ use core::ffi::{c_char, c_int, c_void, CStr};
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
@@ -71,6 +72,14 @@ struct Stream {
 }
 
 static CALL: Mutex<Option<Call>> = Mutex::new(None);
+/// Sequence number of the last call recorded (`u32::MAX`: the last call was not recorded).
+static LAST_SEQ: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// The stream sequence number of the call that just returned, so the call log can point to it.
+pub fn last_seq() -> Option<u32> {
+    let s = LAST_SEQ.load(Ordering::Relaxed);
+    (s != u32::MAX).then_some(s)
+}
 static STREAM: Mutex<Option<Stream>> = Mutex::new(None);
 
 pub fn open(dir: &Path) -> Result<(), String> {
@@ -672,6 +681,7 @@ unsafe fn entities(buf: &mut Vec<u8>, p: *const u8, list: u8, count_off: usize, 
 
 /// Records `call` (the real PM_Init or PM_Move) with all its callbacks. `entry`: 0 PM_Init, 1 PM_Move.
 pub unsafe fn record_call(p: *mut u8, entry: u8, server: i32, time: f32, call: impl FnOnce()) {
+    LAST_SEQ.store(u32::MAX, Ordering::Relaxed);
     if p.is_null() || !CUR.is_null() {
         return call(); // no struct, or a nested call (not expected): forward only
     }
@@ -685,6 +695,7 @@ pub unsafe fn record_call(p: *mut u8, entry: u8, server: i32, time: f32, call: i
         },
         Err(_) => return call(),
     };
+    LAST_SEQ.store(seq, Ordering::Relaxed);
     let mut buf = Vec::with_capacity(8192);
     let mut e = Enc::default();
     e.u32(seq).u8(entry).i32(server).f32(time).i32(rd_i32(p, pm::H_PLAYER_INDEX));

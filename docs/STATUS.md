@@ -1,7 +1,56 @@
 # STATUS (resume point)
 
-Updated: 2026-12-11, session 14. **S4 in progress on `stage/s4` (D20). S3 accepted and closed; `stage/s3` merged into
+Updated: 2026-12-11, session 14 (tasks 2b, 2d). **S4 in progress on `stage/s4` (D20). S3 accepted and closed; `stage/s3` merged into
 `main` (fast-forward, `13ef58e`).** S1 and S2 were closed and merged earlier (D18). Nothing pushed.
+
+Session 14, S4 tasks 2b and 2d (you approved 2b with the proposed scope, then 2d; instrumentation limited to what M1
+and M2 need, studio hitboxes left to task 4):
+- **Task 2b done: the engine-call log.** Format `csrs-calllog` 1, `docs/calllog-format.md`; results in
+  `docs/s4-results.md`.
+  - `csrs-spy` writes every call across the engine/game boundary in order, with nesting, frame lines, typed
+    arguments, results, output parameters and the state changed. Entities, strings and files are written as stable
+    references (`index.serial:classname`, text, name with SHA-256), never pointers.
+  - Every one of the 159 engine slots has a class: 82 typed, 7 index conversions counted only, 8 message writes in
+    the `MessageEnd` line, 1 summarized, 61 untyped (name only). All 55 game functions are typed.
+  - Recorded on the SSE2 engine with the original ReGameDLL, in two short fake-player scenarios: `de_dust2` (walk,
+    jump, duck, drop and pick up a weapon) twice, and `as_oilrig` (the elevator). **The log and the census agree on
+    every slot in all three runs**, the nesting is valid, and the two `de_dust2` map loads are identical once
+    time, random numbers and seeds are masked.
+  - **Confirmed by fake players:** map load and entity spawn order, precache and user-message order, player commands,
+    the weapon drop, a moving brush entity, session end.
+  - **Not exercised:** 10 engine slots the browser sessions use (`ModelIndex`, `TraceTexture`, `PlaybackEvent`,
+    the PVS and per-client functions, ...). The engine skips the per-client path for fake clients. Those are typed
+    and wait for M2 and M3: fake players do not replace browser tests.
+  - **Found on the way** (verified in source and by measurement):
+    - hibernation ignores bots, so fake-player-only sessions ran at about 20 Hz until `+sv_hibernate_when_empty 0`
+      (new `SERVER_ARGS=` in `scenario.sh`);
+    - the engine's random generator is seeded from the clock;
+    - fake clients lose 0.5 s of commands once, because their `connecttime` is set late;
+    - entity classes are found through `dlsym`.
+- **Task 2d done: BSP facts.** `crates/csrs-spy/examples/map_facts.rs` checks the map file against oracles that
+  already existed:
+  - the S3 map CRC code;
+  - the call log's key/values and hull bounds;
+  - the S3 captures' resource lists and `svc_serverdata`, through a new `--resources` option of `csrs-msg`'s
+    verifier;
+  - A0's WAD usage.
+
+  **All checks pass** on `de_dust2` and `as_oilrig`:
+  - map CRC equal to the engine's and to every `svc_serverdata`;
+  - 101 of 101 entities equal to the file after the engine's documented rewrites (`wad` dropped, `classname` first,
+    `angle` to `angles`);
+  - inline model bounds widened by exactly one unit;
+  - model 1 is the map and `*n` is at n + 1;
+  - every resource-list entry at the call log's index or explained (the map, its inline models, the 2 WADs it uses);
+  - hull sizes equal to `svc_serverdata`.
+- **Checks:** workspace 232 passed, 1 ignored; Clippy clean (host, i686, fuzz); hygiene clean. Nothing pushed.
+- **Next action: task 3, `csrs-bsp`** (evaluate `goldsrc-rs` against our reader; synthetic BSPs in tests; real
+  maps checked privately against 2d's six facts).
+- **Machine state:**
+  - `e2e/s05/out/calllog-*` (final set `-v3`, about 37 MB; earlier development runs kept);
+  - `private/s3/cap1/resources.tsv` and `cap2/resources.tsv`;
+  - the spy rebuilt;
+  - no containers running.
 
 Session 14, S4 start (D20: proceed to S4 with the rules in `BUILD-PLAN.md`, stage S4):
 - **`stage/s4`** branches from `main` at `13ef58e`.

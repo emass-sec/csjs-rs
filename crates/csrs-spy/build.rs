@@ -4,6 +4,8 @@
 //!    `src/ffi.rs`). Each stub adds 1 to its counter and jumps to the engine's function. It does
 //!    not touch the arguments or the stack, so it works for every signature, variadic ones too.
 //!    Addressing is PC-relative (call/pop), so the library needs no text relocations.
+//!    Also generated: the console stubs of format v2 and the call log's logging trampolines and
+//!    `pfnAlertMessage` stub (see the comments below).
 //! 2. Builds an empty placeholder named `cs_server.so` and links against it, so the spy gets a
 //!    `DT_NEEDED` entry for the real ReGameDLL, found at run time through the rpath
 //!    (`CSRS_SPY_GAMEDLL_DIR`, default `/csjs`, where the server image keeps it). The engine resolves
@@ -55,6 +57,34 @@ fn main() {
         .unwrap();
     }
     asm.push_str("    .bss\n    .p2align 2\n    .globl csrs_spy_con_hook\n    .hidden csrs_spy_con_hook\ncsrs_spy_con_hook:\n    .zero 4\n    .globl csrs_spy_con_orig\n    .hidden csrs_spy_con_orig\ncsrs_spy_con_orig:\n    .zero 12\n");
+    // Call log (S4 task 2b, src/ffi_calllog.rs), installed only when it is on:
+    // - one logging trampoline per slot, for the slots without a typed hook: it counts like the counting
+    //   trampoline, calls the hook with the slot number on a 16-byte aligned stack, restores the frame and
+    //   jumps to the engine's function with the caller's stack untouched (so every signature works);
+    // - pfnAlertMessage (slot 61, variadic): the hook gets (type, format, pointer to the first variadic
+    //   argument), which is an i386 `va_list`, so it can format the text with vsnprintf.
+    asm.push_str("    .text\n");
+    for i in 0..SLOTS {
+        let off = i * 4;
+        write!(
+            asm,
+            "    .p2align 4\ncsrs_spy_ltramp_{i}:\n    call 1f\n1:  popl %eax\n    lock incl (csrs_spy_counts - 1b + {off})(%eax)\n    pushl %ebp\n    movl %esp, %ebp\n    andl $-16, %esp\n    subl $12, %esp\n    pushl ${i}\n    call *(csrs_spy_untyped_hook - 1b)(%eax)\n    movl %ebp, %esp\n    popl %ebp\n    call 2f\n2:  popl %eax\n    jmp *(csrs_spy_orig - 2b + {off})(%eax)\n"
+        )
+        .unwrap();
+    }
+    let alert = 61 * 4;
+    write!(
+        asm,
+        "    .p2align 4\n    .globl csrs_spy_alert\n    .hidden csrs_spy_alert\ncsrs_spy_alert:\n    call 1f\n1:  popl %eax\n    lock incl (csrs_spy_counts - 1b + {alert})(%eax)\n    pushl %ebp\n    movl %esp, %ebp\n    andl $-16, %esp\n    subl $4, %esp\n    leal 16(%ebp), %ecx\n    pushl %ecx\n    pushl 12(%ebp)\n    pushl 8(%ebp)\n    call *(csrs_spy_alert_hook - 1b)(%eax)\n    movl %ebp, %esp\n    popl %ebp\n    call 2f\n2:  popl %eax\n    jmp *(csrs_spy_orig - 2b + {alert})(%eax)\n"
+    )
+    .unwrap();
+    asm.push_str("    .section .data.rel.ro,\"aw\"\n    .p2align 2\n    .globl csrs_spy_ltramps\n    .hidden csrs_spy_ltramps\ncsrs_spy_ltramps:\n");
+    for i in 0..SLOTS {
+        writeln!(asm, "    .long csrs_spy_ltramp_{i}").unwrap();
+    }
+    for name in ["csrs_spy_untyped_hook", "csrs_spy_alert_hook"] {
+        write!(asm, "    .bss\n    .p2align 2\n    .globl {name}\n    .hidden {name}\n{name}:\n    .zero 4\n").unwrap();
+    }
     fs::write(out.join("tramps.s"), asm).unwrap();
 
     // Empty placeholder: only its file name matters (no SONAME, so DT_NEEDED = "cs_server.so").

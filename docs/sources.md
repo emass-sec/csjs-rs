@@ -463,3 +463,35 @@ Local, read-only; same fork state as above.
 - **ReGameDLL** (read, vendored copy in `game/cs16-client/3rdparty/ReGameDLL_CS`): `regamedll/dlls/animation.cpp:527`
   (`Server_GetBlendingInterface` export), `regamedll/dlls/cbase.cpp:303` (`GetNewDLLFunctions`).
 - **GitHub API** (2026-12-11): `repos/FWGS/xash3d-fwgs`: `license` null, `pushed_at` 2026-12-10.
+
+## Read and run in session 14 (S4 tasks 2b and 2d), 2026-12-11
+
+- **Engine code** (read), fork `~/code/csjs` at `f648675`, `game/engine`:
+  - `engine/common/host.c:196-198`, `:458-468` (hibernation counts only real clients), `:660` (`Host_Autosleep`);
+  - `engine/common/common.c:109-132` (`COM_SetRandomSeed` from `time(NULL)`, `COM_RandomLong`);
+  - `engine/common/net_ws.c:149` (`clockwindow`, 0.5);
+  - `engine/common/mod_bmodel.c:2237-2239` (submodel bounds spread by one unit);
+  - `engine/server/sv_main.c:247-290` (`SV_CheckCmdTimes`), `:754-797` (`Host_ServerFrame` order);
+  - `engine/server/sv_phys.c:1780` (`SV_Physics`);
+  - `engine/server/sv_frame.c:85`, `:122`, `:559`, `:581` (game calls on the per-client path), `:781`, `:826`,
+    `:915` (fake clients skipped);
+  - `engine/server/sv_pmove.c:136-180` (`SV_ShouldUnlagForPlayer`, `SV_GetTrueOrigin`, `SV_GetTrueMinMax`),
+    `:437-455` (`SV_InitClientMove`, hull bounds), `:680-695`, `:885-1001` (`SV_RunCmd`);
+  - `engine/server/sv_game.c:1002` (serial number bumped on free), `:1064` (class factories through `dlsym`),
+    `:2068-2072` (`pfnEmitAmbientSound`), `:3795-3830` (`pfnRunPlayerMove`), `:4862-5040` (`SV_ParseEdict`),
+    `:5231-5341` (game library load order);
+  - `engine/server/sv_init.c:48-91` (`SV_AddResource`), `:241-265` (`SV_GenericIndex`), `:299-367`
+    (`SV_ReadResourceList`, `SV_CreateGenericResources`), `:376-433` (`SV_CreateResourceList`), `:503`, `:598`,
+    `:603`, `:624`, `:1016-1042` (`SV_SpawnServer`: world and inline model slots);
+  - `engine/server/sv_client.c:1375-1390` (client times reset), `:1500-1511` (`svc_serverdata` hulls), `:2178-2190`
+    (`connecttime` at `begin`);
+  - `engine/eiface.h:100-140` (`enginefuncs_t` order, slot 30), `engine/custom.h:28-34` (resource types).
+- **Run:**
+  - the call-log scenarios on the SSE2 engine with the original ReGameDLL (`calllog-*`, final set `-v3`; private);
+  - `calllog_report` on each, with the census of S0.5 `session4` and S3 `cap1`;
+  - two short runs of the SSE2 engine (no network, game data read-only) for the engine's map CRC of `de_dust2` and
+    `as_oilrig`;
+  - `csrs-msg` `verify_capture --resources` on `cap2` and on `cap1` (`--prefix`): no mismatches;
+  - `map_facts` on both maps;
+  - `scripts/cargo.sh test --workspace` (232 passed, 1 ignored), `scripts/clippy.sh` (clean), `scripts/hygiene.sh`.
+- No web sources were used for these tasks.

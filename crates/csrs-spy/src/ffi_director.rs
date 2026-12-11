@@ -94,7 +94,9 @@ static FAKE: Mutex<Option<(Vec<CString>, CString)>> = Mutex::new(None);
 
 pub unsafe extern "C" fn h_cmd_argv(i: c_int) -> *const c_char {
     crate::ffi::count(E_CMD_ARGV);
-    argv_uncounted(i)
+    let r = argv_uncounted(i);
+    crate::ffi_calllog::cmd(E_CMD_ARGV, Some(i), r, None);
+    r
 }
 
 pub unsafe fn argv_uncounted(i: c_int) -> *const c_char {
@@ -108,7 +110,9 @@ pub unsafe fn argv_uncounted(i: c_int) -> *const c_char {
 
 pub unsafe extern "C" fn h_cmd_args() -> *const c_char {
     crate::ffi::count(E_CMD_ARGS);
-    args_uncounted()
+    let r = args_uncounted();
+    crate::ffi_calllog::cmd(E_CMD_ARGS, None, r, None);
+    r
 }
 
 pub unsafe fn args_uncounted() -> *const c_char {
@@ -122,12 +126,10 @@ pub unsafe fn args_uncounted() -> *const c_char {
 
 pub unsafe extern "C" fn h_cmd_argc() -> c_int {
     crate::ffi::count(E_CMD_ARGC);
-    if let Ok(g) = FAKE.lock() {
-        if let Some((argv, _)) = g.as_ref() {
-            return argv.len() as c_int;
-        }
-    }
-    orig::<extern "C" fn() -> c_int>(E_CMD_ARGC)()
+    let fake = FAKE.lock().ok().and_then(|g| g.as_ref().map(|(argv, _)| argv.len() as c_int));
+    let r = fake.unwrap_or_else(|| orig::<extern "C" fn() -> c_int>(E_CMD_ARGC)());
+    crate::ffi_calllog::cmd(E_CMD_ARGC, None, core::ptr::null(), Some(r));
+    r
 }
 
 /// Runs the game's ClientCommand for `ed` with `words` as the command line. The spy's own
@@ -137,7 +139,7 @@ unsafe fn fake_command(ed: usize, words: &[&str]) {
     let args = CString::new(words[1..].join(" ")).unwrap_or_default();
     *FAKE.lock().unwrap() = Some((argv, args));
     // Through the wrapped table entry, so the command is recorded.
-    crate::ffi::h_client_command_pub(ed as *mut c_void);
+    crate::ffi_calllog::spy_call("cmd", |j| { j.s("line", Some(words.join(" ").as_bytes())); }, || crate::ffi::h_client_command_pub(ed as *mut c_void));
     *FAKE.lock().unwrap() = None;
 }
 
@@ -175,6 +177,10 @@ unsafe fn trace(a: [f32; 3], b: [f32; 3], no_monsters: bool, skip: usize) -> (bo
     let rd = |o: usize| core::ptr::read_unaligned(tr.as_ptr().add(o) as *const i32);
     let end: [f32; 3] = core::ptr::read_unaligned(tr.as_ptr().add(TR_ENDPOS) as *const [f32; 3]);
     (rd(TR_ALLSOLID) != 0, rd(TR_STARTSOLID) != 0, end)
+}
+
+unsafe fn index_of(ed: usize) -> c_int {
+    orig::<extern "C" fn(usize) -> c_int>(E_INDEX_OF_EDICT)(ed)
 }
 
 fn fmt3(p: [f32; 3]) -> String {
@@ -251,6 +257,7 @@ pub unsafe fn frame(now: f32, globals: *const f32) {
                     server_print(&format!("director: {} ready at {} yaw {:.0}", p.name, fmt3(p.home), p.home_yaw));
                 }
                 crate::ffi_pm::mark(now, "director start");
+                crate::ffi_calllog::mark(now, "director start");
                 d.phase = Phase::Running { t0: now };
             } else if now - since > SETTLE_LIMIT {
                 for p in &d.players {
@@ -273,7 +280,14 @@ pub unsafe fn frame(now: f32, globals: *const f32) {
             while d.next < d.sc.steps.len() && d.sc.steps[d.next].t <= now - t0 {
                 let step = d.sc.steps[d.next].clone();
                 d.next += 1;
-                apply(d, now, step.player.as_deref(), &step.verb);
+                // The step itself and what the game does in response, as one spy call in the call log.
+                crate::ffi_calllog::spy_call(
+                    "step",
+                    |j| {
+                        j.s("player", step.player.as_deref().map(str::as_bytes)).s("verb", Some(format!("{:?}", step.verb).as_bytes()));
+                    },
+                    || apply(d, now, step.player.as_deref(), &step.verb),
+                );
                 if d.phase == Phase::Done {
                     return;
                 }
@@ -290,14 +304,21 @@ unsafe fn join(d: &mut Director) {
     let put: extern "C" fn(usize) = dll_fn(D_PUT_IN_SERVER);
     for (name, team) in d.sc.players.clone() {
         let cname = CString::new(name.clone()).unwrap_or_default();
-        let ed = create(cname.as_ptr());
-        if ed == 0 {
+        // As ReGameDLL's bots join: the engine creates the client, the game is told it connected and is in.
+        let joined = crate::ffi_calllog::spy_call("join", |j| { j.s("name", Some(name.as_bytes())); }, || {
+            let ed = create(cname.as_ptr());
+            if ed == 0 {
+                return None;
+            }
+            let mut reject = [0 as c_char; 128];
+            let ok = connect(ed, cname.as_ptr(), c"127.0.0.1".as_ptr(), reject.as_mut_ptr());
+            put(ed);
+            Some((ed, ok))
+        });
+        let Some((ed, ok)) = joined else {
             server_print(&format!("director: pfnCreateFakeClient({name}) failed"));
             continue;
-        }
-        let mut reject = [0 as c_char; 128];
-        let ok = connect(ed, cname.as_ptr(), c"127.0.0.1".as_ptr(), reject.as_mut_ptr());
-        put(ed);
+        };
         server_print(&format!("director: {name} created (ClientConnect {ok}), team {team} after the join delay"));
         d.players.push(Player { name, ed, input: Input::default(), home: [0.0; 3], home_yaw: 0.0, base: [0.0; 3], msec_frac: 0.0 });
     }
@@ -321,7 +342,14 @@ unsafe fn run_all(d: &mut Director, frametime: f32) {
             }
             let (yaw, pitch, f, s, u, b) = p.input.frame(director::CMD_MSEC / 1000.0, on_ground);
             let angles = [pitch, yaw, 0.0f32];
-            run(p.ed, angles.as_ptr(), f, s, u, b, 0, director::CMD_MSEC as u8);
+            let ed = p.ed;
+            crate::ffi_calllog::spy_call(
+                "RunPlayerMove",
+                |j| {
+                    j.i("player", index_of(ed)).v3("ang", Some(angles)).f("f", f).f("s", s).f("u", u).i("buttons", b).i("msec", director::CMD_MSEC as u8);
+                },
+                || run(ed, angles.as_ptr(), f, s, u, b, 0, director::CMD_MSEC as u8),
+            );
         }
         if n == 25 {
             p.msec_frac = 0.0;
@@ -341,6 +369,8 @@ unsafe fn finish(d: &mut Director, now: f32, why: &str) {
         server_print(&msg);
     }
     crate::ffi_pm::mark(now, &format!("director end: {why}"));
+    crate::ffi_calllog::mark(now, &format!("director end: {why}"));
+    crate::ffi_calllog::flush();
     // After the mark: wq-random mode closes the live stream and writes its own files.
     if let Some(msg) = crate::ffi_wqrandom::run(&out) {
         server_print(&msg);
@@ -357,6 +387,7 @@ unsafe fn apply(d: &mut Director, now: f32, who: Option<&str>, verb: &Verb) {
     match (verb, i) {
         (Verb::Mark(label), _) => {
             crate::ffi_pm::mark(now, label);
+            crate::ffi_calllog::mark(now, label);
             server_print(&format!("director: mark {label}"));
         }
         (Verb::End, _) => finish(d, now, "scenario complete"),

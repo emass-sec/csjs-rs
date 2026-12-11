@@ -81,6 +81,8 @@ denormals-are-zero), unchanged for the whole session. Neither the engine nor ReG
 | `x87-fpenv-basics` | `x87-original` | C1 again with the current spy, for the labels and the `fpenv` lines |
 | `reask-x87engine-*`, `reask-sse2engine-*` | `x87-original`, `x87-lib+sse2-engine` | re-ask sessions: the x87 recordings' world queries asked again through the image engine (0 of 148,512 differ) and the SSE2 engine (2,174 differ); `docs/float-determinism.md`, "Engine" |
 | `attempt1-reask-*` | as above | first attempt, superseded: models that appear only in the visible-entity list were not collected, so many calls were skipped |
+| **`calllog-dust2-v3`, `-v3-repeat`, `calllog-oilrig-v3`** | `x87-lib+sse2-engine` | **the engine-call oracle (S4 task 2b, 2026-12-11)**: `calllog.jsonl` with the original ReGameDLL, hibernation off; `calllog-report.md` and `map-facts.md` (task 2d) beside it. The `-v2` and earlier `calllog-*` folders are superseded development runs, kept |
+| `wq-dust2-s1`, `wq-nuke-s1`, `wq-oilrig-s1`, `wq-aztec-s1`, `wq-dust2-s1-repeat` | `x87-lib+sse2-engine` | random world queries through the SSE2 engine (S4 task 2c) |
 
 ## Tools
 
@@ -92,6 +94,15 @@ denormals-are-zero), unchanged for the whole session. Neither the engine nor ReG
   running engine generated world queries and records the answers (`sv-random.bin`, `pmove-random.bin`;
   `crates/csrs-spy/src/ffi_wqrandom.rs`). With `ENGINE=target/refs/engine-sse2/xash`, the collision oracle for
   `csrs-world`. `cargo run -p csrs-spy --example wq_inventory` summarizes and compares the files.
+- `CALLLOG=1 SERVER_ARGS="+sv_hibernate_when_empty 0" e2e/s05/scenario.sh <scn> <map> <name>` (S4 task 2b): the
+  engine-call log, format in `docs/calllog-format.md`. `SERVER_ARGS` (any script) adds console arguments before
+  `+map`. Hibernation must be off for fake-player-only sessions, or the server runs at about 20 Hz.
+  `cargo run -p csrs-spy --example calllog_report -- <dir> [--census <census.tsv>]...` reports on a log, and `--same
+  <A> <B>` compares two.
+- `cargo run -p csrs-spy --example map_facts -- <dir> --bsp <map.bsp> [--resources <tsv>] [--engine-crc <n>]
+  [--game-data <dir>]` (S4 task 2d): checks a map file against the call log, a capture's resource lists and the
+  engine's map CRC. The resource lists come from `cargo run -p csrs-msg --example verify_capture -- <capture>
+  --delta-lst <delta.lst> --resources <out.tsv>` (keep the output in `private/`).
 - `python3 -I refs/fp-census.py [--focus=...] target/refs/<build>/asm ...`: the instruction census.
 - `experiments/libm-parity/`: glibc's `sinf`/`cosf` against the Rust `libm` crate, exhaustively and on the recordings.
 - `experiments/math-parity/`: glibc, Arm optimized-routines, the Rust `libm` crate, Emscripten's musl and the deployed engine's

@@ -1,0 +1,11 @@
+# S4 task 2b: the engine-call log (CALLLOG=1) on as_oilrig: a second map load (M1) and a moving brush entity, the
+# elevator (func_door "elevator", MOVETYPE_PUSH), used by a fake player who rides it and walks off. Task 5 checks
+# its push physics against this log.
+player A 1
+
+0 mark elevator ride
+0 A tp ent:@elevator:0:top
+0.5 A use @elevator 0
+5.5 A move 150 0 0
+6.5 A move 0 0 0
+7 end

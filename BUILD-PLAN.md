@@ -455,8 +455,9 @@ On WSL the watchdog must watch the Windows host's free commit, not only the VM's
 ### S4. A Rust engine that hosts the unmodified ReGameDLL  (`csrs-bsp`, `csrs-world`, `csrs-engine`, `csrs-gamedll`)
 
 **Status: in progress on `stage/s4` (started 2026-12-11, D20).** Results go to `docs/s4-results.md`. Done: task 1
-(provenance), task 2a (inventory of the recorded SSE2 world queries), task 2c (random queries through the SSE2
-engine, `WQRANDOM=`, four maps). Next: 2b (engine-call log), 2d (BSP facts).
+(provenance) and task 2, the oracles: 2a (inventory of the recorded SSE2 world queries), 2b (engine-call log, format
+`docs/calllog-format.md`, `de_dust2` and `as_oilrig`), 2c (random queries through the SSE2 engine, four maps), 2d
+(BSP facts checked against the call log, the S3 captures and the engine's map CRC). Next: task 3, `csrs-bsp`.
 
 Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 census answers that **before** you start:
 75 of the 159 engine functions were called in a session of three rounds (`docs/s05-results.md`).

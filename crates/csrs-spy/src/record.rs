@@ -46,26 +46,34 @@ impl Message {
         if let Some(o) = self.origin {
             write!(s, ",\"origin\":[{:?},{:?},{:?}]", o[0], o[1], o[2]).unwrap();
         }
-        s.push_str(",\"args\":[");
-        for (i, a) in self.args.iter().enumerate() {
-            if i > 0 {
-                s.push(',');
-            }
-            match a {
-                Arg::Byte(v) => write!(s, "[\"byte\",{v}]"),
-                Arg::Char(v) => write!(s, "[\"char\",{v}]"),
-                Arg::Short(v) => write!(s, "[\"short\",{v}]"),
-                Arg::Long(v) => write!(s, "[\"long\",{v}]"),
-                Arg::Angle(v) => write!(s, "[\"angle\",{v:?}]"),
-                Arg::Coord(v) => write!(s, "[\"coord\",{v:?}]"),
-                Arg::Str(v) => write!(s, "[\"string\",{}]", json_str(v)),
-                Arg::Entity(v) => write!(s, "[\"entity\",{v}]"),
-            }
-            .unwrap();
-        }
-        s.push_str("]}");
+        s.push_str(",\"args\":");
+        s.push_str(&args_json(&self.args));
+        s.push('}');
         s
     }
+}
+
+/// Message arguments as a JSON array of `[kind, value]` pairs (the `args` of `messages.jsonl`).
+pub fn args_json(args: &[Arg]) -> String {
+    let mut s = String::from("[");
+    for (i, a) in args.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        match a {
+            Arg::Byte(v) => write!(s, "[\"byte\",{v}]"),
+            Arg::Char(v) => write!(s, "[\"char\",{v}]"),
+            Arg::Short(v) => write!(s, "[\"short\",{v}]"),
+            Arg::Long(v) => write!(s, "[\"long\",{v}]"),
+            Arg::Angle(v) => write!(s, "[\"angle\",{v:?}]"),
+            Arg::Coord(v) => write!(s, "[\"coord\",{v:?}]"),
+            Arg::Str(v) => write!(s, "[\"string\",{}]", json_str(v)),
+            Arg::Entity(v) => write!(s, "[\"entity\",{v}]"),
+        }
+        .unwrap();
+    }
+    s.push(']');
+    s
 }
 
 impl Arg {
@@ -165,6 +173,11 @@ impl MessageRecorder {
     pub fn begin(&mut self, time: f32, dest: i32, msg_type: i32, origin: Option<[f32; 3]>, target: i32) {
         let name = self.name_of(msg_type);
         self.current = Some(Message { time, dest, msg_type, name, origin, target, args: Vec::new() });
+    }
+
+    /// The message being built (between `begin` and `end`).
+    pub fn current(&self) -> Option<&Message> {
+        self.current.as_ref()
     }
 
     pub fn write(&mut self, arg: Arg) {
