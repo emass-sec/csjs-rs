@@ -444,3 +444,22 @@ Local, read-only; same fork state as above.
 - **Built and run** (task 7): the 9 fuzz targets (60 s exploratory runs, a first 600 s pass, a final 600 s pass,
   and 600 s reruns of `signon_oob` and `signon_state`); `fuzz/coverage.sh`; `scripts/s3-replay.sh` on `cap2` and
   `cap1` (counts only) and the delta oracle; the workspace tests; `scripts/clippy.sh`.
+
+## Read and run in session 14 (S3 closure, S4 start), 2026-12-11
+
+- **Checks before the S3 merge** (run): `scripts/cargo.sh test --workspace` (225 passed, 1 ignored),
+  `scripts/clippy.sh` (clean), `scripts/hygiene.sh --all` (clean, 332 files), `git merge-base --is-ancestor`.
+- **Engine licence headers** (read, first 25 lines of each), fork `~/code/csjs` at `f648675`, `game/engine`:
+  - `engine/server/*.c`, `engine/server/server.h`;
+  - `engine/common/`: `mod_bmodel.c`, `model.c`, `mod_studio.c`, `mod_sprite.c`, `mod_local.h`, `world.c`, `world.h`,
+    `pm_trace.c`, `pm_surface.c`, `pm_local.h`, `net_chan.c`, `net_encode.c`, `net_buffer.c`, `common.c`, `cvar.c`,
+    `cmd.c`, `host.c`, `infostring.c`, `net_ws.c`, `zone.c`, `filesystem_engine.c`, `custom.c`, `hpak.c`, `sounds.c`;
+  - `public/crclib.c`, `public/xash3d_mathlib.c`, `public/xash3d_mathlib.h`;
+  - `engine/client/cl_main.c`, `engine/client/parse/cl_parse.c`;
+  - format headers: `common/bspfile.h`, `common/com_model.h`, `engine/physint.h`, `engine/studio.h`,
+    `common/r_studioint.h`.
+- **Engine code** (read): `engine/server/sv_game.c:3424-3429` (`pfnGetModelPtr`), `engine/common/mod_studio.c:239-243`
+  (`Mod_StudioExtradata`), `engine/server/sv_phys.c:1271-1286` (the "quake bug" comments).
+- **ReGameDLL** (read, vendored copy in `game/cs16-client/3rdparty/ReGameDLL_CS`): `regamedll/dlls/animation.cpp:527`
+  (`Server_GetBlendingInterface` export), `regamedll/dlls/cbase.cpp:303` (`GetNewDLLFunctions`).
+- **GitHub API** (2026-12-11): `repos/FWGS/xash3d-fwgs`: `license` null, `pushed_at` 2026-12-10.

@@ -62,6 +62,19 @@ reference server) and the fourteen light-style patterns of world.cpp. The same
 ReGameDLL_CS and Half-Life 1 SDK terms as for crates/csrs-pmove apply; the
 crate is distributed under GPL-3.0-or-later.
 
+The protocol crates of stage S3 (crates/csrs-bitio, csrs-lzss, csrs-netchan,
+csrs-delta, csrs-msg, csrs-signon) reproduce, bit for bit and quirks included,
+the network code of the Xash3D FWGS engine (engine/common/net_buffer.c,
+net_chan.c, net_encode.c, the LZSS in common.c, and the message reading and
+sign-on in engine/server/sv_client.c, engine/client/parse/cl_parse.c and
+engine/client/cl_main.c), as carried in the CSJS fork. They are treated as derived from those files, which are
+GPL-3.0-or-later (Copyright (C) Uncle Mike and Xash3D FWGS contributors).
+The engine crates of stage S4 (csrs-bsp, csrs-world, csrs-engine,
+csrs-gamedll) follow Xash3D FWGS's server and model code under the same
+terms; parts of that code descend from the Quake engine (id Software,
+GPL-2.0-or-later). These crates are distributed under GPL-3.0-or-later. The
+file-level review is in docs/licensing.md, section 5.
+
 Half-Life 1 SDK
 ---------------
 Code in this repository that mirrors Half-Life SDK interface structures, such

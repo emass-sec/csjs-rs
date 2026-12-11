@@ -174,3 +174,66 @@ The CSJS fork vendors ReGameDLL in `game/cs16-client/3rdparty/ReGameDLL_CS` with
   distribute under GPL-3.0-or-later, whose text is `LICENSE` [inferred: GPL-2.0-or-later code may be conveyed under a
   later version].
 - `licenses/valve-hl1-sdk/LICENSE`: re-verified identical to upstream.
+
+## 5. Engine provenance for S4 (2026-12-11)
+
+S4 (`BUILD-PLAN.md`, task 1, D20) writes a Rust engine whose behaviour follows Xash3D FWGS, and hosts ReGameDLL as an
+unmodified local binary. ReGameDLL is not ported in S4 and nothing of it is distributed, so its file-level `git blame`
+review stays with S5 (it was done for the movement code in section 4). What S4 needs is the provenance of the engine
+files it reproduces. Tree: the fork's `game/engine` at `f648675` (2026-11-28). **I am not a lawyer.**
+
+### What the headers say [verified, read 2026-12-11]
+
+- **43 engine files checked, all GPL-3.0-or-later** ("either version 3 of the License, or (at your option) any later
+  version"):
+  - all 15 `engine/server/*.c` files and `server.h`;
+  - in `engine/common/`: `mod_bmodel.c`, `model.c`, `mod_studio.c`, `mod_sprite.c`, `mod_local.h`, `world.c`,
+    `world.h`, `pm_trace.c`, `pm_surface.c`, `pm_local.h`, `net_chan.c`, `net_encode.c`, `net_buffer.c`, `common.c`,
+    `cvar.c`, `cmd.c`, `host.c`, `infostring.c`, `net_ws.c`, `zone.c`, `filesystem_engine.c`, `custom.c`, `hpak.c`,
+    `sounds.c`;
+  - in `public/`: `crclib.c`, `xash3d_mathlib.c`, `xash3d_mathlib.h`.
+  - and, for the S3 crates already written, the two client files they follow: `engine/client/cl_main.c` and
+    `engine/client/parse/cl_parse.c`, also GPL-3.0-or-later.
+- **Copyright holders named.** Most name only "Uncle Mike" (2007-2018). Others name later Xash3D authors: a1batross
+  (`sv_filter.c`), jeefo (`sv_query.c`), Alibek Omarov (`sounds.c`). Two name earlier holders:
+  - `zone.c`: id Software (1996-1997), DarkPlaces contributors, Uncle Mike, Xash3D FWGS contributors;
+  - `filesystem_engine.c`: Mathieu Olivier, DarkPlaces contributors, Uncle Mike, Xash3D FWGS contributors.
+- **`net_websocket.c` has no header.** It is CSJS's own addition (section 1). S4 writes its WebSocket transport from
+  RFC 6455 and the S3 capture observations, not from that file.
+- **Format headers S4 will read or mirror:**
+  - `common/bspfile.h`, `common/com_model.h`, `engine/physint.h`: GPL-3.0-or-later (Uncle Mike);
+  - `engine/studio.h` and `common/r_studioint.h`: Valve's 1996-2002 notice (non-commercial enhancements to Valve
+    products only), the same notice as `eiface.h`. They matter for `pfnGetModelPtr` (studio data) and for hitbox
+    traces (`Server_GetBlendingInterface`).
+- **Upstream** `FWGS/xash3d-fwgs` (GitHub API, 2026-12-11): `license` is still null (no LICENSE file); last push
+  2026-12-10. The per-file headers are therefore the licence statement.
+
+### Ancestry beyond the headers
+
+- The core files carry only Xash3D copyrights, but their algorithms descend from Quake and the GoldSrc SDK. For
+  example, the hull trace in `sv_world.c` and `pm_trace.c` is the Quake recursive hull check, and the server's frame
+  structure follows Quake's `sv_main.c` [inferred from reading; the code says so only in comments such as
+  `sv_phys.c:1271-1286`, "stupid quake bug"].
+- id Software released the Quake engine source under GPL-2.0-or-later in 1999 [recalled, not checked this session].
+  Code under GPL-2.0-or-later may be conveyed under GPL-3.0-or-later.
+
+### What that means for this repo (plain terms, not legal advice)
+
+1. **A Rust engine that follows Xash3D's behaviour closely is a derivative of GPL-3.0-or-later code [inferred]**, as
+   section 2 already says. This repo's licence is GPL-3.0-or-later, so there is no conflict and nothing to relicense.
+2. **The Quake ancestry changes nothing for us [inferred].** GPL-2.0-or-later code may be conveyed under
+   GPL-3.0-or-later.
+3. **Valve's interface headers stay the sharpest edge [inferred].** Mirroring `studio.h` or `r_studioint.h` layouts (S4
+   task 4, hitbox traces) brings them under NOTICE's Half-Life SDK paragraph: free distribution only, licence text
+   included. When `csrs-abi` gains those mirrors, NOTICE's `csrs-abi` paragraph must list them.
+4. **Hosting ReGameDLL [inferred].** The Rust engine loads the user's own local `cs_server.so` at run time. Nothing of
+   ReGameDLL is copied into this repo or distributed, so its licence adds no obligation here. Its GPL-2.0-or-later files
+   are compatible with a GPL-3.0-or-later host either way.
+
+### Attribution actions taken (2026-12-11)
+
+- NOTICE, "Derived code": a new paragraph names the S3 protocol crates as derived from Xash3D FWGS's network code,
+  GPL-3.0-or-later. They reproduce `net_buffer.c`, `net_chan.c`, `net_encode.c`, the LZSS in `common.c`, and the
+  message reading and sign-on of `sv_client.c`, `parse/cl_parse.c` and `cl_main.c`, bit for bit, quirks included, so
+  they are treated as derived, not as independent implementations. It also states that the S4 engine crates follow
+  Xash3D FWGS's server code under the same terms. This paragraph was missing after S3.

@@ -1,7 +1,24 @@
 # STATUS (resume point)
 
-Updated: 2026-12-11, session 14. **S3 accepted and closed (D20); `stage/s3` merged into `main` (fast-forward).**
-S1 and S2 were closed and merged earlier (D18). Nothing pushed.
+Updated: 2026-12-11, session 14. **S4 in progress on `stage/s4` (D20). S3 accepted and closed; `stage/s3` merged into
+`main` (fast-forward, `13ef58e`).** S1 and S2 were closed and merged earlier (D18). Nothing pushed.
+
+Session 14, S4 start (D20: proceed to S4 with the rules in `BUILD-PLAN.md`, stage S4):
+- **`stage/s4`** branches from `main` at `13ef58e`.
+- **`BUILD-PLAN.md`, stage S4, refined:** the D20 rules; four crates (`csrs-bsp`, `csrs-world`, `csrs-engine` with no
+  `unsafe`, and `csrs-gamedll`, the only FFI crate); oracles before code (task 2: SSE2 world queries already
+  recorded, an engine-call log, random queries through the SSE2 engine, BSP facts); milestones M1-M4 against the
+  unmodified client; two exit criteria added (bit-for-bit world queries, `unsafe` confined); riskiest assumptions.
+- **Task 1 done (licensing and provenance)**, `docs/licensing.md` section 5:
+  - all 43 engine files S4 follows are GPL-3.0-or-later; `zone.c` and `filesystem_engine.c` also name id Software,
+    DarkPlaces and Mathieu Olivier;
+  - `studio.h` and `r_studioint.h` carry Valve's 1996-2002 notice and come under NOTICE's SDK paragraph once
+    mirrored;
+  - ReGameDLL is hosted unmodified and not distributed, so its `git blame` review stays with S5;
+  - **gap fixed:** NOTICE now names the S3 protocol crates (and the coming S4 crates) as derived from Xash3D's
+    GPL-3.0-or-later code.
+- **Next action: task 2, the oracles**, starting with 2a: an inventory of the world queries already recorded by the
+  SSE2 engine (`sse2full-cov-*`), offline.
 
 Session 14, S3 closure (you accepted S3 with its four documented limitations and approved the merge, D20):
 - `docs/s3-results.md`: status closed; the `svc_packetentities` criterion is now described as **partially

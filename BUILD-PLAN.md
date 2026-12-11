@@ -128,7 +128,8 @@ csjs-rs/
     csrs-pmove-dll/          S2 csrs-pmove behind GetEntityAPI, for pm-replay and S1
     csrs-bitio/ -lzss/ -netchan/ -delta/ -msg/ -signon/     S3 protocol crates
     csrs-bsp/ csrs-world/    BSP hulls, clipnodes, traces (S4)
-    csrs-engine/             S4 host: loop, transport, clients, enginefuncs, hosts a C-ABI game DLL
+    csrs-engine/             S4 core: Server, loop, transport, clients, enginefuncs logic (no unsafe)
+    csrs-gamedll/            S4 FFI host: loads the C-ABI game DLL, the only S4 crate with unsafe (D20)
     csrs-rules/              S5 CS rules in Rust, behind a trait
     csrs-host-wasm/          S6
     csrs-host-do/            S6b (optional)
@@ -451,32 +452,97 @@ On WSL the watchdog must watch the Windows host's free commit, not only the VM's
 
 ---
 
-### S4. A Rust engine that hosts the unmodified ReGameDLL  (`csrs-bsp`, `csrs-world`, `csrs-engine`)
+### S4. A Rust engine that hosts the unmodified ReGameDLL  (`csrs-bsp`, `csrs-world`, `csrs-engine`, `csrs-gamedll`)
 
-Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 census answers that **before** you start; if S0.5 was skipped,
-instrument the C engine first as the study recommends.
+**Status: in progress on `stage/s4` (started 2026-12-11, D20).** Results go to `docs/s4-results.md`.
 
-**Tasks (in order)**
-1. **Licensing check:** `git blame` upstream ReGameDLL for the MIT transition coverage (study says do this before relying on MIT).
-2. `Transport` trait (`recv`, `send`) with WebSocket (`tokio-tungstenite` or `axum`), UDP (optional) and in-memory (tests) backends.
-   Keep `/ws`, binary frames, `/healthz`, and the 60 s idle rule.
-3. Fixed-timestep scheduler: `tick(now, inbox)` with an accumulator; tick rate 100 (the engine's `sys_ticrate`) unless measurement says otherwise.
-   Simulation time = tick count × interval; the wall clock is only for scheduling [verified design, `legacy-to-modern.md` rows 5 and 12].
-4. `csrs-bsp`: BSP v29/v30 parsing (evaluate `goldsrc-rs`), hulls and clipnodes, entity lump, vis, map CRC. Server-only: skip lighting and pixel data.
-5. `csrs-world`: traces (`pfnTraceLine`, `TraceHull`, `TraceModel`, `PointContents`), PVS (`SetFatPVS`, `CheckVisibility`), edict/entity storage.
-   Check the traces bit for bit against the **SSE2 engine reference**. The x87 engine answers about 2% of player traces
-   differently in the last bits (D14, `docs/float-determinism.md`).
-6. Implement `enginefuncs_t` in census order: the used slots first, the rest as logging stubs that fail loudly. Report coverage as "N of 159 implemented".
-7. Host the C-ABI game DLL (the 32-bit build loads i386 `cs_server.so` with `libloading`), keeping the 159/50/5 tables.
-8. Sign-on, snapshots (`svc_packetentities` and deltas against acknowledged frames), user messages, `clc_move` to `PM_Move`, reliable messages.
-9. Single `Server` struct owning world, clients, precache and net state; no globals [verified design].
-10. Two real browsers join, buy, shoot, finish a round.
+Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 census answers that **before** you start:
+75 of the 159 engine functions were called in a session of three rounds (`docs/s05-results.md`).
+
+**Rules for S4 (D20, 2026-12-11).**
+- **References.** The unmodified browser client and the original ReGameDLL (the server image's `cs_server.so`) stay the
+  compatibility references. The **SSE2 engine** (`refs/README.md`) is the strict numerical reference for collision; the
+  x87 engine is used for diagnosis only.
+- **Oracle first**, above all for BSP parsing, collision and engine callbacks: the reference recordings come before the
+  Rust code they judge (task 2).
+- **Reuse S3.** Networking goes through `csrs-netchan`, `csrs-msg`, `csrs-signon`, `csrs-delta`, `csrs-lzss` and
+  `csrs-bitio`; nothing is duplicated. Gaps found there are fixed there, with tests.
+- **Small, separately testable crates**, each with its own oracle check, before anything is assembled.
+- **Two kinds of state, kept apart.** The authoritative game state is full precision: the edicts as the game library
+  writes them (`entvars_t`, f32) and the engine's own state. The network state is what each client was sent:
+  `entity_state_t` frames from `AddToFullPack`, quantized only by `csrs-delta` when encoded, kept per client for
+  delta reference. Nothing decoded or quantized is ever written back into the authoritative state.
+- **FFI isolated.** Only `csrs-gamedll` (and the layout definitions in `csrs-abi`) may contain `unsafe`; every other S4
+  crate has `#![forbid(unsafe_code)]`.
+- **Census order.** Engine functions are implemented in the order of the observed ReGameDLL census, the ones a milestone
+  needs first; the rest are stubs that log and fail loudly.
+- **No S5 work.** No game rules in Rust. The game library stays the unmodified ReGameDLL throughout.
+
+**Crates [proposal, D20].**
+
+| Crate | Job | `unsafe` | Depends on |
+|---|---|---|---|
+| `csrs-bsp` | BSP v30 bytes to typed server data: planes, nodes, clipnodes, leafs, models, entity lump, vis, texture names, map CRC. No I/O, no lighting or pixels | forbidden | nothing (bytes in) |
+| `csrs-world` | Hull traces, point contents, hull 0 from the nodes, box hulls, the area tree and entity links, `SV_Move`-style traces against world and entities, PVS/PAS. A native `csrs_pmove::World` backend | forbidden | `csrs-bsp` |
+| `csrs-engine` | The `Server` struct (no globals): edict store, string pool, precache, cvars, commands, entity physics, the fixed-timestep scheduler, the `Transport` trait and its backends, client slots on the S3 crates | forbidden | `csrs-world`, S3 crates |
+| `csrs-gamedll` | Loads the unmodified i386 `cs_server.so` with `libloading`, fills the 159/50/5 tables and `playermove_t` callbacks through `csrs-abi`, keeps edict memory in the C layout, and forwards each call into `csrs-engine` | **only here** | `csrs-abi`, `csrs-engine` |
+
+**Tasks (in order; refined 2026-12-11, D20)**
+1. **Licensing and provenance.** S4 hosts ReGameDLL as an unmodified local binary: it is not ported and not distributed,
+   so the ReGameDLL `git blame` stays with S5 (done for the movement code, `licensing.md` section 4). What S4 needs is
+   the provenance of the **Xash3D engine files whose behaviour it reproduces** (licence headers, Quake ancestry, other
+   copyright holders), recorded in `licensing.md` section 5, with NOTICE updated if needed.
+2. **Oracles first.**
+   - a. *Collision, offline:* inventory the world queries already recorded by the SSE2 engine (`sse2full-cov-*`): counts
+     per callback and hull, entities involved, what is missing.
+   - b. *Engine-call log:* extend `csrs-spy` from counting to logging the arguments and results of ReGameDLL's engine
+     calls (traces, point contents, PVS, models, precache, entity creation, strings, cvars), plus the order in which the
+     engine calls `DLL_FUNCTIONS` within a frame. Versioned format, documented. Recorded on the **SSE2 engine with the
+     original ReGameDLL**, in short scripted sessions.
+   - c. *Random queries:* a driver inside the SSE2 engine (extending `ffi_reask`) that asks generated `pfnTraceLine`,
+     `pfnTraceHull`, `pfnPointContents` and `PM_PlayerTrace` queries for every hull on `de_dust2` and records the
+     answers, as S3's delta oracle did with random cases.
+   - d. *BSP facts:* what the engine derives from the map, seen from outside: the map CRC (`experiments/bsp-map-crc`),
+     the entity key/values in the order ReGameDLL receives them (call log), model indices and submodel bounds (the
+     precache lists in the S3 captures), hull sizes.
+3. **`csrs-bsp`.** Evaluate `goldsrc-rs` against our own reader for the geometry lumps (`experiments/goldsrc-rs-eval`).
+   Synthetic BSPs in the tests; real maps checked privately against 2d.
+4. **`csrs-world`.** Plain traces first, bit for bit against the SSE2 engine: every recorded query in `sse2full-cov-*` and
+   every random query from 2c. Then entities (box hulls, brush entities, the area tree). Studio hitbox traces (through
+   ReGameDLL's `Server_GetBlendingInterface`, `dlls/animation.cpp:527`) come last, as a separate step.
+5. **`csrs-engine` core.** `Server` with the edict store, strings, precache, cvars and commands; the scheduler
+   `tick(now, inbox)` with an accumulator, tick rate 100 (`sys_ticrate`) unless measurement says otherwise, simulation
+   time = tick count x interval, the wall clock only for scheduling [verified design, `legacy-to-modern.md` rows 5 and
+   12]; `Transport` (`recv`, `send`) with an in-memory backend for tests and WebSocket (keep `/ws`, binary frames,
+   `/healthz`, the 60 s idle rule), UDP optional; client slots built on the S3 crates; entity physics for the move
+   types CS uses without rules work (`TOSS`/`BOUNCE` for dropped weapons and grenades, `PUSH`, `FOLLOW`, `NOCLIP`),
+   checked against the call log.
+6. **`csrs-gamedll`.** Host the C-ABI game library (32-bit build) and implement `enginefuncs_t` in census order; the 84
+   unused slots are logging stubs that fail loudly. Coverage reported as "N of 159 implemented".
+7. **Milestones against the unmodified client**, each a measured check:
+   - M1: the map loads, `GameInit` and `ServerActivate` run, and the entity spawns match the call log;
+   - M2: one browser signs on (map CRC accepted), spawns and walks; the Rust server's traffic, recorded with
+     `csrs-capture`, passes the S3 verifiers;
+   - M3: two browsers buy, shoot, damage and kill each other, and the round ends;
+   - M4: 10 minutes with no prediction errors (`cl_showerror 1`).
+8. Coverage table, results doc, closing replay.
 
 **Exit criteria**
 - The Rust engine (32-bit build) loads the unmodified `cs_server.so`; map CRC accepted by the client.
 - Two browser clients over WebSocket buy, shoot each other and finish a round.
 - No prediction errors in 10 minutes (`cl_showerror 1`).
 - Coverage table of the 159 engine functions: implemented, stubbed, never called.
+- *Added by D20:* `csrs-world` answers every recorded SSE2 world query and every random query bit for bit; `unsafe`
+  appears only in `csrs-gamedll` and `csrs-abi`.
+
+**Riskiest assumptions [inferred], each with its early test**
+- ReGameDLL uses only the tables and the shared structs, never engine-private memory. Test: the call log (2b) and M1.
+  Known edge: `pfnGetModelPtr` returns the engine's loaded studio data (`sv_game.c:3429`, `mod_studio.c:239-243`), which
+  ReGameDLL reads directly, so the Rust engine must hold studio models in the layout Xash3D leaves them in.
+- Rust traces can match the SSE2 engine to the last bit, as `csrs-pmove` matched the SSE2 ReGameDLL in S2. Test: 4
+  against 2a and 2c.
+- The edict and string memory model (`string_t` offsets from `pStringBase`, private data allocated by the engine)
+  works from Rust in an i686 process. Test: M1.
 
 **Ask before continuing:** whether the engine keeps its C ABI host only for ReGameDLL, or whether to start a native trait-based game interface now (stage C of the legacy-to-modern table).
 
