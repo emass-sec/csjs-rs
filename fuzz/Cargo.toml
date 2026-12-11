@@ -21,6 +21,7 @@ csrs-msg = { path = "../crates/csrs-msg" }
 csrs-netchan = { path = "../crates/csrs-netchan" }
 csrs-signon = { path = "../crates/csrs-signon" }
 csrs-bsp = { path = "../crates/csrs-bsp", features = ["testkit"] }
+csrs-world = { path = "../crates/csrs-world" }
 
 [workspace]
 members = [".", "common"]
@@ -94,6 +95,13 @@ bench = false
 [[bin]]
 name = "bsp_load"
 path = "fuzz_targets/bsp_load.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "world_query"
+path = "fuzz_targets/world_query.rs"
 test = false
 doc = false
 bench = false

@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! S4 task 4: the world queries (`csrs_world`) on hostile maps and entities. Every query must return,
+//! never panic and never loop: an error is the answer for what the engine would crash or `Host_Error` on.
+//! The first byte picks the map: odd, the rest is a whole BSP file; even, the testkit's minimal map with its
+//! node and clip-node links, planes and model heads overwritten from the input (which reaches the walkers
+//! far more often than random files that the loader rejects). The tail drives entities and queries.
+#![no_main]
+use csrs_bsp::testkit::{Builder, CS_HULLS};
+use csrs_bsp::LoadOptions;
+use csrs_world::consts::{movetype, solid};
+use csrs_world::{Body, Map, ModelRef, SvWorld};
+use libfuzzer_sys::fuzz_target;
+
+struct Bytes<'a>(&'a [u8]);
+impl Bytes<'_> {
+    fn u8(&mut self) -> u8 {
+        let (&b, rest) = self.0.split_first().unwrap_or((&0, &[]));
+        self.0 = rest;
+        b
+    }
+    fn i16(&mut self) -> i16 {
+        i16::from_le_bytes([self.u8(), self.u8()])
+    }
+    fn f32(&mut self) -> f32 {
+        // Mostly small, sometimes raw bits (NaN, infinities, denormals).
+        match self.u8() % 4 {
+            0 => f32::from_le_bytes([self.u8(), self.u8(), self.u8(), self.u8()]),
+            _ => f32::from(self.i16()) / 8.0,
+        }
+    }
+    fn v3(&mut self) -> [f32; 3] {
+        [self.f32(), self.f32(), self.f32()]
+    }
+}
+
+fn opts() -> LoadOptions<'static> {
+    LoadOptions { world: true, hulls: CS_HULLS, entities: None }
+}
+
+fuzz_target!(|data: &[u8]| {
+    let Some((&mode, rest)) = data.split_first() else { return };
+    let (bsp, tail) = if mode & 1 == 1 {
+        (csrs_bsp::load(rest, &opts()), &[][..])
+    } else {
+        let mut d = Bytes(rest);
+        let mut b = Builder::minimal();
+        for n in &mut b.nodes {
+            n.children = [d.i16(), d.i16()];
+            n.plane = i32::from(d.i16());
+        }
+        for c in &mut b.clipnodes {
+            c.0 = i32::from(d.i16());
+            c.1 = [d.i16(), d.i16()];
+        }
+        for p in &mut b.planes {
+            p.0 = d.v3();
+            p.1 = d.f32();
+            p.2 = i32::from(d.u8() % 8);
+        }
+        for m in &mut b.models {
+            m.headnode = [i32::from(d.i16()), i32::from(d.i16()), i32::from(d.i16()), i32::from(d.i16())];
+        }
+        if d.u8() & 1 == 1 {
+            // A few more clip nodes, so cycles and deep chains are possible.
+            for _ in 0..(d.u8() % 16) {
+                b.clipnodes.push((i32::from(d.i16()), [d.i16(), d.i16()]));
+            }
+        }
+        (csrs_bsp::load(&b.bytes(), &opts()), d.0)
+    };
+    let Ok(bsp) = bsp else { return };
+    let models = bsp.models.len();
+    let mut w = SvWorld::new(Map::new(bsp));
+    w.set_body(0, Some(Body { solid: solid::BSP, movetype: movetype::PUSH, model: Some(ModelRef::Brush(0)), ..Body::default() }));
+    let mut d = Bytes(tail);
+    for e in 1..=(d.u8() % 6) as u32 {
+        let origin = d.v3();
+        let (mins, maxs) = (d.v3(), d.v3());
+        let k = d.u8();
+        let b = Body {
+            origin,
+            angles: if k & 1 == 1 { d.v3() } else { [0.0; 3] },
+            mins,
+            maxs,
+            absmin: d.v3(),
+            absmax: d.v3(),
+            size: d.v3(),
+            solid: i32::from(d.u8() % 8),
+            movetype: if k & 2 == 2 { movetype::PUSH } else { i32::from(d.u8() % 16) },
+            skin: -i32::from(d.u8() % 17),
+            flags: i32::from(d.i16()) << 3,
+            model: match k >> 2 & 3 {
+                0 => None,
+                1 => Some(ModelRef::Brush(usize::from(d.u8()) % (models + 2))),
+                2 => Some(ModelRef::Other),
+                _ => Some(ModelRef::Studio(Default::default())),
+            },
+            ..Body::default()
+        };
+        w.set_body(e, Some(b));
+        w.link(e);
+    }
+    for _ in 0..8 {
+        let (a, b) = (d.v3(), d.v3());
+        let k = d.u8();
+        let ent = u32::from(k >> 4);
+        let _ = match k % 6 {
+            0 => w.trace_line(a, b, i32::from(k >> 3 & 1), None, 0).map(drop),
+            1 => w.trace_hull(a, b, 0, i32::from(k >> 3), None, 0).map(drop),
+            2 => w.point_contents(a).map(drop),
+            3 => w.trace_model(a, b, i32::from(k >> 3 & 3), ent, 0).map(drop),
+            4 => w.trace_texture(ent, a, b).map(drop),
+            _ => w.sv_move(a, d.v3(), d.v3(), b, 0, None, true, 0).map(drop),
+        };
+        if d.0.is_empty() {
+            break;
+        }
+    }
+});

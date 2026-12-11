@@ -160,6 +160,7 @@ dependencies = [
  "csrs-bsp",
  "csrs-pmove-dll",
  "csrs-signon",
+ "csrs-world",
  "serde_json",
  "sha2",
 ]
@@ -167,6 +168,14 @@ dependencies = [
 [[package]]
 name = "csrs-text"
 version = "0.1.0"
+
+[[package]]
+name = "csrs-world"
+version = "0.1.0"
+dependencies = [
+ "csrs-bsp",
+ "csrs-math",
+]
 
 [[package]]
 name = "digest"

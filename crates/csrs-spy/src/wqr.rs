@@ -24,6 +24,54 @@ pub mod kind {
     pub const EDICT: u16 = 0x50;
     /// One query: u32 ordinal, u8 kind ([`SvKind`]), u16 length + args, u16 length + result.
     pub const SV_QUERY: u16 = 0x52;
+    /// The engine's area tree as it stands (`areanode_t`, `engine/physint.h:57-65`): u8 node count, then per
+    /// node i32 axis, f32 dist, i32 child indices (-1 for none), and three lists (trigger, solid, portal),
+    /// each a u16 count of i32 edict indices in the engine's list order (head to tail). Written after the
+    /// edict snapshot and again after the last query (the queries must leave it unchanged). Added 2026-12;
+    /// older streams lack it.
+    pub const AREA_LINKS: u16 = 0x54;
+}
+
+/// One area node from an [`kind::AREA_LINKS`] chunk.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct AreaNodeRec {
+    pub axis: i32,
+    pub dist: f32,
+    pub children: [i32; 2],
+    /// trigger, solid, portal: edict indices head to tail.
+    pub lists: [Vec<i32>; 3],
+}
+
+pub fn encode_area(nodes: &[AreaNodeRec]) -> Vec<u8> {
+    let mut e = Enc::default();
+    e.u8(nodes.len() as u8);
+    for n in nodes {
+        e.i32(n.axis).f32(n.dist).i32(n.children[0]).i32(n.children[1]);
+        for l in &n.lists {
+            e.u16(l.len() as u16);
+            for &x in l {
+                e.i32(x);
+            }
+        }
+    }
+    e.0
+}
+
+pub fn decode_area(p: &[u8]) -> Option<Vec<AreaNodeRec>> {
+    let mut d = Dec(p);
+    let count = d.u8()?;
+    let mut out = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let mut n = AreaNodeRec { axis: d.i32()?, dist: d.f32()?, children: [d.i32()?, d.i32()?], ..Default::default() };
+        for l in &mut n.lists {
+            let k = d.u16()?;
+            for _ in 0..k {
+                l.push(d.i32()?);
+            }
+        }
+        out.push(n);
+    }
+    d.0.is_empty().then_some(out)
 }
 
 /// `TraceResult` (56 bytes on i386). In a recorded result, `pHit` (offset 48) holds the hit edict's index,
@@ -131,6 +179,8 @@ pub struct Contents {
     pub info: Vec<String>,
     pub edicts: Vec<EdictRec>,
     pub queries: Vec<SvQuery>,
+    /// Every AREA_LINKS chunk, in stream order (two in a stream that has them: before and after the queries).
+    pub areas: Vec<Vec<AreaNodeRec>>,
 }
 
 pub fn read(stream: &[u8]) -> Result<Contents, String> {
@@ -148,6 +198,7 @@ pub fn read(stream: &[u8]) -> Result<Contents, String> {
         match k {
             kind::STREAM_INFO => c.info.extend(String::from_utf8_lossy(p).lines().map(String::from)),
             kind::EDICT => c.edicts.push(EdictRec::decode(p).ok_or("bad EDICT chunk")?),
+            kind::AREA_LINKS => c.areas.push(decode_area(p).ok_or("bad AREA_LINKS chunk")?),
             kind::SV_QUERY => {
                 let q = SvQuery::decode(p).ok_or("bad SV_QUERY chunk")?;
                 if q.ordinal as usize != c.queries.len() {
@@ -231,8 +282,11 @@ mod tests {
         chunk(&mut s, kind::STREAM_INFO, b"format=1\nmap=test\n");
         chunk(&mut s, kind::EDICT, &e.encode());
         chunk(&mut s, kind::SV_QUERY, &q.encode());
+        let area = vec![AreaNodeRec { axis: 0, dist: 1.5, children: [1, -1], lists: [vec![], vec![4, 2], vec![9]] }];
+        chunk(&mut s, kind::AREA_LINKS, &encode_area(&area));
         chunk(&mut s, 0x7777, b"unknown kinds are skipped");
         let c = read(&s).unwrap();
+        assert_eq!(c.areas, vec![area]);
         assert_eq!(c.info, vec!["format=1", "map=test"]);
         assert_eq!(c.edicts, vec![e]);
         assert_eq!(c.queries, vec![q]);

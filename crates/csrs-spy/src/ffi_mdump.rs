@@ -73,6 +73,16 @@ pub unsafe extern "C" fn Server_GetPhysicsInterface(version: c_int, api: *const 
     f(version, api, table)
 }
 
+/// The engine's area tree (`SV_GetHeadNode` through the physics API), or 0 before the engine offered the API.
+pub unsafe fn headnode() -> usize {
+    let api = API.load(Ordering::Relaxed);
+    if api == 0 {
+        return 0;
+    }
+    let get_headnode: unsafe extern "C" fn() -> usize = core::mem::transmute(rd::<usize>(api + lay::API_GET_HEADNODE));
+    get_headnode()
+}
+
 /// Called at every `StartFrame`; dumps once, at the first frame after a map load, if `CSRS_SPY_BSPDUMP=1`.
 pub unsafe fn start_frame() {
     if DONE.load(Ordering::Relaxed) || std::env::var("CSRS_SPY_BSPDUMP").as_deref() != Ok("1") {

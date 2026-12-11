@@ -1,7 +1,30 @@
 # STATUS (resume point)
 
-Updated: 2026-12-11, session 15 (D21, task 3). **S4 in progress on `stage/s4` (D20, D21). S3 accepted and closed; `stage/s3` merged
-into `main` (fast-forward, `13ef58e`).** S1 and S2 were closed and merged earlier (D18). Nothing pushed.
+Updated: 2026-12-11, session 16 (task 4, part 1). **S4 in progress on `stage/s4` (D20, D21). S3 accepted and closed; `stage/s3`
+merged into `main` (fast-forward, `13ef58e`).** S1 and S2 were closed and merged earlier (D18). Nothing pushed.
+
+Session 16, S4 task 4 part 1 (you accepted task 3 and asked for `csrs-world` in Rust, oracle first, studio hitboxes last):
+- **`crates/csrs-world`** (no `unsafe`, no I/O, no C types): hull walks, box hulls, movement callbacks, surface walk, entity
+  transforms, the area tree, `SV_Move` and the five `pfn*` world queries. Results in `docs/s4-results.md`, task 4.
+- **Strict parity, five maps:** 473,289 movement and game-library queries, **0 differences** (floats and whole trace records
+  by bits); the area tree equal node by node and list by list. 9,740 queries deferred, all studio hitbox traces.
+- **Oracle extended:** the `de_aztec` run showed that link order decides ties, so `sv-random.bin` now carries the engine's
+  area links (`AREA_LINKS`, `wqr.rs`). New recordings `wq-{dust2,nuke,oilrig,aztec,airstrip}-s1-area`; the `-s1` folders
+  are kept. `de_airstrip` was added for its rotating brush entity (89 rotated hits, all equal).
+- **Found:**
+  - a NaN in a move hangs the engine's backup loop forever (fuzz finding); `csrs-world` refuses it;
+  - four Half-Life maps share clip nodes between paths, so walks get a measured visit budget rather than "one visit per
+    node". The deepest real path is 199 nodes, against a cap of 1,024;
+  - nine odd-but-required behaviours, now tested (`s4-results.md` 4e), and the engine defects listed apart (4f).
+- **Checks:** 22 crate tests (14 on a synthetic map); fuzz target `world_query` (one finding, the NaN hang, fixed; then 3.85 M inputs in 600 s, clean); native and wasm32 answers
+  equal on all 150 maps (`experiments/world-wasm`, 3,000,000 answers); workspace 286 passed, 1 ignored; Clippy clean
+  (host, i686, fuzz); hygiene clean.
+- **Next action: task 4 part 2, studio hitboxes.** ReGameDLL's bone setup reads private player state, so bones come from
+  the game through a trait; `csrs-world` keeps `Mod_HullForStudio`, its cache and the hitbox loops. The oracle records the
+  game's bone matrices per call (spy wrapper of `Server_GetBlendingInterface`). The engine's `studio.h` has an extended
+  sequence layout: measure it before parsing `.mdl`.
+- **Machine state:** the five `-area` recordings with `world-parity.md`; `private/s4/world/` (fuzz log);
+  `fuzz/corpus/world_query` and one timeout artifact (gitignored); the spy rebuilt; no containers left running.
 
 Session 15, D21 and S4 task 3 (you accepted 2b and 2d, approved a native Rust game interface during S4 with ReGameDLL
 kept behind an isolated C ABI adapter, and asked for task 3 with oracle-first parity):
