@@ -63,6 +63,9 @@ const FLUSH_FRAMES: u32 = 100;
 /// The table handed to ReGameDLL: trampolines and hooks. It must outlive the game library.
 static mut SPY_TABLE: [usize; ENGINE_SLOTS] = [0; ENGINE_SLOTS];
 static mut REAL_DLL: [usize; DLL_SLOTS] = [0; DLL_SLOTS];
+/// What the engine's `DLL_FUNCTIONS` table holds after wrapping: the spy's hooks, the call log's wrappers,
+/// or the real function. The director calls the game through these, as the engine would.
+static mut ENTRY_DLL: [usize; DLL_SLOTS] = [0; DLL_SLOTS];
 static mut GLOBALS: *const f32 = core::ptr::null();
 
 struct Out {
@@ -77,7 +80,7 @@ struct Out {
 
 static OUT: Mutex<Option<Out>> = Mutex::new(None);
 
-fn now() -> f32 {
+pub(crate) fn now() -> f32 {
     unsafe { if GLOBALS.is_null() { 0.0 } else { *GLOBALS } }
 }
 
@@ -110,10 +113,12 @@ pub(crate) fn server_print(text: &str) {
     }
 }
 
-/// A wrapped game-library function, by slot.
+/// A game-library function by slot, as the engine's table holds it (so the spy's hooks and the call log see
+/// the call); the real function when the table was not wrapped.
 pub(crate) unsafe fn dll_fn<F: Copy>(slot: usize) -> F {
     debug_assert_eq!(core::mem::size_of::<F>(), core::mem::size_of::<usize>());
-    core::mem::transmute_copy(&REAL_DLL[slot])
+    let f = if ENTRY_DLL[slot] != 0 { ENTRY_DLL[slot] } else { REAL_DLL[slot] };
+    core::mem::transmute_copy(&f)
 }
 
 pub(crate) fn flush_all() {
@@ -139,6 +144,9 @@ fn open_out() -> Result<Out, String> {
     let mut pmove = open("pmove.bin")?;
     pmove.write_all(&record::pm_header()).map_err(|e| e.to_string())?;
     crate::ffi_pm::open(&dir)?;
+    if crate::ffi_calllog::open(&dir)? {
+        server_print("call log on (CSRS_SPY_CALLLOG): calllog.jsonl");
+    }
     Ok(Out { messages: open("messages.jsonl")?, pmove, log: open("spy.log")?, dir, recorder: MessageRecorder::new(KEEP_PER_NAME), pm_seq: 0, frames: 0 })
 }
 
@@ -161,6 +169,7 @@ fn flush(out: &mut Out) {
     let _ = out.pmove.flush();
     crate::ffi_pm::flush();
     let _ = out.log.flush();
+    crate::ffi_calllog::flush();
 }
 
 // ---- engine -> game: exports -------------------------------------------------------------------
@@ -200,6 +209,7 @@ pub unsafe extern "C" fn GiveFnptrsToDll(engfuncs: *const usize, globals: *mut c
         }
         Err(e) => server_print(&format!("cannot open the output folder ({e}); forwarding only")),
     }
+    crate::ffi_calllog::install(core::ptr::addr_of_mut!(SPY_TABLE) as *mut usize);
     match real_give {
         Some(f) => f(core::ptr::addr_of!(SPY_TABLE).cast(), globals),
         None => server_print("GiveFnptrsToDll not found in the game library (is cs_server.so loaded?)"),
@@ -231,6 +241,20 @@ pub unsafe extern "C" fn GetEntityAPI(table: *mut usize, version: c_int) -> c_in
     ok
 }
 
+/// `NEW_DLL_FUNCTIONS`: forwarded to the game library; wrapped only when the call log is on. Without this
+/// export the engine's lookup reaches the game library directly (the result is the same table).
+#[no_mangle]
+pub unsafe extern "C" fn GetNewDLLFunctions(table: *mut usize, version: *mut c_int) -> c_int {
+    let Some(f) = core::mem::transmute::<*mut c_void, Option<unsafe extern "C" fn(*mut usize, *mut c_int) -> c_int>>(real(c"GetNewDLLFunctions")) else {
+        return 0;
+    };
+    let ok = f(table, version);
+    if ok != 0 {
+        crate::ffi_calllog::wrap_new(table);
+    }
+    ok
+}
+
 unsafe fn wrap_dll_table(table: *mut usize) {
     // Indexing, not `iter_mut`: a reference to a `static mut` is what the index avoids.
     #[allow(clippy::needless_range_loop)]
@@ -252,6 +276,11 @@ unsafe fn wrap_dll_table(table: *mut usize) {
     if REAL_DLL[D_CLIENT_COMMAND] != 0 {
         *table.add(D_CLIENT_COMMAND) = h_client_command as *const () as usize;
     }
+    crate::ffi_calllog::wrap_dll(table);
+    #[allow(clippy::needless_range_loop)]
+    for i in 0..DLL_SLOTS {
+        ENTRY_DLL[i] = *table.add(i);
+    }
     let state = crate::ffi_pm::find_game_state(|name| real(name));
     server_print(&format!("game table wrapped (PM_Init, PM_Move, ClientCommand, StartFrame, ServerDeactivate); {state}"));
 }
@@ -264,6 +293,7 @@ unsafe extern "C" fn h_reg_user_msg(name: *const c_char, size: c_int) -> c_int {
     if !name.is_null() {
         let n = CStr::from_ptr(name).to_string_lossy().into_owned();
         with_out(|o| o.recorder.register(id, &n, size));
+        crate::ffi_calllog::reg_user_msg(CStr::from_ptr(name).to_bytes(), size, id);
     }
     id
 }
@@ -272,17 +302,31 @@ unsafe extern "C" fn h_message_begin(dest: c_int, msg_type: c_int, origin: *cons
     count(E_MESSAGE_BEGIN);
     let target = if ed.is_null() { -1 } else { orig::<extern "C" fn(*mut c_void) -> c_int>(E_INDEX_OF_EDICT)(ed) };
     let o = if origin.is_null() { None } else { Some([*origin, *origin.add(1), *origin.add(2)]) };
-    with_out(|out| out.recorder.begin(now(), dest, msg_type, o, target));
+    let mut name = None;
+    with_out(|out| {
+        out.recorder.begin(now(), dest, msg_type, o, target);
+        name = Some(out.recorder.name_of(msg_type));
+    });
+    if let Some(n) = name {
+        crate::ffi_calllog::message_begin(dest, msg_type, &n, o, target);
+    }
     orig::<extern "C" fn(c_int, c_int, *const f32, *mut c_void)>(E_MESSAGE_BEGIN)(dest, msg_type, origin, ed);
 }
 
 unsafe extern "C" fn h_message_end() {
     count(E_MESSAGE_END);
+    let mut logged = None;
     with_out(|out| {
+        if crate::ffi_calllog::on() {
+            logged = out.recorder.current().map(|m| (m.name.clone(), record::args_json(&m.args)));
+        }
         if let Some(m) = out.recorder.end() {
             let _ = writeln!(out.messages, "{}", m.to_json());
         }
     });
+    if let Some((name, args)) = logged {
+        crate::ffi_calllog::message_end(&name, &args);
+    }
     orig::<extern "C" fn()>(E_MESSAGE_END)();
 }
 
@@ -382,8 +426,10 @@ unsafe extern "C" fn h_client_command(ed: *mut c_void) {
     real(ed);
 }
 
+/// A client command for `ed` through the engine's table entry (the spy's hook, and the call log's wrapper
+/// when it is on), as the engine would run it.
 pub(crate) unsafe fn h_client_command_pub(ed: *mut c_void) {
-    h_client_command(ed)
+    dll_fn::<unsafe extern "C" fn(*mut c_void)>(D_CLIENT_COMMAND)(ed)
 }
 
 unsafe fn cbytes(p: *const c_char) -> Vec<u8> {
@@ -392,7 +438,9 @@ unsafe fn cbytes(p: *const c_char) -> Vec<u8> {
 
 unsafe extern "C" fn h_start_frame() {
     let real: extern "C" fn() = core::mem::transmute(REAL_DLL[D_START_FRAME]);
-    real();
+    let frametime = if GLOBALS.is_null() { 0.0 } else { *GLOBALS.add(1) };
+    crate::ffi_calllog::frame(now(), frametime);
+    crate::ffi_calllog::start_frame(|| real());
     crate::ffi_director::frame(now(), GLOBALS);
     with_out(|out| {
         out.frames = out.frames.wrapping_add(1);

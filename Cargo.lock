@@ -148,7 +148,9 @@ name = "csrs-spy"
 version = "0.1.0"
 dependencies = [
  "csrs-abi",
+ "csrs-assets",
  "csrs-pmove-dll",
+ "csrs-signon",
  "serde_json",
  "sha2",
 ]

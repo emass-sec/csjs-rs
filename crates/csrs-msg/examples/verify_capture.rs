@@ -2,7 +2,7 @@
 //! Checks csrs-msg against a capture of the unmodified client and server (S3 task 5).
 //!
 //!   cargo run --release -p csrs-msg --example verify_capture -- <capture.cap> --delta-lst <delta.lst>
-//!       [--spy <pmove-v2.bin>] [--prefix]
+//!       [--spy <pmove-v2.bin>] [--prefix] [--resources <out.tsv>]
 //!
 //! The capture is walked with csrs-netchan as in its own verifier. Then every netchan message is
 //! read **in order**, command by command, with the context the earlier messages built (no
@@ -22,6 +22,9 @@
 //! each frame; and the spy's `PM_Move` commands against the decoded ones.
 //!
 //! Prints counts only. Captures stay in `private/`; `delta.lst` is read where the game keeps it.
+//!
+//! `--resources <out.tsv>` (S4 task 2d) also writes each `svc_serverdata` (map, map CRC, hull sizes) and each
+//! `svc_resourcelist` entry (kind, index, name), decoded as above, to a file: game file names, so keep it private.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -102,6 +105,8 @@ struct Ctx {
     c: Counts,
     m: Counts,
     bad: Counts,
+    /// `--resources`: server data and resource list lines, in order.
+    resources: Option<Vec<String>>,
 }
 
 fn main() {
@@ -136,7 +141,7 @@ fn main() {
         read_all(&bytes).expect("capture")
     };
 
-    let mut cx = Ctx { tables, spy_movevars, capture_cmds: HashMap::new(), backup_cmds: HashMap::new(), c: Counts::default(), m: Counts::default(), bad: Counts::default() };
+    let mut cx = Ctx { tables, spy_movevars, capture_cmds: HashMap::new(), backup_cmds: HashMap::new(), c: Counts::default(), m: Counts::default(), bad: Counts::default(), resources: opt("--resources").map(|_| Vec::new()) };
     let mut conns: BTreeMap<u32, Conn> = BTreeMap::new();
 
     for r in &records {
@@ -210,6 +215,10 @@ fn main() {
     }
 
     spy_report(&spy_calls, &mut cx);
+    if let (Some(path), Some(lines)) = (opt("--resources"), cx.resources.as_ref()) {
+        std::fs::write(&path, lines.join("\n") + "\n").expect("write --resources");
+        println!("resources: {} lines written", lines.len());
+    }
 
     println!("records: {}", records.len());
     for (k, v) in &cx.c.0 {
@@ -287,7 +296,20 @@ fn server_msg(data: &[u8], m: &Located<Svc>, s: &mut Session, cx: &mut Ctx) {
                 cx.c.add("user messages too long to read (engine quirk)");
             }
         }
-        Svc::ResourceList(l) => s.sv.learn_resources(l),
+        Svc::ResourceList(l) => {
+            if let Some(out) = cx.resources.as_mut() {
+                let list = out.iter().filter(|l| l.starts_with("serverdata\t")).count();
+                for r in &l.resources {
+                    out.push(format!("resource\t{list}\t{}\t{}\t{}\t{}\t{}", r.kind, r.index, r.flags, r.download_size, String::from_utf8_lossy(&r.name.bytes)));
+                }
+            }
+            s.sv.learn_resources(l)
+        }
+        Svc::ServerData(d) if cx.resources.is_some() => {
+            let hulls: String = d.hulls.iter().map(|b| format!("{b:02x}")).collect();
+            let line = format!("serverdata\t{}\t{}\t{}\t{}\t{hulls}", d.protocol, String::from_utf8_lossy(&d.map.bytes), d.map_crc as u32, d.max_models);
+            cx.resources.as_mut().unwrap().push(line);
+        }
         Svc::DeltaMoveVars(_) if !s.movevars_seen => {
             s.movevars_seen = true;
             if TableId::ALL.iter().all(|&id| t[id].fields == cx.tables[id].fields) {

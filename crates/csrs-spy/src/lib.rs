@@ -7,11 +7,14 @@
 //! - **movement with world queries** (format v2, `pmove-v2.bin`, `pmq.rs`): every `PM_Init`/`PM_Move` call with its
 //!   entities and every callback (traces, contents, hulls, randomness, time, sounds, events) in order, plus client commands.
 //! - optionally, a **movement-coverage director** (`director.rs`): scripted fake players for targeted recordings.
+//! - optionally (`CSRS_SPY_CALLLOG=1`), the **engine-call log** (`calllog.rs`, `ffi_calllog.rs`, S4 task 2b): the calls in
+//!   both directions between the engine and the game library, typed, nested and in order (`calllog.jsonl`).
 //!
 //! Output goes to `$CSRS_SPY_OUT` (default `/out`): `census.tsv`, `messages.jsonl`, `usermsgs.tsv`,
 //! `pmove.bin`, `pmove-v2.bin`, `spy.log`. The FFI layer is built for i686 Linux only; the recording logic is
 //! target-independent and unit-tested on the host.
 pub use csrs_abi::names;
+pub mod calllog;
 pub mod compare;
 pub mod coverage;
 pub mod director;
@@ -23,6 +26,8 @@ pub mod wqr;
 
 #[cfg(all(target_arch = "x86", target_os = "linux"))]
 mod ffi;
+#[cfg(all(target_arch = "x86", target_os = "linux"))]
+mod ffi_calllog;
 #[cfg(all(target_arch = "x86", target_os = "linux"))]
 mod ffi_pm;
 #[cfg(all(target_arch = "x86", target_os = "linux"))]
