@@ -17,8 +17,39 @@ Session 14, S4 start (D20: proceed to S4 with the rules in `BUILD-PLAN.md`, stag
   - ReGameDLL is hosted unmodified and not distributed, so its `git blame` review stays with S5;
   - **gap fixed:** NOTICE now names the S3 protocol crates (and the coming S4 crates) as derived from Xash3D's
     GPL-3.0-or-later code.
-- **Next action: task 2, the oracles**, starting with 2a: an inventory of the world queries already recorded by the
-  SSE2 engine (`sse2full-cov-*`), offline.
+- **Task 2a done (inventory of the existing SSE2 collision oracle)**, `docs/s4-results.md`:
+  - `crates/csrs-spy/examples/wq_inventory.rs` counted the world queries in `sse2full-cov-*`: about 67,000 player
+    traces, 21,000 position tests and 49,000 point-contents queries over four maps;
+  - gaps found: none of the game library's own `SV_Move` traces (`pfnTraceLine` etc.); no large hull or studio
+    hitboxes; only 522 point-hull traces;
+  - correction made on the way: pmove's `usehull` is not the clip-hull number (`pm_trace.c:148-158`).
+- **Task 2c done (random queries through the SSE2 engine)**, `docs/s4-results.md`:
+  - new spy mode `WQRANDOM=<n>[,<seed>]`: at the end of a fake-player scenario, the running engine answers generated
+    questions;
+  - `sv-random.bin` (new format `CSRSWQ01`, `wqr.rs`) holds the game library's engine functions with an entity
+    snapshot; `pmove-random.bin` holds the pmove callbacks, as a v2 stream with synthetic calls (entry 2);
+  - four maps (`de_dust2`, `de_nuke`, `as_oilrig`, `de_aztec`), seed 1: about 169,000 engine-API and 80,000 pmove
+    queries. Every hull, near-surface cases, players, doors, walls, breakables and water are covered;
+  - reproducible: a second `de_dust2` process gave identical questions and answers;
+  - found on the way: the world edict's `mins`/`maxs` are zero (`sv_game.c:5131-5135`), so the bounds come from
+    `PM_GetModelBounds`;
+  - limit: pmove queries see only the physents near the players, so pmove's water answers stay with the
+    `sse2full-cov-*` recordings.
+- **Checks:** workspace 228 passed, 1 ignored; Clippy clean (host, i686, fuzz); hygiene clean. Commits on
+  `stage/s4`: `2c3c88f` (plan, task 1), `7cf5665` (2a), `70ceb3f` (2c). Nothing pushed.
+- **Next action: task 2b (the engine-call log), then 2d (BSP facts).**
+  - 2b, proposal: typed logging hooks in `csrs-spy` for the census functions whose arguments and results matter to
+    M1 and M2 (precache, model and entity lifecycle, strings, cvars, traces, sounds, light styles, entity
+    searches), plus the order of the engine's `DLL_FUNCTIONS` calls per frame. The 285,000 cheap index
+    conversions are counted only. Recorded on the SSE2 engine with the original ReGameDLL, in a short
+    fake-player scenario.
+  - 2d: map CRC (done in `experiments/bsp-map-crc`), entity key/values in order (from 2b), model indices and
+    submodel bounds (S3 captures).
+- **Machine state:**
+  - `e2e/s05/out/wq-{dust2,nuke,oilrig,aztec}-s1` and `wq-dust2-s1-repeat`, about 21 MB of oracle files plus logs,
+    gitignored;
+  - the spy rebuilt in `target/i686-unknown-linux-gnu/release`;
+  - no containers running.
 
 Session 14, S3 closure (you accepted S3 with its four documented limitations and approved the merge, D20):
 - `docs/s3-results.md`: status closed; the `svc_packetentities` criterion is now described as **partially
