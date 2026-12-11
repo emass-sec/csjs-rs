@@ -1,6 +1,7 @@
 # S4 results: a Rust engine that hosts the unmodified ReGameDLL
 
-Status: **in progress** (started 2026-12-11, session 14, D20). Plan: `BUILD-PLAN.md`, stage S4.
+Status: **in progress** (started 2026-12-11, session 14, D20). Done: tasks 1, 2a, 2c. Next: 2b, 2d. Plan:
+`BUILD-PLAN.md`, stage S4.
 Claim tags: **verified** (read in code, ran, measured), **inherited**, **inferred**.
 
 ## Approach (D20)
