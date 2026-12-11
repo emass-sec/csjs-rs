@@ -2,7 +2,8 @@
 //! S4 task 2d: what the engine derives from a map, checked from outside against the map file. Inputs are the
 //! oracles that already exist: an engine-call log (task 2b, `calllog.jsonl`), optionally the `svc_serverdata` and
 //! `svc_resourcelist` contents of an S3 capture (`csrs-msg` example `verify_capture --resources`), and optionally
-//! the map CRC the engine printed. The map file is read in place and nothing from it is written.
+//! the map CRC the engine printed. The map file is read in place and nothing from it is written. Since S4 task 3d
+//! the map is read through `csrs-bsp` (its entity tokenizer and its model bounds) instead of ad hoc parsing.
 //!
 //!   cargo run --example map_facts -- <recording dir> --bsp <maps/x.bsp> [--resources <resources.tsv>] [--engine-crc <n>]
 //!       [--game-data <dir holding valve/ and cstrike/>]
@@ -23,45 +24,15 @@ use serde_json::Value;
 fn rd_i32(b: &[u8], o: usize) -> i32 {
     i32::from_le_bytes(b[o..o + 4].try_into().unwrap())
 }
-fn rd_f32(b: &[u8], o: usize) -> f32 {
-    f32::from_le_bytes(b[o..o + 4].try_into().unwrap())
-}
-
-fn lump(bsp: &[u8], i: usize) -> &[u8] {
-    let (ofs, len) = (rd_i32(bsp, 4 + i * 8) as usize, rd_i32(bsp, 8 + i * 8) as usize);
-    &bsp[ofs.min(bsp.len())..(ofs + len).min(bsp.len())]
-}
-
-/// The entity lump as written: `{ "key" "value" ... }` blocks, keys and values in file order.
-fn entities(text: &[u8]) -> Vec<Vec<(String, String)>> {
-    let text = String::from_utf8_lossy(text);
-    let mut out = Vec::new();
-    let mut cur: Option<Vec<(String, String)>> = None;
-    let mut pending: Option<String> = None;
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '{' => cur = Some(Vec::new()),
-            '}' => {
-                if let Some(e) = cur.take() {
-                    out.push(e);
-                }
-            }
-            '"' => {
-                let s: String = chars.by_ref().take_while(|&c| c != '"').collect();
-                match pending.take() {
-                    None => pending = Some(s),
-                    Some(k) => {
-                        if let Some(e) = cur.as_mut() {
-                            e.push((k, s));
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    out
+/// The entity lump as the engine tokenizes it to spawn entities (`csrs_bsp::entities::spawn_pairs`), before its
+/// rewrites: `{ "key" "value" ... }` blocks, keys and values in file order.
+fn entities(map: &csrs_bsp::Bsp) -> Vec<Vec<(String, String)>> {
+    let s = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    csrs_bsp::entities::spawn_pairs(map.entity_text())
+        .expect("the engine would stop on this entity text")
+        .into_iter()
+        .map(|e| e.iter().map(|(k, v)| (s(k), s(v))).collect())
+        .collect()
 }
 
 /// Every call as (function, arguments, results), enter and exit lines paired.
@@ -99,6 +70,9 @@ fn main() {
         std::process::exit(2);
     };
     let bsp = std::fs::read(&bsp_path).expect("read the map");
+    // The player hull sizes do not enter these checks (they shape the clip hulls only).
+    let none = csrs_bsp::PlayerHulls { mins: [[0.0; 3]; 4], maxs: [[0.0; 3]; 4] };
+    let parsed = csrs_bsp::load(&bsp, &csrs_bsp::LoadOptions { world: true, hulls: none, entities: None }).expect("csrs-bsp reads the map");
     let map = Path::new(&bsp_path).file_stem().unwrap().to_string_lossy().into_owned();
     let text = std::fs::read_to_string(Path::new(dir).join(csrs_spy::calllog::FILE)).expect("read calllog.jsonl");
     let log: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).expect("calllog line")).collect();
@@ -127,7 +101,7 @@ fn main() {
     println!("{line}");
 
     // 2. entity lump against the KeyValue sequence
-    let lump_ents = entities(lump(&bsp, 0));
+    let lump_ents = entities(&parsed);
     let mut blocks: Vec<Vec<(String, String)>> = Vec::new();
     let mut spawned = 0;
     for (f, a, _, _) in &load {
@@ -216,9 +190,8 @@ fn main() {
         println!("  - **the key/values passed are not the file's**");
     }
 
-    // 3. inline model bounds
-    let models = lump(&bsp, 14);
-    let nummodels = models.len() / 64;
+    // 3. inline model bounds: `SetModel` copies the model's bounds, which csrs-bsp derives (widened by a unit).
+    let nummodels = parsed.models.len();
     let (mut eq, mut off_by, mut other, mut n_inline) = (0, BTreeMap::new(), 0, 0);
     for (f, a, r, _) in &all {
         if f != "eng.SetModel" {
@@ -229,9 +202,7 @@ fn main() {
             continue;
         }
         n_inline += 1;
-        let m = &models[n * 64..n * 64 + 64];
-        let file_min = [rd_f32(m, 0), rd_f32(m, 4), rd_f32(m, 8)];
-        let file_max = [rd_f32(m, 12), rd_f32(m, 16), rd_f32(m, 20)];
+        let (file_min, file_max) = (parsed.models[n].mins, parsed.models[n].maxs);
         let (Some(mins), Some(maxs)) = (v3(&r["mins"]), v3(&r["maxs"])) else { continue };
         if mins == file_min && maxs == file_max {
             eq += 1;
@@ -244,7 +215,11 @@ fn main() {
             other += 1;
         }
     }
-    println!("- inline models: {} in the file (model 0 is the world); {n_inline} `SetModel(\"*n\")` calls: bounds equal to the file {eq}, widened on every side by {off_by:?}, other {other}", nummodels);
+    println!("- inline models: {} in the file (model 0 is the world); {n_inline} `SetModel(\"*n\")` calls: bounds equal to csrs-bsp's {eq}, off on every side by {off_by:?}, other {other}", nummodels);
+    if eq != n_inline {
+        bad += 1;
+        println!("  - **`SetModel` bounds differ from csrs-bsp's**");
+    }
 
     // 4. model precache layout
     let first_model = load.iter().find(|c| c.0 == "eng.PrecacheModel").and_then(|c| c.2["r"].as_i64());

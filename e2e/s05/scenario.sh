@@ -51,6 +51,11 @@ fi
 if [ -n "${CALLLOG:-}" ]; then
   refmounts+=(-e CSRS_SPY_CALLLOG="$CALLLOG")
 fi
+# Brush-model dump (S4 task 3a, crates/csrs-spy/src/ffi_mdump.rs): BSPDUMP=1 writes models.bin (format CSRSMD01,
+# crates/csrs-spy/src/mdump.rs), the engine's loaded brush models, at the first server frame.
+if [ -n "${BSPDUMP:-}" ]; then
+  refmounts+=(-e CSRS_SPY_BSPDUMP="$BSPDUMP")
+fi
 # Extra server arguments, e.g. SERVER_ARGS="+sv_hibernate_when_empty 0": the dedicated server otherwise sleeps 50 ms
 # per frame while no real player is connected (fake players are not counted, Xash host.c:196-198 and :458-468).
 read -r -a server_args <<< "${SERVER_ARGS:-}"

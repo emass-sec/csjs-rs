@@ -31,6 +31,13 @@ name = "csrs-bitio"
 version = "0.1.0"
 
 [[package]]
+name = "csrs-bsp"
+version = "0.1.0"
+dependencies = [
+ "csrs-text",
+]
+
+[[package]]
 name = "csrs-delta"
 version = "0.1.0"
 dependencies = [
@@ -42,6 +49,7 @@ name = "csrs-fuzz"
 version = "0.0.0"
 dependencies = [
  "csrs-bitio",
+ "csrs-bsp",
  "csrs-delta",
  "csrs-fuzz-common",
  "csrs-lzss",
@@ -56,6 +64,7 @@ name = "csrs-fuzz-common"
 version = "0.0.0"
 dependencies = [
  "csrs-bitio",
+ "csrs-bsp",
  "csrs-delta",
  "csrs-lzss",
  "csrs-msg",
@@ -89,7 +98,12 @@ version = "0.1.0"
 dependencies = [
  "csrs-msg",
  "csrs-netchan",
+ "csrs-text",
 ]
+
+[[package]]
+name = "csrs-text"
+version = "0.1.0"
 
 [[package]]
 name = "find-msvc-tools"

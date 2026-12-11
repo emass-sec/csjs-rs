@@ -1,7 +1,7 @@
 # S4 results: a Rust engine that hosts the unmodified ReGameDLL
 
-Status: **in progress** (started 2026-12-11, session 14, D20). Done: tasks 1 and 2 (2a-2d). Next: task 3, `csrs-bsp`. Plan:
-`BUILD-PLAN.md`, stage S4.
+Status: **in progress** (started 2026-12-11, session 14, D20; native game interface added by D21). Done: tasks 1, 2 (2a-2d)
+and 3 (3a-3d, `csrs-text` and `csrs-bsp`). Next: task 4, `csrs-world`. Plan: `BUILD-PLAN.md`, stage S4.
 Claim tags: **verified** (read in code, ran, measured), **inherited**, **inferred**.
 
 ## Approach (D20)
@@ -334,3 +334,138 @@ checks above]:
 **Gaps** [verified]: only `de_dust2` has captures, so the resource-list and hull checks ran on one map. Decals do not
 appear in the server's resource list on this engine (it sends only the names of `host.draw_decals`, which is empty on
 a dedicated server [inferred]).
+
+## Task 3: `csrs-bsp`, oracle first (D21)
+
+D21 (2026-12-11) keeps task 3 as planned and adds `csrs-text`. The engine's text routines move out of `csrs-signon`, so the
+console tokenizer and the entity lump share one tested copy. `csrs-bsp` and `csrs-text` have no `unsafe`, no I/O and no
+globals, so they serve the native engine, the C ABI adapter and WebAssembly alike.
+
+### 3a. The oracle: the engine's own brush models
+
+- **Layouts** [verified, ran]: `experiments/model-layout` compiles a probe with the exact defines and flags of
+  `mod_bmodel.c` in the SSE2 engine and prints `sizeof`/`offsetof` for the 16 structures the dump reads (`model_t` is
+  392 bytes, `msurface_t` 92, `mextrasurf_t` 324, ...). Node children are pointers in this build (BSP 30).
+- **Spy mode `BSPDUMP=1`** [verified, in code and by runs]. The spy exports `Server_GetPhysicsInterface`; the engine
+  looks it up in the game library and hands it its physics API (`sv_phys.c:2101-2128`). The spy keeps the API and
+  forwards the call when the real library has the export. The original ReGameDLL has none (`nm -D`), so the spy returns 0,
+  which the engine treats like a missing export: it prints one console warning (`sv_game.c:5303-5306`) and nothing else
+  changes. At the first `StartFrame` it walks every model slot through `pfnGetModel` (`SV_ModelHandle`, `server.h:492-497`)
+  and the area tree through `pfnGetHeadnode`, and writes `models.bin` (format `CSRSMD01`, `crates/csrs-spy/src/mdump.rs`)
+  with pointers turned into indices and floats as bits. The walk checks every pointer it follows against the array it
+  should be in and counts anomalies.
+- **Recordings** (SSE2 engine, original ReGameDLL, private) [verified, measured]:
+
+| Map | brush models | leafs dumped | vis row bytes | anomalies |
+|---|---:|---:|---:|---:|
+| `de_dust2` | 43 | 1,455 | 151 | 0 |
+| `de_nuke` | 95 | 2,742 | 233 | 0 |
+| `as_oilrig` | 51 | 1,728 | 173 | 0 |
+| `de_aztec` | 96 | 1,951 | 100 | 0 |
+
+### 3b. `csrs-text`
+
+- **What** [verified, in code]: `COM_ParseFileSafe` with all seven `PFILE_*` flags and the engine's buffer-size
+  behaviour, `Q_atoi`, `Q_atof` (double accumulation, last `.` wins, hex and `'c'` forms, no exponent) and `Q_atov`, ported
+  from `public/crtlib.c:743-875` and its number routines. `csrs-signon`'s console tokenizer now calls it.
+- **Parity** [verified, ran; `experiments/text-parity`]: 935,670 texts (300,000 random, plus the entity lumps of the 150
+  maps and each of their quoted values) answered by the engine's `crtlib.c` built with the SSE2 flags: 4,678,350 numbers
+  and 25,223,279 tokens under eight flag and buffer settings, **0 differences**. A planted one-bit change in the answers is
+  found.
+- **No regression in S3** [verified, ran]: `csrs-signon`'s tests pass. Both S3 captures still verify with no mismatches.
+  The two sign-on fuzz corpora (5,198 and 7,911 inputs) replay cleanly.
+
+### 3c. `csrs-bsp`
+
+**What it does** [verified, in code; `crates/csrs-bsp`]: a version 30 file becomes the brush-model data the server holds,
+in `Mod_LoadBmodelLumps`'s order. `src/load.rs` names the engine function and lines for each step:
+- **lumps and entities:** the lump checks, Blue Shift's swapped directory, the worldspawn check and model origins;
+- **geometry:** planes, submodels, vertexes, edges, surfedges;
+- **textures:** names, defaults, animation chains, then visibility and texinfo;
+- **surfaces:** flags, bounds, texture extents, face bevels, the light sample count, light offsets;
+- **leaf tree:** mark surfaces, leafs, nodes and parents, clip nodes;
+- **hulls:** hull 0, then the four hulls, bounds, radius, flags and origin of every submodel. That includes the
+  engine's copy-the-previous-model chain and `MODEL_WORLD`.
+
+It keeps no light data or pixels. A dedicated server needs neither: `pfnGetEntityIllum` has 0 calls in every recording,
+and `light_level` comes from the user command (`sv_pmove.c:941`). Unsupported and refused: versions 29, BSP2 and BSP30EXT.
+It reads no `.lit` file and no BSPX lump; a map with one-byte light is reported as monochrome, as the engine expands it.
+
+**Engine quirks kept** [verified, in code; each covered by a unit test]:
+- an inline model named by no entity takes the last entity's origin;
+- a mark surface that is negative in 16 bits becomes surface 0 while the map has at most 32,767 surfaces;
+- a texinfo texture out of range becomes texture 0;
+- an animated texture with a missing frame resets the base's total but keeps the links made before the gap;
+- the bevels take `v[1]` for surfedge 0 and the bounds take `v[0]`;
+- a node reached twice keeps its last parent and is counted twice in hull 0;
+- a face whose edges run past the surfedges is skipped and stays empty;
+- a hull whose head node is out of range keeps the previous model's clip-node array with no planes.
+
+**Deviations, all refusals (`Error::OutOfRange`)** where the engine would read or write outside its arrays
+[verified, in code; unit tests]:
+- **short or unreadable data:** a texture lump too short for its table or headers, or texinfo without textures;
+- **bad indices:** a face's plane or texinfo, a node's plane or child, or a surfedge's vertex out of range;
+- **edge counts:** a negative edge count (the engine sizes the face's bevel allocation with it and writes past it,
+  `mod_bmodel.c:1723-1729`);
+- **leaf contents:** a leaf child whose contents are 0 or more (it would be walked as a node), or below -32,768
+  (hull 0's 16-bit child would wrap into a node index);
+- **empty arrays:** a mark-surface fix-up with no surfaces at all, and no nodes, or a world without submodels or leafs;
+- **bad graphs:** a node graph with a cycle or more than 2^24 paths.
+
+The engine stops (`Host_Error`) in the same places it does, as `Error::Host`.
+
+**The id promise** [verified, in code, by fuzzing and on every map]: `Bsp::check_ids` states what a loaded map
+guarantees. Every typed id names an element that exists, hull 0's node children are in range, and the edge vertexes the
+engine reads exist. Later stages can index without checks. Raw integers that the engine keeps unchecked are documented
+as such: clip-node children, hull ranges, leaf mark ranges and visibility offsets.
+
+**Unit tests** [verified, ran]: 21 tests on synthetic maps (`src/testkit.rs`, a builder that also writes broken files)
+and 20,000 corrupted files, each loaded both as a world and as another brush model.
+
+**Mutation check** [verified, ran]: 11 hand-made changes to `load.rs`, each run against the dump parity on `de_dust2` and
+against the unit tests.
+- **Caught by the maps:** 2 of the first 8 (single-precision extents, bounds not widened).
+- **Equivalent everywhere:** 2, which no check can catch:
+  - the aguirRe clip-node wrap is undone by the 16-bit store;
+  - the "water" name test cannot see case, because names are already lowercase.
+- **Equivalent on the map only:** dropping the light offset's ×3 changes nothing when every offset is a multiple of 3.
+  The one-byte-light unit test catches it.
+- **Needed synthetic data:** 3 (surfedge 0 in a bevel, a node reached twice, an animation gap). Tests were added for the
+  first two; the third was already caught.
+- **Three more mutants** (-0.0 sign bits, signed texinfo flags, the 32,767 fix-up limit) survived the unit tests until a
+  test was added for each.
+
+Every non-equivalent mutant is now caught.
+
+### 3d. Strict parity
+
+| Check | Result |
+|---|---|
+| **Engine dump, field by field, floats by bits** (`csrs-spy` example `bsp_parity`) | `de_dust2` 138,674 comparisons, `de_nuke` 199,400, `as_oilrig` 148,318, `de_aztec` 166,677: **0 differences** [verified, ran] |
+| **2d facts through `csrs-bsp`** (`map_facts` now reads entities with the engine's spawn tokenizer and bounds from `csrs-bsp`) | identical reports on `de_dust2` (`cap2` and `cap1`) and `as_oilrig`, except one line: the `SetModel` bounds now **equal** `csrs-bsp`'s model bounds (42/42, 50/50) instead of "file widened by one" [verified, ran] |
+| **Every map in the game data** (`csrs-bsp` example `bsp_sweep`) | 150 of 150 read, ids checked, 0 refused, 0 panics, 0 warnings; all have 3-byte light, none is Blue Shift or has BSPX; slowest load 137 ms natively (release) [verified, ran] |
+| **`goldsrc-rs` 2.0.0 on the raw lumps** (`experiments/bsp-goldsrc-xcheck`) | 150 of 150 maps the same, 3,580,017 comparisons; a planted one-bit change makes all 150 differ [verified, ran] |
+| **Fuzzing** (`fuzz/fuzz_targets/bsp_load.rs`, synthetic seeds only) | three findings, all fixed (below); then a clean 600 s run (22,081,910 inputs, no crash), and the whole corpus (1,715 inputs) plus the three crash inputs replayed on the final code [verified, ran] |
+| **wasm32** (`scripts/wasm-check.sh`; `experiments/bsp-wasm`) | `csrs-text` and `csrs-bsp` build for `wasm32-unknown-unknown`. Run in Node 22 as a module with no imports, `load` gives the same digest as the native build on all 150 maps (1,255 MB of `Debug` text hashed, 150 distinct digests) [verified, ran] |
+
+**What the checks found** [verified]:
+1. **A wrong test constant, not a loader bug.** The first parity run differed in one value per model: hull 3's
+   `maxs.z`, 32 in the engine against 18 in `csrs-bsp`. ReGameDLL's ducked hull is (-16,-16,-18)/(16,16,32)
+   (`dlls/util.h`, `VEC_DUCK_HULL_*`; set through `GetHullBounds`, `dlls/client.cpp:5375-5402`). The 18 is the engine's
+   default before the game is asked (`pm_trace.c:29-45`), and I had taken it by mistake. Fixed in the tests, the
+   parity tool and the fuzz harness.
+2. **Fuzzing found three problems:**
+   - **A checker that was too strict.** A face with a negative first edge and no edges reads nothing. The engine keeps
+     it, and so does `csrs-bsp`; `check_ids` now accepts it.
+   - **Leaf contents below -32,768**, which hull 0 wraps into a node index. Now refused.
+   - **A real panic.** A mark-surface fix-up in a map with no surfaces indexed an empty array. Now refused.
+
+   A review after these findings made three spots of C `int` arithmetic wrap explicitly instead of panicking: the
+   light sample detection, the clip-node count and the texture table bounds on 32-bit targets.
+
+**Not covered yet** [verified, by what the checks contain]:
+- the area tree in the dump (task 4, `csrs-world`, owns it);
+- brush models loaded as separate files (the dumps hold the world and its inline models only, so `world: false` is
+  covered by unit tests alone);
+- Blue Shift files, BSPX and one-byte light (no such map in the game data; synthetic tests only);
+- the renderer's data.

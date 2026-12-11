@@ -83,6 +83,7 @@ denormals-are-zero), unchanged for the whole session. Neither the engine nor ReG
 | `attempt1-reask-*` | as above | first attempt, superseded: models that appear only in the visible-entity list were not collected, so many calls were skipped |
 | **`calllog-dust2-v3`, `-v3-repeat`, `calllog-oilrig-v3`** | `x87-lib+sse2-engine` | **the engine-call oracle (S4 task 2b, 2026-12-11)**: `calllog.jsonl` with the original ReGameDLL, hibernation off; `calllog-report.md` and `map-facts.md` (task 2d) beside it. The `-v2` and earlier `calllog-*` folders are superseded development runs, kept |
 | `wq-dust2-s1`, `wq-nuke-s1`, `wq-oilrig-s1`, `wq-aztec-s1`, `wq-dust2-s1-repeat` | `x87-lib+sse2-engine` | random world queries through the SSE2 engine (S4 task 2c) |
+| **`mdump-dust2`, `mdump-nuke`, `mdump-oilrig`, `mdump-aztec`** | `x87-lib+sse2-engine` | **the brush-model oracle (S4 task 3a, 2026-12-11)**: `models.bin` (format `CSRSMD01`), every brush model the SSE2 engine loaded with the original ReGameDLL, 0 anomalies each; `bsp-parity.md` (task 3d) beside it. `mdump-dust2-try1` is a superseded run (scenario without players), kept |
 
 ## Tools
 
@@ -103,6 +104,17 @@ denormals-are-zero), unchanged for the whole session. Neither the engine nor ReG
   [--game-data <dir>]` (S4 task 2d): checks a map file against the call log, a capture's resource lists and the
   engine's map CRC. The resource lists come from `cargo run -p csrs-msg --example verify_capture -- <capture>
   --delta-lst <delta.lst> --resources <out.tsv>` (keep the output in `private/`).
+- `BSPDUMP=1 e2e/s05/scenario.sh e2e/s05/scenarios/bspdump.scn <map> <name>` (S4 task 3a): the model dump,
+  `models.bin`. The spy exports `Server_GetPhysicsInterface` to reach the engine's models, and returns 0 when the real
+  game library has no such export (the original ReGameDLL has none), which the engine treats as a missing export.
+- `cargo run -p csrs-spy --example bsp_parity -- <models.bin> --bsp <map.bsp> [--out <report.md>]` (S4 task 3d):
+  `csrs-bsp` against a model dump, every field, floats by their bits.
+- `cargo run -p csrs-bsp --example bsp_sweep -- <maps dir>...` (S4 task 3d): every map read by `csrs-bsp`, with no panic
+  and with the id promise checked (`Bsp::check_ids`).
+- `scripts/wasm-check.sh [crate...]`: builds the browser-bound crates (default `csrs-text`, `csrs-bsp`) for
+  `wasm32-unknown-unknown`. `experiments/bsp-wasm/` also runs `csrs-bsp` in wasm under Node against the native build.
+- `experiments/text-parity/`, `experiments/bsp-goldsrc-xcheck/`, `experiments/model-layout/`: `csrs-text` against the
+  engine's `crtlib.c`, `csrs-bsp` against `goldsrc-rs`, and the engine's brush-model layouts.
 - `python3 -I refs/fp-census.py [--focus=...] target/refs/<build>/asm ...`: the instruction census.
 - `experiments/libm-parity/`: glibc's `sinf`/`cosf` against the Rust `libm` crate, exhaustively and on the recordings.
 - `experiments/math-parity/`: glibc, Arm optimized-routines, the Rust `libm` crate, Emscripten's musl and the deployed engine's

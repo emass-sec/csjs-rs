@@ -14,3 +14,4 @@ csrs-lzss = { path = "../../crates/csrs-lzss" }
 csrs-msg = { path = "../../crates/csrs-msg" }
 csrs-netchan = { path = "../../crates/csrs-netchan" }
 csrs-signon = { path = "../../crates/csrs-signon" }
+csrs-bsp = { path = "../../crates/csrs-bsp", features = ["testkit"] }

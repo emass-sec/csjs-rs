@@ -495,3 +495,43 @@ Local, read-only; same fork state as above.
   - `map_facts` on both maps;
   - `scripts/cargo.sh test --workspace` (232 passed, 1 ignored), `scripts/clippy.sh` (clean), `scripts/hygiene.sh`.
 - No web sources were used for these tasks.
+
+## Read, built and run in session 15 (S4 task 3, D21), 2026-12-11
+
+- **Engine code** (read), fork `~/code/csjs` at `f648675`, `game/engine`:
+  - `engine/common/mod_bmodel.c`:
+    - limits and lump reading: `:350-511` (lump limits), `:756-955` (`Mod_LoadLump`);
+    - textures: `:702-740` (animated names, default texture), `:2927-3142` (textures and animation chains);
+    - entities: `:1334-1385` (`Mod_FindModelOrigin`), `:2298-2422` (`Mod_LoadEntities`);
+    - surfaces: `:1421-1466` (sample size, face contents), `:1478-1576` (vertex by number, light matrix),
+      `:1590-1766` (extents, bounds, face bevels), `:2579-2590` (water names), `:3247-3285` (texinfo),
+      `:3291-3437` (surfaces and light sample detection);
+    - tree and hulls: `:1768-1795` (`Mod_SetParent`, `CountClipNodes16_r`), `:1876-2038` (`Mod_MakeHull0`,
+      `Mod_SetupHull`), `:2110-2262` (submodels), `:3438-3682` (nodes, leafs, PHS), `:3785-3828` (clip nodes);
+    - other lumps: `:2424-2488` (planes, vertexes), `:2537-2577` (mark surfaces), `:3883-3962` (lighting),
+      `:3971-3975` (Blue Shift test);
+    - load order: `:4145-4289` (`Mod_LoadBmodelLumps`);
+  - `engine/common/model.c:365-367` (`MODEL_WORLD`); `engine/common/mod_local.h`, `engine/common/com_model.h`
+    (structures, flags, `ANIM_CYCLE`); `common/xash3d_mathlib.h` (vector helpers);
+  - `engine/common/pm_trace.c:29-53` (default player hulls); `engine/server/sv_pmove.c:437-456` (`GetHullBounds`);
+  - `engine/server/sv_phys.c:2101-2128` (physics interface lookup); `engine/server/server.h:492-497`
+    (`SV_ModelHandle`); `engine/server/sv_game.c:849` (`Mod_TestBmodelLumps` at `map`), `:4862-4890`
+    (`SV_ParseEdict` tokens), `:5056-5100` (`SV_LoadFromFile`), `:5303-5306` (missing physics API);
+  - `public/crtlib.c:743-875` (`COM_ParseFileSafe`) and its number routines, `public/crtlib.h:133`,
+    `engine/common/common.h:135` (`MAX_TOKEN`), `common/xash3d_types.h:12`, `:47` (`MAX_STRING`, `string`).
+- **ReGameDLL** (read), `game/cs16-client/3rdparty/ReGameDLL_CS/regamedll`: `dlls/util.h` (`VEC_HULL_*`,
+  `VEC_DUCK_HULL_*`), `dlls/client.cpp:5375-5402` (`GetHullBounds`). `nm -D` on our own build
+  `target/refs/regamedll-sse2/cs_server.so` (dynamic symbols only): no `Server_GetPhysicsInterface`.
+- **goldsrc-rs 2.0.0** (MIT; already in the local cargo cache from A0.2, not fetched again): `src/bsp.rs`,
+  `src/common.rs`, `src/texture.rs` (read, then used in `experiments/bsp-goldsrc-xcheck`).
+- **Built and run:**
+  - `experiments/model-layout` (probe in `csrs-ref-build`);
+  - the `BSPDUMP` recordings `mdump-dust2`, `-nuke`, `-oilrig`, `-aztec` (SSE2 engine, original ReGameDLL; private);
+  - `experiments/text-parity` with `csrs-text`'s `text_parity` example (corpus and answers in `private/`);
+  - `bsp_parity` on the four maps; `map_facts` again on `calllog-dust2-v3` (`cap2`, `cap1`) and `calllog-oilrig-v3`;
+  - `bsp_sweep` on the 150 maps; `experiments/bsp-goldsrc-xcheck`; `experiments/bsp-wasm` (x86_64 and
+    `wasm32-unknown-unknown` under Node 22 in `csrs-emsdk-rust`); `scripts/wasm-check.sh`;
+  - the `bsp_load` fuzz target (four 600 s runs, synthetic seeds), and replays of the sign-on corpora;
+  - S3's `verify_capture` on `cap1` and `cap2` after the tokenizer moved;
+  - mutation runs on `load.rs` (scratch copies, restored).
+- No web sources were used for these tasks.
