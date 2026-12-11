@@ -1,6 +1,8 @@
 # S3 results: protocol crates checked against real traffic
 
-Status: **in progress** (started 2026-12-08, session 12, D18). Plan: `BUILD-PLAN.md`, stage S3.
+Status: **complete and closed.** Worked 2026-12-08 to 2026-12-10 (sessions 12-13, D18); accepted by the owner on
+2026-12-11 (D20) and merged into `main`. Plan: `BUILD-PLAN.md`, stage S3. The accepted limitations are listed under
+"Closure (D20)" at the end.
 Claim tags: **verified** (read in code, ran, measured), **inherited**, **inferred**.
 
 ## Approach (D18)
@@ -609,7 +611,8 @@ Workspace: 201 passed, 1 ignored.
 - Re-encoding every parsed message reproduces the captured bits: **done**, except the pad bits after a message's
   last command, which hold the server's seek-back leftovers (task 4).
 - `svc_packetentities` against a reference decode: the codec matches the engine's C (task 4), and every captured
-  frame decodes and re-encodes.
+  frame decodes and re-encodes. *Later classed as partially verified (D20): the captured frames are not compared
+  with states the engine's C decoded from them; see task 7.*
 - Fuzzing: task 7.
 
 ## Task 6: the sign-on (`crates/csrs-signon`)
@@ -884,7 +887,7 @@ The netchan fix (deviation 1) drops no captured packet: every datagram of both c
 | 100 % of packets of a captured multi-minute session parse in both directions | **met** | Every netchan datagram of `cap2` (a complete multi-minute session) and `cap1` is accepted, and every message reads to its end (replay above) |
 | Re-encoding every parsed message reproduces the captured bytes | **met** | Every command bit for bit, every header and handshake datagram byte for byte. The one known exception, carried over from task 5: the pad bits after a message's last command hold the server's leftovers and are not compared |
 | LZSS round-trips every captured fragment | **met** | 15 compressed buffers decompress and recompress byte for byte; the 10 that LZSS would not shrink are sent uncompressed, as the engine does |
-| Every `svc_packetentities` decodes to the same entity states as a reference decode | **met, with the reference stated** | The entity codec equals the engine's own C on 15,244 random cases (task 4, rerun above), and all 12,671 captured frames decode and re-encode bit for bit. The reference decode is the engine's C codec run on random cases. The captured frames themselves are checked by re-encoding, not against states the engine decoded from them |
+| Every `svc_packetentities` decodes to the same entity states as a reference decode | **partially verified** (accepted, D20) | Two separate checks, neither of them a direct comparison on the captured frames. (1) The entity codec equals the engine's own C on 15,244 random cases (task 4, rerun above). (2) All 12,671 captured frames decode and re-encode bit for bit. The engine's C decoder was **not** run on the captured frames, so there is no claim that our decoded states equal the engine's decoded states frame by frame; that parity is inferred from (1) and (2) together |
 | Fuzzers run 10 minutes per target with no panic | **met** | All 9 targets, 600 s each, on the committed code (table above) |
 
 **S3 is complete.** Possible defects kept for parity are listed in tasks 4-6. The open observation is task 3's
@@ -902,3 +905,25 @@ replays clean.
 
 Workspace (stable): 225 passed, 1 ignored. Clippy is clean on the host target, on i686 and on the fuzz
 crates.
+
+## Closure (D20, 2026-12-11)
+
+The owner accepted S3 and approved its closure. Accepted as documented limitations:
+- **Pad bits.** The trailing bits after a message's last command hold the server's leftovers and are not compared
+  (task 4, task 7).
+- **Entity frames, indirect validation.** The `svc_packetentities` criterion is **partially verified**: the codec
+  matches the engine's C on random cases, and every captured frame round-trips, but the engine's C decoder was not
+  run on the captured frames (task 7, exit criteria table).
+- **17 unmatched player commands** from the spy (task 5): one backup command and 16 that differ only in `lightlevel`.
+- **Client-side sequence gaps** (task 3), cause not found, harmless to compatibility.
+
+Not investigated further, by decision: the two possible engine defects found by reading the source (task 7).
+
+Kept: the fuzzing infrastructure (`fuzz/`, `scripts/fuzz.sh`, `fuzz/coverage.sh`), every regression test, and the
+local corpus (`fuzz/corpus`, gitignored). The `csrs-fuzz` image may be removed to save space; it is rebuilt from
+`fuzz/Dockerfile` with the pinned versions (`nightly-2026-12-08`, `cargo-fuzz 0.13.2`, `libfuzzer-sys 0.4.13`, the
+stable base pinned by digest).
+
+Checks before the merge, on `stage/s3` at `c24f23c`: `main` (`70803ff`) is an ancestor, so the merge is a fast-forward;
+workspace 225 passed and 1 ignored; Clippy clean (host target, i686 crates, fuzz targets); hygiene clean on all 332
+tracked files.
