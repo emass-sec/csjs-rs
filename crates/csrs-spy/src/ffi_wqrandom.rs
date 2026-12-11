@@ -29,7 +29,7 @@ use csrs_abi::types::{Edict, EntVars, GlobalVars};
 use crate::ffi::{globals_ptr, orig};
 use crate::pmq::{self, Enc};
 use crate::record::pm;
-use crate::wqr::{self, add, kind, EdictRec, Rng, SvKind, SvQuery, NEAR_SURFACE, TRACE_RESULT_SIZE, TR_PHIT};
+use crate::wqr::{self, add, kind, AreaNodeRec, EdictRec, Rng, SvKind, SvQuery, NEAR_SURFACE, TRACE_RESULT_SIZE, TR_PHIT};
 
 const E_TRACE_LINE: usize = 31;
 const E_TRACE_HULL: usize = 34;
@@ -185,6 +185,63 @@ unsafe fn snapshot(a: &mut Asker, g: *const GlobalVars) -> Vec<Ent> {
     ents
 }
 
+/// The engine's area tree with its link lists (`areanode_t`, `engine/physint.h:57-65`; `link_t` is two
+/// pointers, `xash3d_types.h:58-61`; an entity's link is `edict_t::area` at offset 8). Each list is a ring
+/// through its head; an entry maps back to its edict index by the edicts' array (`edict_t` is 804 bytes).
+/// Every pointer is checked against the node array or the edict array before it is read; a walk stops at
+/// 4096 steps. `None` without the physics API, or when anything does not check out.
+unsafe fn area_links() -> Option<Vec<AreaNodeRec>> {
+    const NODES: usize = 32;
+    const NODE_SIZE: usize = 40;
+    const AREA_OFS: usize = 8;
+    let base = crate::ffi_mdump::headnode();
+    let g = globals_ptr() as *const GlobalVars;
+    if base == 0 || g.is_null() {
+        return None;
+    }
+    let e0 = orig::<unsafe extern "C" fn(c_int) -> *mut Edict>(E_PENTITY_OF_ENT_INDEX)(0) as usize;
+    let max = (*g).maxEntities as usize;
+    let esize = core::mem::size_of::<Edict>();
+    let rd = |a: usize| core::ptr::read_unaligned(a as *const usize);
+    let node_index = |p: usize| -> Option<i32> {
+        if p == 0 {
+            return Some(-1);
+        }
+        let off = p.checked_sub(base)?;
+        (off % NODE_SIZE == 0 && off / NODE_SIZE < NODES).then_some((off / NODE_SIZE) as i32)
+    };
+    let mut out = Vec::new();
+    for i in 0..NODES {
+        let a = base + i * NODE_SIZE;
+        let axis = core::ptr::read_unaligned(a as *const i32);
+        let dist = core::ptr::read_unaligned((a + 4) as *const f32);
+        let mut n = AreaNodeRec { axis, dist, children: [node_index(rd(a + 8))?, node_index(rd(a + 12))?], ..Default::default() };
+        for (k, list) in n.lists.iter_mut().enumerate() {
+            let head = a + 16 + 8 * k;
+            let mut l = rd(head + 4); // next
+            let mut steps = 0;
+            while l != head {
+                // An unused node (the engine builds 31 of 32) has a zeroed head.
+                if l == 0 {
+                    break;
+                }
+                let off = (l.checked_sub(AREA_OFS)?).checked_sub(e0)?;
+                if off % esize != 0 || off / esize >= max {
+                    return None;
+                }
+                list.push((off / esize) as i32);
+                l = rd(l + 4);
+                steps += 1;
+                if steps > 4096 {
+                    return None;
+                }
+            }
+        }
+        out.push(n);
+    }
+    Some(out)
+}
+
 /// The world model's bounds. The world edict's own `mins`/`maxs` stay zero: `SV_SpawnEntities` sets only its
 /// model, solid and movetype (`sv_game.c:5131-5135`). So the bounds come from the engine's `PM_GetModelBounds`
 /// on the world model (physent 0 of the last live `PM_Move`), or, without a live call, from the union of the
@@ -240,6 +297,10 @@ pub unsafe fn run(out: &Path) -> Option<String> {
     );
     pmq::chunk(&mut a.out, kind::STREAM_INFO, info.as_bytes());
     let ents = snapshot(&mut a, g);
+    let area_before = area_links();
+    if let Some(nodes) = &area_before {
+        pmq::chunk(&mut a.out, kind::AREA_LINKS, &wqr::encode_area(nodes));
+    }
     let (lo, hi, bounds_from) = world_bounds(&ents);
     let bounds = format!("bounds={lo:?} {hi:?} from {bounds_from}\n");
     pmq::chunk(&mut a.out, kind::STREAM_INFO, bounds.as_bytes());
@@ -314,6 +375,15 @@ pub unsafe fn run(out: &Path) -> Option<String> {
         }
     }
 
+    let area_after = area_links();
+    if let Some(nodes) = &area_after {
+        pmq::chunk(&mut a.out, kind::AREA_LINKS, &wqr::encode_area(nodes));
+    }
+    let area_msg = match (&area_before, &area_after) {
+        (Some(b), Some(x)) if b == x => "area links recorded, unchanged by the queries",
+        (Some(_), Some(_)) => "area links CHANGED during the queries",
+        _ => "area links not recorded (no physics API or a check failed)",
+    };
     let sv_path = out.join("sv-random.bin");
     if let Err(e) = std::fs::File::create(&sv_path).and_then(|mut f| f.write_all(&a.out)) {
         return Some(format!("wq-random: {}: {e}", sv_path.display()));
@@ -321,7 +391,7 @@ pub unsafe fn run(out: &Path) -> Option<String> {
     let pm_msg = pmove_queries(out, &free, &hits, &mut r, n);
     let k = a.per_kind;
     Some(format!(
-        "wq-random: {} queries in sv-random.bin ({} entities; {} free points from {probes} probes): TraceLine {}, TraceHull {}, PointContents {}, TraceModel {}, TraceTexture {}; {pm_msg}",
+        "wq-random: {} queries in sv-random.bin ({} entities; {} free points from {probes} probes): TraceLine {}, TraceHull {}, PointContents {}, TraceModel {}, TraceTexture {}; {area_msg}; {pm_msg}",
         a.next,
         ents.len(),
         free.len(),

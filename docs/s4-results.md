@@ -1,7 +1,8 @@
 # S4 results: a Rust engine that hosts the unmodified ReGameDLL
 
 Status: **in progress** (started 2026-12-11, session 14, D20; native game interface added by D21). Done: tasks 1, 2 (2a-2d)
-and 3 (3a-3d, `csrs-text` and `csrs-bsp`). Next: task 4, `csrs-world`. Plan: `BUILD-PLAN.md`, stage S4.
+and 3 (3a-3d, `csrs-text` and `csrs-bsp`), task 4 part 1 (`csrs-world` without studio hitboxes). Next: task 4 part 2,
+studio hitboxes. Plan: `BUILD-PLAN.md`, stage S4.
 Claim tags: **verified** (read in code, ran, measured), **inherited**, **inferred**.
 
 ## Approach (D20)
@@ -469,3 +470,152 @@ Every non-equivalent mutant is now caught.
   covered by unit tests alone);
 - Blue Shift files, BSPX and one-byte light (no such map in the game data; synthetic tests only);
 - the renderer's data.
+
+## Task 4: `csrs-world`, the collision and world queries (D21)
+
+`crates/csrs-world` answers the engine's world queries in Rust, on top of `csrs-bsp`: the movement callbacks
+(`pm_trace.c`, `pm_surface.c`) and the game library's queries (`sv_world.c` and the `pfn*` wrappers in `sv_game.c`).
+`#![forbid(unsafe_code)]`, no I/O, no globals, no C ABI types: entities are typed values (`PhysEnt` for movement, `Body`
+for the server), and whoever owns the edicts (task 5) fills them in. Every walk is index-checked and bounded; where the
+engine would crash, loop or stop the server, the crate returns an `Error` instead (below, "Legacy engine defects").
+
+**Status, part 1 (2026-12-11):** everything except studio hitboxes is done and checked bit for bit. Studio hitbox
+traces return `Error::Unsupported` and are counted as deferred; they are part 2 (below, "Next").
+
+### 4a. What is ported [verified, by reading the engine and by the parity runs]
+
+| Engine code | `csrs-world` | Notes |
+|---|---|---|
+| `PM_HullPointContents`, `PM_RecursiveHullCheck`, the box hull (`pm_trace.c`, `mod_bmodel.c:568-592`) | `hull.rs` | the `goto` walk, `DIST_EPSILON`, the clamp, the backup loop and its "backed up past 0" case |
+| `PM_PlayerTraceExt`, `PM_TestPlayerPosition`, `PM_PointContents`, `PM_TraceModel`, `PM_HullForBsp`, `PM_TraceTexture` | `pm.rs` | physent filters, rotated and transformed boxes, `usehull` to hull mapping |
+| `PM_RecursiveSurfCheck` with face bevels | `map.rs` | bevel contents as on a dedicated server (no texture pixels) |
+| `CreateFromEntity`, `VectorITransform`, `TransformPositivePlane`, `World_TransformAABB` (`matrixlib.c`, `world.c`) | `math.rs` | single-precision `sinf`/`cosf` from `csrs-math`, operations in C order |
+| area tree: `SV_CreateAreaNode`, link and unlink (`sv_world.c:401-693`) | `area.rs` | lists kept in the engine's order (append at the tail, relink moves to the tail) |
+| `SV_HullForBsp`, `SV_HullForEntity`, `SV_ClipMoveToEntity`, `SV_ClipToEntity`, `SV_ClipToLinks`, `SV_Move`, `World_MoveBounds`, `World_CombineTraces` | `sv.rs` | group masks, owner rules, `MONSTERCLIP`, `NOMONSTERS`, `ignoretrans`, missile box |
+| `SV_PointContents` with `SV_WaterLinks`; `pfnTraceLine`, `pfnTraceHull`, `pfnTraceModel`, `pfnTraceTexture`, `pfnPointContents` | `sv.rs` | each wrapper's own rule (`TraceLine` reports the world for no hit; `TraceModel` clips a brush model as a pusher) |
+
+Engine configuration as for `cstrike` [verified in source]: no `ENGINE_PHYS_PUSHER_EXT`, no `QUAKE_COMPATIBLE`;
+`FWORLD_SKYSPHERE` never set on a dedicated server; `sv_clienttrace` 1. ReGameDLL exports no `ShouldCollide` and no
+physics interface (`dlls/cbase.cpp:57-64`), so no world query calls game code, apart from the studio bones of part 2.
+
+### 4b. The oracle, extended: the engine's area links [verified, ran]
+
+The first server-side run left 2 differences in 45,862 on `de_aztec`. In both, a player (edict 2) and a `func_wall`
+(edict 207) hang in the same area node, the move starts inside both, and the engine reports the wall's trace while
+`csrs-world` reported the player's. When two entity traces start solid, the later one in the node's list replaces the
+total, so **link order is behaviour**: players are relinked every frame and sit at the tail. The snapshot of 2c holds no
+order, so I had linked in edict order.
+
+The fix is in the oracle, not a guess: `sv-random.bin` gains a chunk `AREA_LINKS` (kind `0x54`, `wqr.rs`): every area
+node's axis, distance, children and its three lists in the engine's order, read through the physics interface's
+`pfnGetHeadnode` (`ffi_wqrandom.rs`, `area_links`; `areanode_t`, `engine/physint.h:57-65`; every pointer checked against
+the node array or the edict array). It is written before the first query and after the last; the two are equal in every
+run (the queries link nothing). Older readers skip it. The parity tool links in the recorded order, then offers every
+other edict to `link` and compares the whole tree.
+
+New recordings, same command as 2c with `WQRANDOM=4000,1` and the SSE2 engine (old folders kept):
+`wq-dust2-s1-area`, `wq-nuke-s1-area`, `wq-oilrig-s1-area`, `wq-aztec-s1-area` (same query counts as the `-s1` runs),
+and **`wq-airstrip-s1-area`**, recorded because none of the four maps has a brush entity with angles: `de_airstrip`'s
+`func_rotating` turns all the time.
+
+### 4c. Strict parity (`crates/csrs-spy/examples/world_parity.rs`) [verified, ran]
+
+Floats compared by bits, whole `pmtrace_t` and `TraceResult` records by bytes. Movement: `sse2full-cov-*` (`pmove-v2.bin`)
+plus the 2c `pmove-random.bin`; server: `sv-random.bin`. Reports beside each recording (`world-parity.md`).
+
+| Map | Compared | Different | Deferred (studio hitboxes) | Area tree |
+|---|---:|---:|---:|---|
+| `de_dust2` | 127,185 | **0** | 4,312 | equal |
+| `de_nuke` | 86,714 | **0** | 400 | equal |
+| `as_oilrig` | 70,559 | **0** | 158 | equal |
+| `de_aztec` | 104,961 | **0** | 455 | equal |
+| `de_airstrip` | 83,870 | **0** | 4,415 | equal |
+| **total** | **473,289** | **0** | 9,740 | |
+
+Edge cases inside the equal server traces (counted by the tool, five maps together): 105,958 traces; 29,934 start solid,
+19,304 all solid, 10,630 start solid and get out; 2,500 zero-length moves; 37,658 with 0 < fraction < 1; 6,989 non-axial
+plane hits; 22,919 entity hits and **89 hits on a rotated brush entity** (`de_airstrip`, its transformed plane included).
+Every hull of every query kind is represented (the table per hull is in each report).
+
+Also run: the old `-s1` streams without `AREA_LINKS` (edict-order linking) still give 0 differences on `de_dust2`,
+`de_nuke` and `as_oilrig` and exactly the 2 order cases on `de_aztec`.
+
+### 4d. Unit tests, fuzzing, depth, wasm32 [verified, ran]
+
+- **Synthetic map tests** (`crates/csrs-world/tests/synthetic.rs`, 14 tests, on `csrs_bsp::testkit::Builder::minimal`):
+  point contents on and off a plane; the `DIST_EPSILON` stop; starting on a plane; starting in solid (staying in, getting
+  out); zero-length moves; every hull, the out-of-range hull number; the box hull's half-open faces; `NOMONSTERS` and the
+  passed entity; a brush entity offset by its origin; a rolled and a yawed brush model; `TraceModel` on a non-solid brush
+  entity; water links; `TraceTexture`; the engine's fatal errors as `Err`; link-order ties both ways. Unit tests: area
+  tree shape and order, box hull, malformed hulls, shared nodes, NaN. 22 tests in the crate.
+- **Depth and work bounds, measured on all 150 maps of the game data** (the parity tool's `deepest`): the deepest clip
+  path is 199 nodes (`rocket_frenzy`); the walkers allow 1,024 (and never more than the node count). Four Half-Life maps
+  (`contamination`, `disposal`, `pool_party`, `rocket_frenzy`) **share clip nodes between paths**: their graphs are not
+  trees, so "one visit per node" is not a valid bound. The largest unfolded graph (every path from a head) is 12,244
+  node entries. Each walk gets a budget of 4 x nodes + 65,536 visits (`hull::visit_budget`), above every measured graph,
+  linear in the file for a hostile one.
+- **Fuzzing** (`fuzz/fuzz_targets/world_query.rs`): raw BSP files, or the minimal map with nodes, clip nodes, planes and
+  model heads rewritten from the input, then up to five hostile entities and eight queries of every kind. **One finding:**
+  a first run stalled after about 179,000 inputs. A rerun with a 5 s per-input limit saved the input. It was the NaN
+  backup loop (4f, item 1), and with the guard the input runs in 1 ms. Then a clean 600 s run: 3,848,479 inputs, no
+  crash, no timeout. That run started from the whole earlier corpus, so the corpus replays clean on the final code.
+  Log in `private/s4/world/`.
+- **wasm32** (`scripts/wasm-check.sh csrs-world`; `experiments/world-wasm`): builds for `wasm32-unknown-unknown`. In Node
+  22, with every inline model placed as a brush entity (half of them turned) and 20,000 queries of every kind per map,
+  **the answers equal the native build's on all 150 maps** (3,000,000 answers, 150 distinct digests). The 1.2 % that
+  are refusals are equal too.
+- **Clippy** clean (host, i686, fuzz); hygiene clean; workspace tests 286 passed, 1 ignored.
+
+### 4e. Required behaviour that looks odd (kept, tested)
+
+These are what the engine does on valid data; the client and the game library see them, so they stay.
+1. **The box hull is half open** (`mod_bmodel.c:568-592` with `PlaneDiff < 0` choosing the back side): a point on the
+   maxs face is outside, on the mins face inside.
+2. **A trace that starts exactly on a plane and moves into solid** ends with fraction 0, not `startsolid`.
+3. **The hit plane's distance is recomputed through the end point** for an entity that is not rotated
+   (`SV_ClipMoveToEntity`): `dist = endpos · normal`, not the plane's own distance.
+4. **The ducked hull on the server.** `pfnTraceHull` with hull 3 passes CS's ducked box (50 units tall).
+   `SV_HullForBsp` picks hulls by size (x <= 36, z > 36), so it gets the standing hull 1, offset by the difference of
+   the mins (18 units).
+5. **Ties follow link order.** Two entity traces that both start solid: the later in the area node's list wins. If the
+   first is all solid, the walk of that list stops there and the first wins.
+6. **`pfnTraceLine` reports the world when nothing is hit** (a null or freed hit becomes edict 0).
+7. **Water links count any non-empty hull 0 contents** of a non-solid brush entity, so the leaf contents above a
+   plane count as much as those below.
+8. **An empty-hull test that is off by one** (`pm_trace.c:217`, `firstclipnode >= lastclipnode`): a hull whose head is
+   the last clip node of the lump counts as empty and never collides. On compiled maps the head is the first node of
+   its block (pre-order), so it can only meet a one-node hull. Kept, tested on the synthetic map.
+9. **Model names are case-insensitive** (the engine's file system): `de_airstrip` names `models/PG-150.mdl` for the file
+   `models/pg-150.mdl`. The parity tool resolves names the same way.
+
+### 4f. Legacy engine defects (not reproduced; documented separately)
+
+Inputs on which the engine would hang, crash or read out of bounds. `csrs-world` returns an `Error` instead; none of
+them can occur on the recorded maps, and none changes an answer on valid data.
+1. **A NaN in a move hangs the server** (fuzz finding). In the backup loop of `PM_RecursiveHullCheck`
+   (`pm_trace.c:296-306`), a NaN fraction never drops below 0, so `frac -= 0.1` loops forever. A finite fraction is
+   clamped to [0, 1] and leaves within 11 steps. `csrs-world`: `Error::Malformed`. The game library can pass any vector
+   to `pfnTraceLine`; how the engine reacts to this error is task 5's choice.
+2. **Clip-node or node cycles** recurse until the stack overflows; **node indices out of range** read outside the
+   arrays; **planes out of range** likewise. Refused (`Error::Malformed`).
+3. **`Host_Error` cases** (the engine stops the server): a node number outside the hull's range
+   (`PM_RecursiveHullCheck: bad node number`), `SOLID_BSP` without `MOVETYPE_PUSH`/`PUSHSTEP`, `SOLID_BSP` with a model
+   that is not a brush model, a trigger in the clipping list. Returned as `Error::Host` with the engine's message.
+4. **`SOLID_CUSTOM`**, `SOLID_PORTAL`'s CSG and the client sphere test against a studio sequence are not ported: no
+   entity on the recorded maps uses the first two (ReGameDLL has no physics interface), and the third is part 2.
+   `Error::Unsupported`, counted as refused if ever met.
+
+### 4g. Next (part 2): studio hitboxes
+
+ReGameDLL computes the bones (`Server_GetBlendingInterface`, `dlls/animation.cpp:527`). Its `SV_StudioSetupBones`
+reads **private player state**: blending from the player's pitch and yaw, the gait sequence and the gait yaw
+(`animation.cpp:1054-1055`, `:1147`, `:1180`; `player.cpp:9193-9233`). So bone setup is game logic. It cannot live in
+`csrs-world`, which takes bones from the game through a trait. The engine side stays in `csrs-world`: `Mod_HullForStudio`
+(`mod_studio.c:371-433`) with its bone cache, `SV_HullForStudioModel`, the hitbox loops in `SV_ClipMoveToEntity` and
+`PM_PlayerTraceExt`, and `SV_CheckSphereIntersection`. The oracle records the game's bone matrices per call, so the
+engine side can be checked bit for bit whatever precision the game library was built with. Already seen in the source
+and to be classified there: with `gamestate == 1` (a player without a shield), hitbox 21 is skipped and the count drops
+by one. The skipped hull keeps the previous call's planes, and the bone cache is keyed without `gamestate`.
+
+Not part of task 4: the adapter from `csrs_pmove::World` (C `playermove_t`, raw model pointers) to `csrs-world`, which
+belongs to the engine core (task 5).

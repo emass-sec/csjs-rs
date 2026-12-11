@@ -5,7 +5,7 @@
 # Usage: scripts/wasm-check.sh [crate...]     (default: the crates S4 declares wasm-ready)
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CRATES="${*:-csrs-text csrs-bsp}"
+CRATES="${*:-csrs-text csrs-bsp csrs-world}"
 PKGS=""; for c in $CRATES; do PKGS="$PKGS -p $c"; done
 # shellcheck disable=SC2086
 docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/src/target/.cargo-home \

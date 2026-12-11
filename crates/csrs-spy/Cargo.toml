@@ -23,6 +23,8 @@ csrs-pmove-dll = { path = "../csrs-pmove-dll", optional = true }
 [dev-dependencies]
 # examples/bsp_parity.rs and map_facts.rs (S4 task 3d): the map as csrs-bsp reads it.
 csrs-bsp = { path = "../csrs-bsp" }
+# examples/world_parity.rs (S4 task 4): the world queries as csrs-world answers them.
+csrs-world = { path = "../csrs-world" }
 # examples/map_facts.rs (S4 task 2d): the map CRC as S3 computes it, the WADs a map uses as A0 computes them.
 csrs-signon = { path = "../csrs-signon" }
 csrs-assets = { path = "../csrs-assets" }
