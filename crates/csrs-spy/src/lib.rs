@@ -9,9 +9,12 @@
 //! - optionally, a **movement-coverage director** (`director.rs`): scripted fake players for targeted recordings.
 //! - optionally (`CSRS_SPY_CALLLOG=1`), the **engine-call log** (`calllog.rs`, `ffi_calllog.rs`, S4 task 2b): the calls in
 //!   both directions between the engine and the game library, typed, nested and in order (`calllog.jsonl`).
+//! - optionally (`CSRS_SPY_BSPDUMP=1`), the **model dump** (`mdump.rs`, `ffi_mdump.rs`, S4 task 3a): every brush model
+//!   the engine loaded, read once at the first `StartFrame` through the engine's physics interface, with pointers
+//!   turned into indices (`models.bin`, format `CSRSMD01`).
 //!
 //! Output goes to `$CSRS_SPY_OUT` (default `/out`): `census.tsv`, `messages.jsonl`, `usermsgs.tsv`,
-//! `pmove.bin`, `pmove-v2.bin`, `spy.log`. The FFI layer is built for i686 Linux only; the recording logic is
+//! `pmove.bin`, `pmove-v2.bin`, `spy.log`, and when asked `calllog.jsonl` and `models.bin`. The FFI layer is built for i686 Linux only; the recording logic is
 //! target-independent and unit-tested on the host.
 pub use csrs_abi::names;
 pub mod calllog;
@@ -19,6 +22,7 @@ pub mod compare;
 pub mod coverage;
 pub mod director;
 pub mod fpenv;
+pub mod mdump;
 pub mod pmq;
 pub mod record;
 pub mod stream;
@@ -32,6 +36,8 @@ mod ffi_calllog;
 mod ffi_pm;
 #[cfg(all(target_arch = "x86", target_os = "linux"))]
 mod ffi_director;
+#[cfg(all(target_arch = "x86", target_os = "linux"))]
+mod ffi_mdump;
 #[cfg(all(target_arch = "x86", target_os = "linux"))]
 mod ffi_reask;
 #[cfg(all(target_arch = "x86", target_os = "linux"))]

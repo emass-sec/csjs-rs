@@ -98,7 +98,7 @@ pub(crate) unsafe fn count(slot: usize) {
     csrs_spy_counts[slot] = csrs_spy_counts[slot].wrapping_add(1);
 }
 
-unsafe fn real(name: &CStr) -> *mut c_void {
+pub(crate) unsafe fn real(name: &CStr) -> *mut c_void {
     dlsym(RTLD_NEXT, name.as_ptr())
 }
 
@@ -439,6 +439,7 @@ unsafe fn cbytes(p: *const c_char) -> Vec<u8> {
 unsafe extern "C" fn h_start_frame() {
     let real: extern "C" fn() = core::mem::transmute(REAL_DLL[D_START_FRAME]);
     let frametime = if GLOBALS.is_null() { 0.0 } else { *GLOBALS.add(1) };
+    crate::ffi_mdump::start_frame();
     crate::ffi_calllog::frame(now(), frametime);
     crate::ffi_calllog::start_frame(|| real());
     crate::ffi_director::frame(now(), GLOBALS);

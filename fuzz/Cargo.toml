@@ -20,6 +20,7 @@ csrs-lzss = { path = "../crates/csrs-lzss" }
 csrs-msg = { path = "../crates/csrs-msg" }
 csrs-netchan = { path = "../crates/csrs-netchan" }
 csrs-signon = { path = "../crates/csrs-signon" }
+csrs-bsp = { path = "../crates/csrs-bsp", features = ["testkit"] }
 
 [workspace]
 members = [".", "common"]
@@ -86,6 +87,13 @@ bench = false
 [[bin]]
 name = "combined"
 path = "fuzz_targets/combined.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bsp_load"
+path = "fuzz_targets/bsp_load.rs"
 test = false
 doc = false
 bench = false

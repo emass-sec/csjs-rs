@@ -8,19 +8,14 @@ pub const MAX_CMD_TOKENS: usize = 80;
 /// The token buffer of `Cmd_TokenizeString` (`MAX_CMD_BUFFER`, `cmd.c:21`): a longer token is cut.
 pub const MAX_TOKEN: usize = 32768 - 1;
 
-fn single(c: u8) -> bool {
-    // `COM_IsSingleChar` with `PFILE_IGNOREBRACKET` (`public/crtlib.c:713-731`): brackets are
-    // part of words, but braces, commas and single quotes are tokens of their own.
-    matches!(c, b'{' | b'}' | b',' | b'\'')
-}
-
-/// `Cmd_TokenizeString` (`engine/common/cmd.c:574-625`) with `COM_ParseFileSafe`
-/// (`public/crtlib.c:743-870`): the tokens of the first line of `text`.
-/// - Whitespace is any byte up to `' '`; a newline ends the command.
-/// - `//` starts a comment to the end of the line.
-/// - `"` starts a quoted token, in which `\"` is a quote; an unclosed quote runs to the end.
-/// - `{`, `}`, `,` and `'` are tokens of their own.
+/// `Cmd_TokenizeString` (`engine/common/cmd.c:574-625`): the tokens of the first line of `text`. Between
+/// tokens it skips white space up to a newline, which ends the command; each token is read by
+/// `COM_ParseFileSafe` with `PFILE_IGNOREBRACKET` ([`csrs_text::parse`]):
+/// - `//` starts a comment to the end of the line;
+/// - `"` starts a quoted token, in which `\"` is a quote; an unclosed quote runs to the end;
+/// - `{`, `}`, `,` and `'` are tokens of their own (brackets are part of words).
 pub fn tokenize(text: &[u8]) -> Vec<Vec<u8>> {
+    use csrs_text::parse::{parse_file, Flags};
     let mut out = Vec::new();
     let mut i = 0;
     let at = |i: usize| text.get(i).copied().unwrap_or(0);
@@ -31,61 +26,11 @@ pub fn tokenize(text: &[u8]) -> Vec<Vec<u8>> {
         if at(i) == b'\n' || at(i) == b'\r' || at(i) == 0 {
             return out;
         }
-        // COM_ParseFileSafe: whitespace (newlines included) and comments first.
-        loop {
-            while at(i) != 0 && at(i) <= b' ' {
-                i += 1;
-            }
-            if at(i) == b'/' && at(i + 1) == b'/' {
-                while at(i) != 0 && at(i) != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            break;
-        }
-        if at(i) == 0 {
-            return out;
-        }
-        let mut tok = Vec::new();
-        let push = |tok: &mut Vec<u8>, c: u8| {
-            if tok.len() < MAX_TOKEN {
-                tok.push(c);
-            }
-        };
-        let c = at(i);
-        if c == b'"' {
-            i += 1;
-            loop {
-                let c = at(i);
-                if c == 0 {
-                    break;
-                }
-                i += 1;
-                if c == b'\\' && at(i) == b'"' {
-                    push(&mut tok, b'"');
-                    i += 1;
-                    continue;
-                }
-                if c == b'"' {
-                    break;
-                }
-                push(&mut tok, c);
-            }
-        } else if single(c) {
-            tok.push(c);
-            i += 1;
-        } else {
-            loop {
-                push(&mut tok, at(i));
-                i += 1;
-                if single(at(i)) || at(i) <= 32 {
-                    break;
-                }
-            }
-        }
+        let p = parse_file(text, i, MAX_TOKEN + 1, Flags::NO_BRACKETS_AS_TOKEN);
+        let Some(next) = p.next else { return out };
+        i = next;
         if out.len() < MAX_CMD_TOKENS {
-            out.push(tok);
+            out.push(p.token.text);
         }
     }
 }

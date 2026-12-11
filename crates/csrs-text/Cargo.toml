@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-text"
+version = "0.1.0"
+description = "Stage S4: the engine's text routines (COM_ParseFileSafe, Q_atoi, Q_atof, Q_atov), bit for bit"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false

@@ -70,6 +70,13 @@ name = "csrs-bitio"
 version = "0.1.0"
 
 [[package]]
+name = "csrs-bsp"
+version = "0.1.0"
+dependencies = [
+ "csrs-text",
+]
+
+[[package]]
 name = "csrs-capture"
 version = "0.1.0"
 
@@ -141,6 +148,7 @@ dependencies = [
  "csrs-delta",
  "csrs-msg",
  "csrs-netchan",
+ "csrs-text",
 ]
 
 [[package]]
@@ -149,11 +157,16 @@ version = "0.1.0"
 dependencies = [
  "csrs-abi",
  "csrs-assets",
+ "csrs-bsp",
  "csrs-pmove-dll",
  "csrs-signon",
  "serde_json",
  "sha2",
 ]
+
+[[package]]
+name = "csrs-text"
+version = "0.1.0"
 
 [[package]]
 name = "digest"
