@@ -1,7 +1,48 @@
 # STATUS (resume point)
 
-Updated: 2026-12-11, session 14 (tasks 2b, 2d). **S4 in progress on `stage/s4` (D20). S3 accepted and closed; `stage/s3` merged into
-`main` (fast-forward, `13ef58e`).** S1 and S2 were closed and merged earlier (D18). Nothing pushed.
+Updated: 2026-12-11, session 15 (D21, task 3). **S4 in progress on `stage/s4` (D20, D21). S3 accepted and closed; `stage/s3` merged
+into `main` (fast-forward, `13ef58e`).** S1 and S2 were closed and merged earlier (D18). Nothing pushed.
+
+Session 15, D21 and S4 task 3 (you accepted 2b and 2d, approved a native Rust game interface during S4 with ReGameDLL
+kept behind an isolated C ABI adapter, and asked for task 3 with oracle-first parity):
+- **D21 written into `BUILD-PLAN.md`:**
+  - new crates `csrs-text`, `csrs-game` (native traits, no `unsafe`) and `csrs-game-synth` (a small synthetic game,
+    native and wasm32);
+  - `csrs-gamedll` becomes the compatibility adapter on top of `csrs-game`, and `csrs-engine` sees games only through
+    `csrs-game`;
+  - task 3 refined into 3a-3d and task 5 into 5a-5c (design from measurement, synthetic game, engine core);
+  - two exit criteria and one riskiest assumption added (one interface for a C-memory game and a typed native game).
+- **Task 3a, the oracle:** spy mode `BSPDUMP=1` dumps every brush model the SSE2 engine loaded (`models.bin`, format
+  `CSRSMD01`), reached through the engine's physics interface. The layouts were measured by `experiments/model-layout`.
+  Recorded on `de_dust2`, `de_nuke`, `as_oilrig` and `de_aztec`, 0 anomalies each.
+- **Task 3b, `csrs-text`:** the engine's tokenizer and number parsers, shared by `csrs-signon` and `csrs-bsp`. 0
+  differences against the engine's `crtlib.c` on 935,670 texts (25.2 M tokens). S3 still verifies.
+- **Task 3c, `csrs-bsp`:** the load-time derivation of `mod_bmodel.c`, quirks kept, refusals where the engine would read
+  or write out of bounds, and an id promise (`Bsp::check_ids`). No `unsafe`, no I/O.
+- **Task 3d, strict parity:**
+  - **0 differences** against the engine's dump on the four maps (653,069 comparisons, floats by bits);
+  - the 2d facts reproduced through `csrs-bsp`;
+  - all 150 maps read with no panic, ids checked;
+  - `goldsrc-rs` agrees on all 150;
+  - built for `wasm32-unknown-unknown`, and in wasm under Node the result equals the native one on all 150 maps;
+  - fuzz target `bsp_load`: three findings, all fixed, then 22.1 M inputs in 600 s with no crash; the corpus
+    replays clean on the final code.
+- **Bugs found by the checks:**
+  - my own crouch-hull constant (18 instead of ReGameDLL's 32), found by the parity run;
+  - three fuzz findings (one over-strict check, two missing refusals, one of them a panic);
+  - three spots of overflow-prone arithmetic, found in review;
+  - a latent bug in the dump reader (an empty file was accepted), found by its own test.
+- **Checks:** workspace 264 passed, 1 ignored; Clippy clean (host, i686, fuzz); hygiene clean. Commits on `stage/s4`:
+  `0a40883` (D21), `de183f5` (task 3). Nothing pushed.
+- **Next action: task 4, `csrs-world`**: plain traces against `sse2full-cov-*` and the 2c random queries, bit for bit, on
+  top of `csrs-bsp`; then entities, then studio hitboxes.
+- **Machine state:**
+  - `e2e/s05/out/mdump-*` (four dumps with `bsp-parity.md`; `mdump-dust2-try1` superseded, kept);
+  - `map-facts-3d.md` beside the 2d reports;
+  - `private/s4/text-parity/` (corpus and answers);
+  - `private/s4/bsp/` (sweep and fuzz logs);
+  - `fuzz/corpus/bsp_load` (gitignored);
+  - the spy rebuilt; no containers left running.
 
 Session 14, S4 tasks 2b and 2d (you approved 2b with the proposed scope, then 2d; instrumentation limited to what M1
 and M2 need, studio hitboxes left to task 4):
