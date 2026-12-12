@@ -13,7 +13,9 @@
 //! reach `CmdStart` may or may not have drawn their seed (`pfnRunPlayerMove` draws after its first early return and
 //! before `SV_RunCmd`'s, `sv_game.c:3799-3822`, `sv_pmove.c:884-907`): where a logged draw does not match, the oracle
 //! takes the fewest hidden draws, up to those "maybe" points plus 8 unexplained ones, that make the next values match
-//! again, and reports both kinds. Usage: `rng_oracle --log <calllog.jsonl> --around <unix seconds> [--window <s>]`.
+//! again, and reports both kinds. Usage: `rng_oracle --log <calllog.jsonl> --around <unix seconds> [--window <s>] [--where] [--pm <pmove-v2.bin>]`; `--pm` places the movement code's own draws
+//! (`pmove->RandomLong`, not in the call log) at their `PM_Move`; `--where` lists, for
+//! each place with hidden draws, the functions the log shows since the previous logged draw (names and counts).
 //! Prints counts only.
 
 use csrs_game::XashRng;
@@ -40,15 +42,63 @@ impl Draw {
 struct Logged {
     draw: Draw,
     maybe: usize,
+    /// The call log lines since the previous logged draw: kind and function name, for `--where`.
+    between: usize,
 }
 
-fn read(path: &str) -> Vec<Logged> {
+/// The movement code's own draws (`pmove->RandomLong`/`RandomFloat`, which call `COM_RandomLong` directly and so
+/// are not in the call log), one list per server `PM_Move`, in call order, from the same run's movement stream.
+fn pm_draws(path: &str) -> Vec<Vec<Draw>> {
+    let bytes = std::fs::read(path).expect("movement stream");
+    let mut out = Vec::new();
+    for e in csrs_spy::stream::events(&bytes) {
+        let csrs_spy::stream::Event::Call(c) = e else { continue };
+        if c.entry != 1 || c.server == 0 {
+            continue;
+        }
+        let mut qs = c.queries.clone();
+        qs.sort_by_key(|q| q.ordinal);
+        let i32_at = |b: &[u8], o: usize| i32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        let f32_at = |b: &[u8], o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        let draws = qs
+            .iter()
+            .filter_map(|q| match q.fn_id {
+                x if x == csrs_spy::pmq::Fn::RandomLong as u16 && q.args.len() >= 8 && q.result.len() >= 4 => Some(Draw::Long { lo: i32_at(&q.args, 0), hi: i32_at(&q.args, 4), r: i32_at(&q.result, 0) }),
+                x if x == csrs_spy::pmq::Fn::RandomFloat as u16 && q.args.len() >= 8 && q.result.len() >= 4 => Some(Draw::Float { lo: f32_at(&q.args, 0), hi: f32_at(&q.args, 4), r: f32_at(&q.result, 0) }),
+                _ => None,
+            })
+            .collect();
+        out.push(draws);
+    }
+    out
+}
+
+fn read(path: &str, names: &mut Vec<Vec<String>>, mut pm: Option<std::collections::VecDeque<Vec<Draw>>>, pm_inserted: &mut usize) -> Vec<Logged> {
     let text = std::fs::read_to_string(path).expect("call log");
     let mut out = Vec::new();
     let mut maybe = 0;
+    let mut since: Vec<String> = Vec::new();
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        if let (Some(k), Some(f)) = (v["k"].as_str(), v["fn"].as_str()) {
+            if k == "enter" || k == "call" {
+                since.push(f.to_owned());
+            }
+        }
         let a = &v["a"];
+        // The movement code runs inside `PM_Move`: its draws go here, in their own order.
+        if v["fn"].as_str() == Some("dll.PM_Move") && matches!(v["k"].as_str(), Some("enter") | Some("call")) {
+            if let Some(q) = pm.as_mut() {
+                for draw in q.pop_front().unwrap_or_default() {
+                    since.pop();
+                    names.push(std::mem::take(&mut since));
+                    out.push(Logged { draw, maybe, between: names.len() - 1 });
+                    maybe = 0;
+                    *pm_inserted += 1;
+                    since.push("dll.PM_Move".into());
+                }
+            }
+        }
         let draw = match v["fn"].as_str().unwrap_or("") {
             "spy.RunPlayerMove" if v["k"].as_str() == Some("call") => {
                 maybe += 1;
@@ -60,7 +110,9 @@ fn read(path: &str) -> Vec<Logged> {
             _ => None,
         };
         if let Some(draw) = draw {
-            out.push(Logged { draw, maybe });
+            since.pop();
+            names.push(std::mem::take(&mut since));
+            out.push(Logged { draw, maybe, between: names.len() - 1 });
             maybe = 0;
         }
     }
@@ -84,7 +136,15 @@ fn skip(g: &XashRng, k: usize) -> XashRng {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let arg = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
-    let draws = read(&arg("--log").expect("--log"));
+    let mut names = Vec::new();
+    let pm = arg("--pm").map(|p| pm_draws(&p).into_iter().collect::<std::collections::VecDeque<_>>());
+    let pm_calls = pm.as_ref().map(|q| q.len());
+    let mut pm_inserted = 0usize;
+    let draws = read(&arg("--log").expect("--log"), &mut names, pm, &mut pm_inserted);
+    if let Some(n) = pm_calls {
+        println!("movement stream: {n} server PM_Move calls; {pm_inserted} movement-code draws placed at their PM_Move");
+    }
+    let show_where = args.iter().any(|a| a == "--where");
     let around: i64 = arg("--around").expect("--around").parse().expect("unix seconds");
     let window: i64 = arg("--window").map_or(900, |w| w.parse().expect("seconds"));
     let maybe_total: usize = draws.iter().map(|d| d.maybe).sum();
@@ -123,6 +183,18 @@ fn main() {
         match (1..=limit).find(|&k| run_matches(&skip(&g, k), &draws, i, 4)) {
             Some(k) => {
                 println!("hidden draws before logged draw {i}: {k} ({} bot commands without CmdStart before it)", draws[i].maybe);
+                if show_where {
+                    // The calls logged since the previous logged draw, by function, in first-seen order.
+                    let mut counts: Vec<(String, usize)> = Vec::new();
+                    for f in &names[draws[i].between] {
+                        match counts.iter_mut().find(|(n, _)| n == f) {
+                            Some(c) => c.1 += 1,
+                            None => counts.push((f.clone(), 1)),
+                        }
+                    }
+                    let list: Vec<String> = counts.iter().map(|(n, c)| format!("{n} x{c}")).collect();
+                    println!("  logged since the previous draw: {}", list.join(", "));
+                }
                 g = skip(&g, k);
                 places += 1;
                 from_maybe += k.min(draws[i].maybe);

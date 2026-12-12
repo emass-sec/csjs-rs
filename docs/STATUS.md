@@ -26,8 +26,11 @@ ABI, accepted the Miri fixes and asked to keep the failing case as a regression 
   halving are ported as pure functions plus `Engine::client_move`. The new oracle `cmd_replay` puts the S3
   captures' client packets through them: **22,044 of 22,044 commands the C server ran are reproduced in order,
   byte for byte**.
+- **RNG investigation** (5c-4): `rng_oracle --pm --where`. The single hidden draws are the movement code's own
+  draws (now placed, so all values reproduce), and the 17 at start fit salts plus qport. 11 draws per joining fake
+  player are still unexplained; six candidate sites are eliminated in the source.
 - **Next:** the transport trait with an in-memory backend, connection slots and sign-on, the remaining move types,
-  continuous movement replay, the RNG investigation.
+  continuous movement replay.
 
 Session 19, S4 task 5b (you accepted 5a, approved G1-G8, approved Miri and a pinned nightly in a container, and asked
 for the first native slice with seven added requirements):
