@@ -1038,6 +1038,23 @@ that passed (`s4-results.md`, 5c-2). The native interface is therefore:
 applies `client::plan_move`. 22,044 commands of two real browser sessions are reproduced in order
 (`s4-results.md`, 5c-3). The netchan and the decoder stay in the S3 crates; the transport layer feeds this.
 
+### 18.5 Transport and connection slots [verified, tests]
+
+The engine core takes datagrams from a `Transport` (`recv`, `send`, an opaque `Peer`) and never touches an
+operating-system socket. `NetServer` holds one connection per client slot (a netchan, S3's sign-on `Slot` and a
+`clc` decoder) and calls the engine at the C sign-on points: `client_connect` at `connect`, `put_in_server` at
+`spawn`, `begin` at `begin`, `client_move` for each `clc_move`, `drop_client` on `drop` or a timeout. The challenge
+salts and each netchan's first sequence number come from the engine's one generator, at their C sites. The game
+gains one callback, `client_command`. The sign-on payload and per-frame snapshot are not sent yet
+(`s4-results.md`, 5c-5).
+
+### 18.6 Every move type [FOLLOW verified against C; the others source-ported]
+
+`csrs-engine` runs all of `SV_Physics_Entity`'s move types. The game interface gained five record fields for them
+(`oldorigin`, `air_finished`, `pain_finished`, `dmgtime`, `radsuit_finished`). `FOLLOW` and `COMPOUND` read their
+parent through the `aiment` handle, so a stale parent never resolves (a deliberate difference from C's raw pointer;
+`s4-results.md`, 5c-6). Task 6 must compare `STEP`/`PUSHSTEP` relinks of ReGameDLL entities (hostages) with a C run.
+
 ### 18.2 Validation carried to task 6 and S5: mixed native and C entity storage [requirement]
 
 Accepted as an explicit requirement on 2026-12-11. 17.5 shows only that the engine runs the same on two native

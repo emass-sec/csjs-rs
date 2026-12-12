@@ -633,3 +633,22 @@ Local, read-only; same fork state as above.
   `experiments/synth-run` on three targets; `experiments/miri/run.sh` (spike and the kept regression case); workspace
   tests; Clippy; the `world_query` fuzz target for 300 s.
 - No web sources were used.
+- Part 5 (transport and connection slots), all `~/code/csjs/game/engine/engine/`, read 2026-12-11:
+  `server/sv_client.c:24` (`CHALLENGE_WINDOW_SECONDS`), `:75-159` (`SV_GetChallenge`, `SV_CreateChallenge`,
+  `SV_ValidateChallenge`, `SV_SendChallenge`); `server/sv_init.c:930-958` (`SV_SpawnServer`: `spawncount`, the 16
+  salts); `server/sv_main.c:44-46` (`sv_timeout`, `sv_connect_timeout`), `:508-560` (`SV_CheckTimeouts`);
+  `client/cl_main.c:960-1001` (`CL_WritePacket`, the move checksum over whole bytes); `common/net_buffer.h:51-52`,
+  `:121-129` (`MSG_GetRealBytesWritten` is unpadded).
+- RFC 1321, The MD5 Message-Digest Algorithm (test vectors in its appendix A.5), recalled; the three vectors used
+  in `net.rs`'s test are the RFC's and pass.
+- Part 6 (move types), all `~/code/csjs/game/engine/`, read 2026-12-11: `engine/server/sv_phys.c:44`
+  (`MAX_CLIP_PLANES`), `:374-516` (`SV_RecursiveWaterLevel`, `SV_Submerged`, `SV_CheckWater`, `SV_CheckMover`),
+  `:567-701` (`SV_FlyMove`), `:1197-1295` (`SV_Physics_Follow`, `SV_Physics_Compound`), `:1555-1690`
+  (`SV_Physics_Step`, `SV_Physics_None`), `:1692-1750` (`SV_Physics_Entity`); `engine/server/sv_move.c:34-200`
+  (`SV_CheckBottom`, `SV_WaterMove`); `engine/server/server.h:124` (`sv.frametime` is a float);
+  `public/matrixlib.c:262-276`, `:379-400` (`Matrix4x4_ConcatTransforms`, `Matrix4x4_ConvertToEntity`);
+  `public/xash3d_mathlib.h:46-53`, `:112-140` (`RAD2DEG` in double, `VectorCompare`, `VectorIsNull`);
+  `common/enginefeatures.h:25` (`ENGINE_COMPENSATE_QUAKE_BUG`); `engine/common/sounds.c:108-116`, `:305-329`
+  (`SoundList_GetRandom`, the default lists); `engine/common/pm_trace.c:217-223` (the empty-hull check).
+- Call logs used by `follow_oracle`: `e2e/s05/out/calllog-dust2-v3/calllog.jsonl`,
+  `e2e/s05/out/calllog-oilrig-v3/calllog.jsonl` (and the v2 runs, same counts), recorded in session 18; run 2026-12-11.

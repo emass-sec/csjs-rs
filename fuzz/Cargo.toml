@@ -22,6 +22,10 @@ csrs-netchan = { path = "../crates/csrs-netchan" }
 csrs-signon = { path = "../crates/csrs-signon" }
 csrs-bsp = { path = "../crates/csrs-bsp", features = ["testkit"] }
 csrs-world = { path = "../crates/csrs-world" }
+# net_server (S4 task 5c): the engine's network input, with the synthetic game.
+csrs-engine = { path = "../crates/csrs-engine" }
+csrs-game = { path = "../crates/csrs-game" }
+csrs-game-synth = { path = "../crates/csrs-game-synth" }
 
 [workspace]
 members = [".", "common"]
@@ -102,6 +106,13 @@ bench = false
 [[bin]]
 name = "world_query"
 path = "fuzz_targets/world_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "net_server"
+path = "fuzz_targets/net_server.rs"
 test = false
 doc = false
 bench = false

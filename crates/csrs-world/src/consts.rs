@@ -116,6 +116,8 @@ pub struct Features {
     pub pusher_ext: bool,
     /// `ENGINE_QUAKE_COMPATIBLE`: disables monster clip.
     pub quake_compatible: bool,
+    /// `ENGINE_COMPENSATE_QUAKE_BUG`: `MOVETYPE_COMPOUND` stops inverting the child's pitch.
+    pub compensate_quake_bug: bool,
 }
 
 /// `MODEL_HAS_ORIGIN` set in a brush model's flags (`csrs_bsp::model_flags::HAS_ORIGIN`).

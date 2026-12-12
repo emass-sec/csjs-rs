@@ -461,7 +461,14 @@ On WSL the watchdog must watch the Windows host's free commit, not only the VM's
 0 differences against the engine's brush-model dump); task 4 (`csrs-world`, studio hitboxes included: 483,034 movement
 and game-library queries on five maps, 0 differences, none deferred; the area-link and bone oracles added; the game's
 bones through a trait; accepted). Task 5a, the design: `docs/game-interface.md` with a spike
-(`experiments/game-interface-spike`), **awaiting architectural review** (decisions G1-G8 there). Next, after review: 5b.
+(`experiments/game-interface-spike`), accepted with decisions G1-G8. Task 5b, the first native slice (`csrs-game`,
+`csrs-engine`, `csrs-pmove-world`, `csrs-game-synth`), accepted. Task 5c, the engine core, in committed parts
+(`docs/s4-results.md`, 5c-1 to 5c-6): PVS/PAS against the engine (0 differences, five maps); the C timestep and frame
+order with injectable time; client commands (22,044 of 22,044 commands of two real sessions reproduced); the random
+draws investigated; a datagram `Transport` with connection slots on the S3 crates; and every remaining move type.
+Still open in 5c: the sign-on payload and per-frame snapshot (the browser cannot join yet) and continuous movement
+replay. **Note on the plan's wording above:** the scheduler is not a fixed-timestep loop; the C dedicated server
+runs variable frames of at least 1/(`sys_ticrate`+1) s, and the port keeps that (5c-2).
 
 Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 census answers that **before** you start:
 75 of the 159 engine functions were called in a session of three rounds (`docs/s05-results.md`).

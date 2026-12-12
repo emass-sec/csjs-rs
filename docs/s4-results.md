@@ -1057,3 +1057,99 @@ the stretch (`MessageBegin`/`End`, `AlertMessage`, `FindEntityByString`, `Voice_
 spawn) that records the generator's position. Production code skips no draws: the native engine draws only where
 C does (movement sounds and water sounds now; the challenge salts, qport and netchan sequence when the connection
 layer draws them).
+
+### 5c-5. Transport, connection slots and a scripted client [verified, tests; challenge checked against source and RFC 1321 only]
+
+**What was built** (`crates/csrs-engine/src/net.rs`):
+- `Transport`: `recv() -> Option<(Peer, Vec<u8>)>` and `send(Peer, Vec<u8>)`, nothing else. A `Peer` is an opaque
+  id plus the four address bytes the challenge hashes. `MemoryTransport` is two queues. The engine never names
+  a socket; a WebSocket or UDP backend lives in a host crate and turns its frames into datagrams (one binary
+  WebSocket message is one datagram, as `net_ws.c` frames them; inherited from S3, `docs/protocol.md`).
+- Challenges as `SV_GetChallenge` computes them (`sv_client.c:75-120`): MD5 over the address, the 16 salts and the
+  5 s window number (`CHALLENGE_WINDOW_SECONDS`, `sv_client.c:24`); `connect` accepts this window and the one before
+  (`SV_ValidateChallenge`). MD5 is written out in the module (RFC 1321 test vectors pass) to keep the engine's
+  dependency tree free of outside crates.
+- The salts are drawn at each map load from the engine's generator, after `spawncount++`, as `SV_SpawnServer` does
+  (`sv_init.c:950-955`). A connected client's netchan draws its initial `outgoing_sequence` from the same generator
+  (`net_chan.c:254`) through `EngineRng`, an adapter from `XashRng` to `csrs_netchan::random::RandomLong`. These are
+  real draws at their C sites: three of 5c-4's "draws the log does not show" now come from the code that makes
+  them, and no draw is skipped anywhere.
+- `NetServer::frame` runs `Host_ServerFrame` with the network in it: the engine's frame start (time, `sv_fps`,
+  `SV_CheckCmdTimes`), every waiting datagram (out of band, or through the client's netchan and the `clc`
+  decoder), `SV_CheckTimeouts`, the game frame, then one datagram per connection, then `SV_PrepWorldFrame`. To make
+  this possible, `Engine::server_frame` is split into `frame_begin`, `frame_simulate` and `frame_end`, and the
+  existing callers go through the same three.
+- Admission reuses S3's decisions unchanged (`csrs_signon::server::on_oob` and `admit`, with a `Policy` that
+  checks challenges and reports the slot placement). The game's `ClientConnect` may still refuse, answered with
+  the engine's three-message rejection. The connect path is split as C splits it: `client_connect` at `connect`,
+  `put_in_server` at `spawn` (edict cleared, clocks reset, `ClientPutInServer`, `svc_signonnum 1`), and `begin` at
+  `begin` (the command clock restarts, and this fork's `PlayerPreThink` runs once, `sv_client.c:2175-2193`).
+  `Engine::connect` keeps both first steps for fake clients and tests.
+- String commands go through S3's sign-on machine (`csrs_signon::server::Slot`). Commands that are not the engine's
+  go to the new `Game::client_command` (`ClientCommand`). `clc_move` is decoded with the `delta.lst` tables, its
+  checksum checked with `CRC32_BlockSequence` over whole bytes (`MSG_GetRealBytesRead` is unpadded), and it then
+  goes to `Engine::client_move` from 5c-3.
+- `SV_CheckTimeouts` (`sv_main.c:508-560`): a spawned client silent for 65 s of host time, or a connecting one past
+  60 s since both connect and last packet, is dropped. A dropped slot stays a zombie until the next check.
+
+**Check**: `crates/csrs-game-synth/tests/net.rs`. A scripted client built only from S3's client-side code (sign-on
+machine, client netchan, `svc` decoder) connects over the memory transport, gets a challenge, and signs on with
+`new`, `sendres 1`, `spawn 1`, `begin`. It then sends one `clc_move` per frame. Every move it sends runs once, in
+order, as a `CmdStart` in the game, and the server drops no packet. Host time comes from a `ManualClock`, so the
+test is deterministic. It passes on x86_64 and i686.
+
+**Found on the way**: my first test client padded the `clc_move` checksum to the end of the last partial byte, and
+the server rejected every move. The C client and server both stop at the last whole byte (`cl_main.c:971-1001`).
+The server was right; the test client was fixed.
+
+**What this is not yet**: the server sends a real `svc_serverdata` but an empty resource list, and no delta
+descriptions, user messages, baselines, consistency list or per-frame snapshot (`svc_time`, client data, packet
+entities). The scripted client therefore reaches the spawned state and plays, but sees no entities, and the
+unmodified browser client cannot join yet. The challenge is checked against the source and the MD5 vectors but not
+against a C server's answer: a real server seeds its generator from the clock, so its salts cannot be reproduced
+from a capture. Both remain open for task 5c's continuation and M2.
+
+**Unsafe code**: the engine now depends on the S3 crates `csrs-netchan`, `csrs-msg`, `csrs-signon`, `csrs-delta`,
+`csrs-bitio` and `csrs-lzss`. None had `unsafe` code; each now has `#![forbid(unsafe_code)]`, so the whole
+dependency tree of `csrs-engine` forbids it by construction. `cargo tree` still shows no `csrs-abi` [verified].
+
+Fuzzing (added with this part): `fuzz/fuzz_targets/net_server.rs` connects one honest client first (the target
+asserts that the handshake connected), then feeds raw datagrams from the client's address and from strangers,
+arbitrary payloads inside the client's own netchan (unreliable and reliable), and clock jumps that cross challenge
+windows and timeouts. Invariants: no panic, at most 64 datagrams out per frame, and the state hash is computable
+after every frame. 104,212 runs in 601 s, no failure [verified, ran]. It is slow per run (each run loads a map), so
+the count is low next to the decoder targets.
+
+### 5c-6. The remaining move types: FOLLOW, COMPOUND, STEP, PUSHSTEP [verified: FOLLOW against the C engine; the others source-ported and tested against the C rules]
+
+`csrs-engine/src/phys.rs` now runs every move type `SV_Physics_Entity` dispatches (`sv_phys.c:1692-1750`); `WALK`
+and unknown values get C's "bad movetype" message.
+
+| Move type | C | Rust | Checked how |
+|---|---|---|---|
+| `FOLLOW` | `SV_Physics_Follow`, `sv_phys.c:1197-1216` | think; origin = parent origin + `v_angle`; angles = parent angles; relink with touches; a parent that is gone sets `MOVETYPE_NONE` | **Against the C engine**: `csrs-spy/examples/follow_oracle.rs` reads every relink the call log records (`SetAbsBox`, with the origin) and checks each `weapon_*` relink against its player's latest relink: **5,270 of 5,270 bit for bit** (`de_dust2` 3,614, `as_oilrig` 1,656; ReGameDLL attaches carried weapons with `MOVETYPE_FOLLOW`), and no weapon switched players. Plus a unit test with a non-zero `v_angle` offset and a removed parent |
+| `COMPOUND` | `SV_Physics_Compound`, `sv_phys.c:1225-1295` | glue to a `PUSH`/`PUSHSTEP` parent: the first frame only remembers the parent (`ltime` 0); later frames carry the child by the parent's motion (old frame inverted, new one applied), with Quake's pitch inversion unless `ENGINE_COMPENSATE_QUAKE_BUG` | unit test: a translation carries the child exactly; a quarter turn about the parent puts a child 16 units along +x at 16 units along +y with yaw 90. No recording uses it (Xash extension) |
+| `STEP`, `PUSHSTEP` | `SV_Physics_Step`, `sv_phys.c:1555-1680`, with `SV_WaterMove` (`sv_move.c:106-200`), `SV_CheckBottom` (`sv_move.c:34-104`), `SV_FlyMove` (`sv_phys.c:567-701`), `SV_CheckMover`, `SV_Submerged`, `SV_RecursiveWaterLevel` | ported whole: water clocks and drag, gravity unless on ground, flying or swimming, buoyancy for `FL_FLOAT`, friction on the ground (or half on a moving platform), the four-plane slide, the corner probes, the retouch path | unit tests: one frame of free fall (z 49.92, vz -8); grounded by the corner probes up to 1 unit above the floor with the velocity kept (C does this); rest 1/32 above the floor (`DIST_EPSILON`); friction 100 to 96 and `friction` reset to 1; a stepping entity lands on a `PUSHSTEP` one and takes it as ground. No recording contains either type (the spawned-entity census of both call logs has only `NONE`, `PUSH` and `NOCLIP`) |
+
+Added for these: five record fields (`oldorigin`, `air_finished`, `pain_finished`, `dmgtime`, `radsuit_finished`),
+`matrix_concat` and `matrix_to_entity` in `csrs-world::math` (`public/matrixlib.c:262-276`, `:379-400`, the latter
+in double where C promotes), the `EntityWaterEnter`/`Exit` sound list (`pl_wade1-4`, one draw, `CHAN_BODY`), and
+`Features::compensate_quake_bug`.
+
+**Three targets**: the synthetic game now also creates a stepping monster, a pushable and a carried weapon
+(`FOLLOW`). `experiments/synth-run` (3,000 ticks, 170 entities): i686 and wasm32 equal to x86_64 on every tick hash.
+The move-type tests pass on i686.
+
+**Deviation by design**: `FOLLOW` and `COMPOUND` reach the parent through a handle. C keeps a raw pointer, so after
+the parent is freed and its slot reused, C follows the new occupant; here the stale handle does not resolve and the
+entity becomes `MOVETYPE_NONE`, as C does for a freed parent. The 5,270 oracle relinks contain no such case.
+
+**Found on the way** [verified, source]: the engine treats a clip hull whose head node is the **last** clip node of
+the lump as empty (`firstclipnode >= lastclipnode`, `pm_trace.c:217-223`). The port keeps the check. A compiler
+writes the world's nodes first, so real maps are not affected, but my first test map put its hull-1 node last and
+every box fell through the floor. The testkit's plain map also gives every hull the unexpanded floor plane, so the
+falling tests use their own map with the hull-1 plane at z = 36.
+
+**Still open**: STEP and PUSHSTEP against the C engine. ReGameDLL's hostages use a stepping move type [recalled, not
+checked in this session]. The natural oracle is task 6: ReGameDLL running on the Rust engine through `csrs-gamedll`,
+its relinks compared with a C run of the same scenario on a `cs_` map.

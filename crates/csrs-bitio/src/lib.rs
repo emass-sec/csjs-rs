@@ -31,6 +31,7 @@
 //! message" case (0 without an overflow when fewer than 8 bits are left). Callers check
 //! [`BitReader::bits_left`] where the C relies on that.
 
+#![forbid(unsafe_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Overflow {
     /// Bit position of the failed read.
