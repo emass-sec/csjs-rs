@@ -465,9 +465,9 @@ bones through a trait; accepted). Task 5a, the design: `docs/game-interface.md` 
 `csrs-engine`, `csrs-pmove-world`, `csrs-game-synth`), accepted. Task 5c, the engine core, in committed parts
 (`docs/s4-results.md`, 5c-1 to 5c-6): PVS/PAS against the engine (0 differences, five maps); the C timestep and frame
 order with injectable time; client commands (22,044 of 22,044 commands of two real sessions reproduced); the random
-draws investigated; a datagram `Transport` with connection slots on the S3 crates; and every remaining move type.
-Still open in 5c: the sign-on payload and per-frame snapshot (the browser cannot join yet) and continuous movement
-replay. **Note on the plan's wording above:** the scheduler is not a fixed-timestep loop; the C dedicated server
+draws investigated; a datagram `Transport` with connection slots on the S3 crates; every remaining move type; and a
+chained movement replay that never restores recorded state (21,337 of 21,337 exact). Still open in 5c: the sign-on
+payload and per-frame snapshot (the browser cannot join yet). **Note on the plan's wording above:** the scheduler is not a fixed-timestep loop; the C dedicated server
 runs variable frames of at least 1/(`sys_ticrate`+1) s, and the port keeps that (5c-2).
 
 Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 census answers that **before** you start:

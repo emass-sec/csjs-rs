@@ -1055,6 +1055,13 @@ gains one callback, `client_command`. The sign-on payload and per-frame snapshot
 parent through the `aiment` handle, so a stale parent never resolves (a deliberate difference from C's raw pointer;
 `s4-results.md`, 5c-6). Task 6 must compare `STEP`/`PUSHSTEP` relinks of ReGameDLL entities (hostages) with a C run.
 
+### 18.7 Movement state owned by the engine, edits owned by the game [verified, chained replay]
+
+`csrs_engine::pmove::setup_from_record` and `finish_to_record` are the engine's whole contract with the movement
+code at the edict level. The chained replay (`s4-results.md`, 5c-7) shows that with them the movement state evolves
+in Rust alone. What a human player's game changes between commands is a short list of fields (health, recoil,
+knockback, respawn, weapon speed, spectator state). Task 6 must deliver exactly these through `csrs-gamedll`.
+
 ### 18.2 Validation carried to task 6 and S5: mixed native and C entity storage [requirement]
 
 Accepted as an explicit requirement on 2026-12-11. 17.5 shows only that the engine runs the same on two native

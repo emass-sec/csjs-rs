@@ -1153,3 +1153,49 @@ falling tests use their own map with the hull-1 plane at z = 36.
 **Still open**: STEP and PUSHSTEP against the C engine. ReGameDLL's hostages use a stepping move type [recalled, not
 checked in this session]. The natural oracle is task 6: ReGameDLL running on the Rust engine through `csrs-gamedll`,
 its relinks compared with a C run of the same scenario on a `cs_` map.
+
+### 5c-7. Toward continuous movement: a chain without restoring recorded state [verified, ran]
+
+Until now every movement check started each `PM_Move` from the recorded state. `pm_adapter_replay --chain` gives
+each player an edict (`NativeRecord`) that is filled from the recording **once**, at the player's first command,
+and never again. After each `PM_Move`, Rust's result goes into the edict through the engine's own `SV_FinishPMove`
+rules; before the next command, `SV_RunCmd`'s view-angle write (`sv_pmove.c:935`) and the engine's own
+`SV_SetupPMove` rules (`sv_pmove.c:515-590`) rebuild the input from it. For that, `csrs-engine` exposes the two
+field rules as `pmove::setup_from_record` and `pmove::finish_to_record`, which the engine itself now calls. The
+synthetic run's hashes and `player_bits` are unchanged by the split. Where the rebuilt input differs from the
+recorded one, something outside the movement code changed the player between the commands. That value is taken from
+the recording and counted by field. The per-command clock (5c-3 checked it), the command itself, the entity lists and
+the shared struct's leftovers stay recorded inputs.
+
+| Stream | Commands chained | Exact | Needed an edit from outside movement | Edited fields (count) |
+|---|---:|---:|---:|---|
+| `sse2full-cov-basics` (`de_dust2`, bots) | 12,134 | 12,134 | 10,965 | angles 10,937, dead 482, effects 31, origin 24, velocity 12, others ≤ 4 |
+| `sse2full-cov-ladders` (`de_nuke`, bots) | 2,118 | 2,118 | 2,104 | angles 2,103, origin 5, others 1 |
+| `sse2full-cov-oilrig` (`as_oilrig`, bots) | 3,166 | 3,166 | 3,165 | angles 3,165, origin 108, flags 5, velocity 3, others 1 |
+| `sse2full-cov-shallow-water` (`de_aztec`, bots) | 3,919 | 3,919 | 3,919 | angles 3,919, flags 12, origin 6, others 1 |
+| S3 cap1 (`de_dust2`, a human in the browser) | 7,275 | 5,570 | **418 (5.7 %)** | dead 152, velocity 124, punchangle 63, origin 59, effects 48, angles 18, clientmaxspeed 18, flags 7, deadflag 6, movetype 6, iuser1-3, view_ofs 4 |
+| S3 cap2 (`de_dust2`, a human) | 14,765 | 13,325 | **311 (2.1 %)** | dead 111, punchangle 74, velocity 59, effects 43, origin 34, angles 26, clientmaxspeed 25, flags 11, … |
+
+What it shows:
+- **The movement state runs in Rust alone.** On the strict SSE2 corpus all 21,337 chained commands are bit for bit
+  exact, each started from Rust's previous output carried through the engine's edict rules.
+- **For a human player, 94 to 98 % of commands need nothing from outside movement.** The rest are the game's doing,
+  and each field names a subsystem a continuous server must run [inferred from the field and the game's role, not
+  traced call by call]: `dead`/`deadflag` (health, death), `punchangle` (weapon recoil), `velocity` (knockback and
+  the hit slowdown), `origin`/`angles` with `fixangle` (respawn and teleports), `clientmaxspeed` (weapon speed),
+  `effects`, `iuser1-3` (spectator modes), `movetype` (death and spectating).
+- **Bots differ**: the game edits their `angles` before almost every command, because the bot code writes `v_angle`
+  itself while the command carries a zero pitch (seen in the values, for example a recorded pitch of -348.72 against
+  the command's 0) [verified for the values; the bot source not read in this session].
+- **The S3 captures are not a bit-exact oracle for movement**: they were recorded with the x87 movement library, so
+  about 20 % of calls differ from the SSE2 Rust code by one ulp in `forward` even per call. The chain adds no
+  difference beyond those (5,570 chained exact of the 5,573 exact per call; the other 3 are the unchained first
+  commands).
+
+Found on the way: the adapter replay needs `--game` to point at the game-data root, not at `cstrike/`. With
+`cstrike/`, `PM_Init` finds no `sound/materials.txt`, every texture type falls back to concrete, and 50 of the
+21,346 corpus calls differ in `chtexturetype`. With the root, 21,346 of 21,346 are exact again, as in 5b.
+
+The next step toward a continuous server, outside this part: let the Rust engine itself run the commands
+(`Engine::client_move`) with the edits above applied as game events, and take the entity lists from the engine's
+own world, which needs the game's entities (task 6, ReGameDLL through `csrs-gamedll`).

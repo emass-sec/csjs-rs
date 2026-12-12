@@ -179,6 +179,46 @@ fn add_ladders<S: EntityStore>(e: &Engine<S>, st: &mut PlayerMoveState, node: us
 }
 
 /// `SV_SetupPMove`.
+/// `SV_SetupPMove`'s fields read from the player's edict (`sv_pmove.c`), everything except the command, the clock,
+/// the entity lists and the hulls. Public so that oracles can apply the engine's exact rules to recorded state.
+pub fn setup_from_record<R: Record + ?Sized>(r: &R, st: &mut PlayerMoveState, multiplayer: bool, last_onground: i32, maxspeed: f32) {
+    st.multiplayer = multiplayer;
+    st.origin = r.origin();
+    st.angles = r.v_angle();
+    st.oldangles = r.v_angle();
+    st.velocity = r.velocity();
+    st.basevelocity = r.basevelocity();
+    st.view_ofs = r.view_ofs();
+    st.movedir = r.movedir();
+    st.duck_time = r.duck_time() as f32;
+    st.in_duck = r.in_duck();
+    st.usehull = i32::from(r.flags().contains(EntFlags::DUCKING));
+    st.time_step_sound = r.time_step_sound();
+    st.step_left = r.step_left();
+    st.fall_velocity = r.fall_velocity();
+    st.swim_time = r.swim_time() as f32;
+    st.punchangle = r.punchangle();
+    st.effects = r.effects();
+    st.flags = r.flags().0;
+    st.gravity = r.gravity();
+    st.friction = r.friction();
+    st.oldbuttons = r.oldbuttons();
+    st.waterjumptime = r.teleport_time();
+    st.dead = r.health() <= 0.0;
+    st.deadflag = r.deadflag();
+    st.spectator = 0;
+    st.movetype = r.movetype().0;
+    // Single player keeps `onground` from the last command (the C leaves the field as it was).
+    st.onground = if multiplayer { -1 } else { last_onground };
+    st.waterlevel = r.waterlevel();
+    st.watertype = r.watertype();
+    st.maxspeed = maxspeed;
+    st.clientmaxspeed = r.maxspeed();
+    st.iuser = r.iuser();
+    st.fuser = r.fuser();
+    st.vuser = r.vuser();
+}
+
 fn setup<S: EntityStore>(e: &Engine<S>, c: ClientId, cmd: &UserCmd) -> PlayerMoveState {
     let i = c.entity_index() as usize;
     let cl = &e.clients[usize::from(c.0)];
@@ -188,42 +228,7 @@ fn setup<S: EntityStore>(e: &Engine<S>, c: ClientId, cmd: &UserCmd) -> PlayerMov
         frametime: f32::from(cmd.msec) * 0.001,
         player_index: i as i32 - 1,
         server: true,
-        multiplayer,
         time: (cl.timebase * 1000.0) as f32,
-        origin: r.origin(),
-        angles: r.v_angle(),
-        oldangles: r.v_angle(),
-        velocity: r.velocity(),
-        basevelocity: r.basevelocity(),
-        view_ofs: r.view_ofs(),
-        movedir: r.movedir(),
-        duck_time: r.duck_time() as f32,
-        in_duck: r.in_duck(),
-        usehull: i32::from(r.flags().contains(EntFlags::DUCKING)),
-        time_step_sound: r.time_step_sound(),
-        step_left: r.step_left(),
-        fall_velocity: r.fall_velocity(),
-        swim_time: r.swim_time() as f32,
-        punchangle: r.punchangle(),
-        effects: r.effects(),
-        flags: r.flags().0,
-        gravity: r.gravity(),
-        friction: r.friction(),
-        oldbuttons: r.oldbuttons(),
-        waterjumptime: r.teleport_time(),
-        dead: r.health() <= 0.0,
-        deadflag: r.deadflag(),
-        spectator: 0,
-        movetype: r.movetype().0,
-        // Single player keeps `onground` from the last command (the C leaves the field as it was).
-        onground: if multiplayer { -1 } else { e.last_onground },
-        waterlevel: r.waterlevel(),
-        watertype: r.watertype(),
-        maxspeed: e.settings.movevars.maxspeed,
-        clientmaxspeed: r.maxspeed(),
-        iuser: r.iuser(),
-        fuser: r.fuser(),
-        vuser: r.vuser(),
         cmd: *cmd,
         runfuncs: true,
         physinfo: cl.physinfo.clone(),
@@ -231,6 +236,7 @@ fn setup<S: EntityStore>(e: &Engine<S>, c: ClientId, cmd: &UserCmd) -> PlayerMov
         movevars: e.settings.movevars,
         ..PlayerMoveState::default()
     };
+    setup_from_record(r, &mut st, multiplayer, e.last_onground, e.settings.movevars.maxspeed);
     let o = r.origin();
     let lo = [o[0] - 256.0, o[1] - 256.0, o[2] - 256.0];
     let hi = [o[0] + 256.0, o[1] + 256.0, o[2] + 256.0];
@@ -243,11 +249,9 @@ fn setup<S: EntityStore>(e: &Engine<S>, c: ClientId, cmd: &UserCmd) -> PlayerMov
     st
 }
 
-/// `SV_FinishPMove`.
-fn finish<S: EntityStore>(e: &mut Engine<S>, i: usize, st: &PlayerMoveState) {
-    let ground = (st.onground >= 0).then(|| st.physents.get(st.onground as usize)).flatten().map(|p| p.info as usize);
-    let ground_id = ground.and_then(|g| e.entity_at(g as u16));
-    let r = e.rec_mut(i);
+/// `SV_FinishPMove`'s writes to the player's edict, except the ground entity's handle and the hull size (which need
+/// the engine's slots and hulls). Public for the same reason as [`setup_from_record`].
+pub fn finish_to_record<R: Record + ?Sized>(r: &mut R, st: &PlayerMoveState) {
     r.set_teleport_time(st.waterjumptime);
     r.set_origin(st.origin);
     r.set_view_ofs(st.view_ofs);
@@ -278,12 +282,22 @@ fn finish<S: EntityStore>(e: &mut Engine<S>, i: usize, st: &PlayerMoveState) {
         r.set_flags(r.flags().without(EntFlags::ONGROUND));
     } else if st.onground >= 0 && (st.onground as usize) < st.physents.len() {
         r.set_flags(r.flags().with(EntFlags::ONGROUND));
-        r.set_groundentity(ground_id);
     }
     if r.fixangle() == 0 {
         let a = st.angles;
         r.set_v_angle(a);
         r.set_angles([-(a[0] / 3.0), a[1], a[2]]);
+    }
+}
+
+/// `SV_FinishPMove`.
+fn finish<S: EntityStore>(e: &mut Engine<S>, i: usize, st: &PlayerMoveState) {
+    let ground = (st.onground >= 0).then(|| st.physents.get(st.onground as usize)).flatten().map(|p| p.info as usize);
+    let ground_id = ground.and_then(|g| e.entity_at(g as u16));
+    let r = e.rec_mut(i);
+    finish_to_record(r, st);
+    if st.onground >= 0 && (st.onground as usize) < st.physents.len() {
+        r.set_groundentity(ground_id);
     }
     let h = st.usehull.clamp(0, 3) as usize;
     let (mins, maxs) = (e.hulls.mins[h], e.hulls.maxs[h]);

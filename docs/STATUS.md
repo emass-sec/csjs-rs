@@ -1,6 +1,6 @@
 # STATUS (resume point)
 
-Updated: 2026-12-11, session 20 (task 5c in progress: parts 1-6 done). **S4 in progress on `stage/s4` (D20, D21). S3
+Updated: 2026-12-11, session 20 (task 5c in progress: parts 1-7 done). **S4 in progress on `stage/s4` (D20, D21). S3
 accepted and closed; `stage/s3` merged into `main` (fast-forward, `13ef58e`).** S1 and S2 were closed and merged earlier
 (D18). Nothing pushed.
 
@@ -40,8 +40,13 @@ ABI, accepted the Miri fixes and asked to keep the failing case as a regression 
   are tested against the C rules; no recording contains them (task 6 compares hostages). The synthetic game now uses
   all three, and x86_64, i686 and wasm32 still agree on every tick. Found: a hull whose head is the last clip node
   is empty to the engine.
-- **Next:** the sign-on payload and per-frame snapshot (the browser client cannot join yet), continuous movement
-  replay.
+- **Part 7, toward continuous movement** (5c-7): `pm_adapter_replay --chain` keeps an edict per player that is never
+  restored after the first command; Rust's result goes through the engine's `SV_FinishPMove` and `SV_SetupPMove`
+  rules (now public as `pmove::finish_to_record`/`setup_from_record`). The strict corpus: 21,337 of 21,337 chained
+  commands exact. Human sessions: only 5.7 % and 2.1 % of commands need an edit from outside movement (deaths,
+  recoil, knockback, respawns, weapon speed, spectating).
+- **Next:** the sign-on payload and per-frame snapshot (the browser client cannot join yet); the engine running the
+  chained commands itself with game edits as events (needs task 6's game).
 
 Session 19, S4 task 5b (you accepted 5a, approved G1-G8, approved Miri and a pinned nightly in a container, and asked
 for the first native slice with seven added requirements):
