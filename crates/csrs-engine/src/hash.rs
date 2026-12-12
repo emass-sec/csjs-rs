@@ -96,6 +96,8 @@ impl<S: EntityStore> Engine<S> {
         let mut h = Fnv::default();
         h.f64(self.time);
         h.f64(self.frametime);
+        h.f64(self.time_residual);
+        h.u32(u32::from(self.simulating));
         h.f64(self.globals_time);
         h.f64(self.globals_frametime);
         h.f32(self.force_retouch);

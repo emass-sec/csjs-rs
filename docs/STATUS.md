@@ -17,8 +17,17 @@ ABI, accepted the Miri fixes and asked to keep the failing case as a regression 
   agree on all 150 maps.
 - Miri: the 5a aliasing case is kept (`tests/miri_regression.rs`); `experiments/miri/run.sh` requires the UB report.
 - Mixed native/C storage written down as an explicit task 6 and S5 requirement (`docs/game-interface.md` 18.2).
-- **Next:** scheduler and time, the transport trait, client slots, the remaining move types, continuous movement
-  replay, the RNG investigation.
+- **Part 2, time and the server frame** (5c-2): `Host_FilterTime` and the dedicated `Host_Autosleep` ported as a
+  `HostTimer` the host feeds from its own clock. The call logs show 1/101 s frames (1,727 of 1,827 steps within 1.5 µs,
+  none early), so the timestep stays variable as in C, and the 5a plan's fixed 100 Hz tick is corrected.
+  `Engine::server_frame` runs the C frame order (`sv_fps` accumulator, `SV_CheckCmdTimes`, `SV_PrepWorldFrame`).
+  Wall clock, host time and simulation time are separate. The game's clock is rounded to float as in C.
+- **Part 3, client commands** (5c-3): `SV_ParseClientMove`, `SV_EstablishTimeBase` and `SV_RunCmd`'s gate and
+  halving are ported as pure functions plus `Engine::client_move`. The new oracle `cmd_replay` puts the S3
+  captures' client packets through them: **22,044 of 22,044 commands the C server ran are reproduced in order,
+  byte for byte**.
+- **Next:** the transport trait with an in-memory backend, connection slots and sign-on, the remaining move types,
+  continuous movement replay, the RNG investigation.
 
 Session 19, S4 task 5b (you accepted 5a, approved G1-G8, approved Miri and a pinned nightly in a container, and asked
 for the first native slice with seven added requirements):

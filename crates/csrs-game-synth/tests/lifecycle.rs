@@ -419,3 +419,139 @@ fn visibility_follows_links_upcasts_beams_and_hides_stale_handles() {
     assert_eq!(e.slots()[4].leafs, *a);
     assert_eq!((e.slots()[3].leafs.headnode, e.slots()[3].leafs.num_leafs), (-1, 0));
 }
+
+#[test]
+fn host_frames_drive_simulation_time_with_the_c_timestep() {
+    use csrs_engine::time::{HostTimer, ManualClock, Clock};
+    let mut e = engine(1);
+    let mut g = FnGame::new();
+    e.load_map(&mut g, "synth", &map(r#"{ "classname" "worldspawn" }"#)).unwrap();
+    g.on_frame = Some(Box::new(|cx, log| log.push(format!("t {} {}", cx.time(), cx.frame_time()))));
+    g.log.clear();
+    // A host that polls every millisecond for 0.2 s of wall time, with a sys_ticrate of 100.
+    let mut clock = ManualClock(1000.0);
+    let mut timer = HostTimer::new(clock.now(), 100.0);
+    let start = e.time();
+    let (mut frames, mut host_sum, mut last) = (0u32, 0.0f64, 0.0f64);
+    for _ in 0..200 {
+        clock.advance(0.001);
+        if let Some(f) = timer.poll(clock.now()) {
+            e.server_frame(&mut g, f, &[]);
+            frames += 1;
+            host_sum += f.frametime;
+            last = f.realtime;
+        }
+    }
+    // The first frame carries the launch offset (0.1 s), then one frame every 10 ms (the first poll past 1/101 s).
+    assert_eq!(frames, 20);
+    // Simulation time is the sum of the host frames' lengths, nothing else.
+    assert!((e.time() - start - host_sum).abs() < 1e-12);
+    // Transport time is host time as of the frame, separate from simulation time (which began at map load).
+    assert_eq!(e.realtime(), last);
+    assert!(e.realtime() <= timer.realtime());
+    // The game sees C floats: `globals->time` and `->frametime` rounded through f32, the frame length 10 ms.
+    let ts: Vec<(f64, f64)> = g.log.iter().filter_map(|l| l.strip_prefix("t ")).map(|l| {
+        let mut it = l.split(' ').map(|x| x.parse::<f64>().unwrap());
+        (it.next().unwrap(), it.next().unwrap())
+    }).collect();
+    assert_eq!(ts.len(), 20);
+    for (t, ft) in &ts[2..] {
+        assert_eq!(*t, f64::from(*t as f32));
+        assert!((ft - 0.010).abs() < 1e-6, "{ft}");
+    }
+}
+
+#[test]
+fn sv_fps_steps_fixed_frames_from_an_accumulator_and_effects_last_one_frame() {
+    let mut e = engine(1);
+    e.load_map(&mut FnGame::new(), "synth", &map(r#"{ "classname" "worldspawn" }"#)).unwrap();
+    let mut g = FnGame::new();
+    g.on_frame = Some(Box::new(|cx, log| {
+        log.push(format!("ft {}", cx.frame_time()));
+        // One-frame effects (EF_MUZZLEFLASH 2, EF_NOINTERP 32) and a lasting one (EF_BRIGHTLIGHT 8) on entity 2.
+        if let Some(x) = cx.entity_at(2) {
+            let fx = cx.ent(x).unwrap().effects() | 2 | 32 | 8;
+            cx.ent_mut(x).unwrap().set_effects(fx);
+        }
+    }));
+    e.frame(&mut g);
+    // An entity to carry effects.
+    {
+        let mut g2 = FnGame::new();
+        g2.on_frame = Some(Box::new(|cx, _| {
+            if cx.entity_at(2).is_none() {
+                let x = cx.create().unwrap();
+                cx.set_origin(x, [1.0, 1.0, 1.0]);
+            }
+        }));
+        e.frame(&mut g2);
+    }
+    e.frame(&mut g);
+    let fx = e.store().get(2).map(|r| r.effects()).unwrap();
+    assert_eq!(fx, 8, "EF_MUZZLEFLASH and EF_NOINTERP cleared at the frame's end, others kept");
+    // sv_fps 50 with 10 ms host frames: one physics step every other frame, each 1/(50 - 0.01) long.
+    e.set_sv_fps(50.0);
+    g.log.clear();
+    for _ in 0..10 {
+        e.frame(&mut g);
+    }
+    let steps: Vec<&String> = g.log.iter().filter(|l| l.starts_with("ft ")).collect();
+    assert!(steps.len() == 4 || steps.len() == 5, "{steps:?}");
+    let step = f64::from((1.0f64 / f64::from(50.0f32 - 0.01f32)) as f32);
+    assert!(steps.iter().skip(1).all(|l| **l == format!("ft {step}")), "{steps:?}");
+}
+
+#[test]
+fn client_moves_run_with_the_c_rules_for_losses_splits_and_the_clock_window() {
+    use csrs_engine::client::{ClientMove, CmdClock};
+    use csrs_game::{ClientId, UserCmd};
+    let mut e = engine(2);
+    let mut g = FnGame::new();
+    e.load_map(&mut g, "synth", &map(r#"{ "classname" "worldspawn" }"#)).unwrap();
+    let c = ClientId(0);
+    e.connect(&mut g, c, "p").unwrap();
+    e.frame(&mut g);
+    let cmd = |msec: u8, fwd: f32| UserCmd { msec, forwardmove: fwd, ..UserCmd::default() };
+    let mv = |backup: &[UserCmd], new: &[UserCmd]| ClientMove {
+        packet_loss: 0,
+        numbackup: backup.len() as u8,
+        numcmds: new.len() as u8,
+        cmds: backup.iter().chain(new).copied().collect(),
+        checksum_ok: true,
+    };
+    g.log.clear();
+    // A first packet; then one after two lost packets carrying one backup; then a 120 ms command.
+    e.client_move(&mut g, c, &mv(&[], &[cmd(10, 1.0)]), 0, 50);
+    e.client_move(&mut g, c, &mv(&[cmd(10, 2.0)], &[cmd(10, 3.0)]), 3, 53);
+    e.client_move(&mut g, c, &mv(&[], &[cmd(120, 4.0)]), 0, 54);
+    let cmds: Vec<String> = g.log.iter().filter(|l| l.starts_with("cmd ")).map(|l| l.rsplit_once(" t ").unwrap().0.to_owned()).collect();
+    assert_eq!(
+        cmds,
+        vec![
+            "cmd 0 msec 10 fwd 1 seed 50",
+            // net_drop 3: the previous packet's last command repeated (seed 0) twice, the backup, the new command.
+            "cmd 0 msec 10 fwd 1 seed 0",
+            "cmd 0 msec 10 fwd 1 seed 0",
+            "cmd 0 msec 10 fwd 2 seed 52",
+            "cmd 0 msec 10 fwd 3 seed 53",
+            // 120 ms: two halves of 60, each split again into 30 + 30.
+            "cmd 0 msec 30 fwd 4 seed 54",
+            "cmd 0 msec 30 fwd 4 seed 54",
+            "cmd 0 msec 30 fwd 4 seed 54",
+            "cmd 0 msec 30 fwd 4 seed 54",
+        ]
+    );
+    // The time base: the last packet's commands end exactly at sv.time + sv.frametime.
+    let end = e.time() + e.settings().frame_time;
+    assert!((e.clients()[0].timebase - end).abs() < 1e-12);
+    // A client whose command clock runs ahead is refused for the window, only its cmdtime advancing.
+    e.set_cmd_clock(c, CmdClock { connecttime: e.realtime(), ignorecmdtime: e.realtime() + 0.5, ..CmdClock::default() });
+    g.log.clear();
+    e.client_move(&mut g, c, &mv(&[], &[cmd(10, 5.0)]), 0, 55);
+    assert!(!g.log.iter().any(|l| l.starts_with("cmd ")));
+    assert!((e.clients()[0].cmd_clock.cmdtime - 0.010).abs() < 1e-12);
+    // Too many commands drops the client.
+    e.client_move(&mut g, c, &ClientMove { packet_loss: 0, numbackup: 60, numcmds: 3, cmds: vec![UserCmd::default(); 63], checksum_ok: true }, 0, 56);
+    assert!(g.log.iter().any(|l| l == "disconnect 0"));
+    assert!(!e.clients()[0].active);
+}

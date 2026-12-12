@@ -20,6 +20,7 @@
 #![forbid(unsafe_code)]
 
 mod cx;
+pub mod client;
 mod hash;
 mod lump;
 mod phys;
@@ -28,6 +29,7 @@ mod resources;
 mod view;
 
 pub mod log;
+pub mod time;
 
 use csrs_bsp::LoadOptions;
 use csrs_game::{ClientId, EntFlags, EntityId, EntityStore, Game, ModelIndex, MoveSound, MoveType, MoveVars, Record, Solid, StrId, Vec3, XashRng};
@@ -39,14 +41,23 @@ pub use hash::Fnv;
 pub use resources::{MemResources, NoResources, Resources};
 pub use view::StoreView;
 
+/// `EF_MUZZLEFLASH` and `EF_NOINTERP` (`common/const.h:109,113`).
+const EF_MUZZLEFLASH: i32 = 2;
+const EF_NOINTERP: i32 = 32;
+
 /// What the engine's C counterpart takes from cvars and the game info (5b: fixed values, cvars come in 5c).
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub max_clients: u8,
     /// `GI->max_edicts`.
     pub max_edicts: usize,
-    /// `sv.frametime` of a normal frame.
+    /// The frame length [`Engine::frame`] and [`Engine::frame_with`] feed, as if the host clock had moved by exactly
+    /// this much (tests and fixed replays). A real host drives [`Engine::server_frame`] from a
+    /// [`time::HostTimer`] instead.
     pub frame_time: f64,
+    /// `sv_fps` (default 0, `sv_main.c:117`): 0 runs one physics step per host frame of the host frame's length;
+    /// otherwise fixed steps of `1/(sv_fps - 0.01)` from an accumulator. Clamped to `[20, 1000]` each frame.
+    pub sv_fps: f32,
     /// `sv_gravity`, `sv_stopspeed`, `sv_friction`, `sv_maxvelocity` (`sv_main.c:86-98`).
     pub gravity: f32,
     pub stopspeed: f32,
@@ -65,6 +76,7 @@ impl Default for Settings {
             max_clients: 32,
             max_edicts: 1365,
             frame_time: 0.01,
+            sv_fps: 0.0,
             gravity: 800.0,
             stopspeed: 100.0,
             friction: 4.0,
@@ -124,6 +136,12 @@ pub struct Client {
     /// `cl->timebase`: the client's own clock, advanced by its commands.
     pub timebase: f64,
     pub physinfo: String,
+    /// `cl->lastcmd`: the newest command of the last `clc_move`, repeated for lost packets.
+    pub lastcmd: csrs_game::UserCmd,
+    /// `cl->packet_loss`, as the client reported it.
+    pub packet_loss: u8,
+    /// `cmdtime`, `connecttime`, `ignorecmdtime`: the speed-hack window, on host time.
+    pub cmd_clock: client::CmdClock,
 }
 
 /// A sound a game or the movement code started, kept for the network frame (5c) and for tests.
@@ -179,6 +197,16 @@ pub struct Engine<S: EntityStore> {
     pub(crate) sounds: Vec<String>,
     pub(crate) time: f64,
     pub(crate) frametime: f64,
+    /// `sv.time_residual`: host time not yet simulated (only with `sv_fps`).
+    pub(crate) time_residual: f64,
+    /// `sv.simulating` as the last frame decided it (a dedicated server always simulates once it ran a frame).
+    pub(crate) simulating: bool,
+    /// `host.realtime` of the current host frame: the transport clock, never read by the simulation.
+    pub(crate) realtime: f64,
+    /// `SV_CheckCmdTimes`'s `static double lastreset`.
+    pub(crate) cmd_times_reset: f64,
+    /// `sv.paused`.
+    pub(crate) paused: bool,
     /// `svgame.globals->time` and `->frametime`: what the game reads as its clock ([`csrs_game::Context::time`]).
     pub(crate) globals_time: f64,
     pub(crate) globals_frametime: f64,
@@ -258,6 +286,11 @@ impl<S: EntityStore> Engine<S> {
             sounds: vec![String::new()],
             time: 0.0,
             frametime: 0.0,
+            time_residual: 0.0,
+            simulating: false,
+            realtime: 0.0,
+            cmd_times_reset: 0.0,
+            paused: false,
             globals_time: 0.0,
             globals_frametime: 0.0,
             last_onground: 0,
@@ -290,8 +323,29 @@ impl<S: EntityStore> Engine<S> {
     pub fn slots(&self) -> &[Slot] {
         &self.slots[..self.num_entities.min(self.slots.len())]
     }
+    /// `sv.time`: simulation time.
     pub fn time(&self) -> f64 {
         self.time
+    }
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+    pub fn clients(&self) -> &[Client] {
+        &self.clients
+    }
+    /// Replaces a client's command clock (tests of the speed-hack window).
+    pub fn set_cmd_clock(&mut self, c: ClientId, k: client::CmdClock) {
+        if let Some(cl) = self.clients.get_mut(usize::from(c.0)) {
+            cl.cmd_clock = k;
+        }
+    }
+    /// Sets `sv_fps` as the console would; the next frame clamps it.
+    pub fn set_sv_fps(&mut self, v: f32) {
+        self.settings.sv_fps = v;
+    }
+    /// `host.realtime` of the last host frame: transport time.
+    pub fn realtime(&self) -> f64 {
+        self.realtime
     }
     pub fn state(&self) -> State {
         self.state
@@ -666,25 +720,182 @@ impl<S: EntityStore> Engine<S> {
         self.frame_with(game, &[]);
     }
 
-    /// One server frame in the C order (`SV_Frame`, `sv_main.c:740-800`): the frame length published to the game,
-    /// the clients' commands (`SV_ReadPackets` → `SV_RunCmd`), `SV_Physics` (`sv_phys.c:1780-1825`), then the
-    /// time advances. Each command is `(client, command, random seed)`.
+    /// One server frame as if the host clock had moved by exactly [`Settings::frame_time`]; each command is
+    /// `(client, command, random seed)`. For tests and fixed replays; see [`Engine::server_frame`].
     pub fn frame_with<G>(&mut self, game: &mut G, cmds: &[(ClientId, csrs_game::UserCmd, u32)])
     where
         G: for<'a> Game<Cx<'a, S>>,
     {
+        let ft = self.settings.frame_time;
+        let host = time::HostFrame { realtime: self.realtime + ft, frametime: ft };
+        self.server_frame(game, host, cmds);
+    }
+
+    /// One server frame in the C order (`Host_ServerFrame`, `sv_main.c:754-797`), for a host frame its
+    /// [`time::HostTimer`] decided to run:
+    /// 1. the simulation clock takes the host frame (or accumulates it, with `sv_fps`), and the frame length is
+    ///    published to the game;
+    /// 2. `SV_CheckCmdTimes` clamps `sv_fps`;
+    /// 3. the clients' commands run (`SV_ReadPackets` → `SV_RunCmd`), on the frame's simulation time;
+    /// 4. `SV_RunGameFrame`: `SV_Physics` once with the host frame's length, or as many fixed `sv_fps` steps as
+    ///    the accumulator holds (none is possible: then the frame ends here, as in C, with nothing sent);
+    /// 5. `SV_PrepWorldFrame`: one-frame effect bits cleared.
+    ///
+    /// The transport's parts of the frame (reading packets, movevars, timeouts, sending) attach at 3 and between 4
+    /// and 5.
+    pub fn server_frame<G>(&mut self, game: &mut G, host: time::HostFrame, cmds: &[(ClientId, csrs_game::UserCmd, u32)])
+    where
+        G: for<'a> Game<Cx<'a, S>>,
+    {
+        self.realtime = host.realtime;
         if self.state != State::Active {
             return;
         }
-        self.frametime = self.settings.frame_time;
+        let sv_fps = self.settings.sv_fps;
+        let mut clock = time::SimClock { time: self.time, frametime: self.frametime, residual: self.time_residual };
+        clock.begin(sv_fps, host.frametime, self.simulating || self.state != State::Active);
+        self.frametime = clock.frametime;
+        self.time_residual = clock.residual;
         self.globals_frametime = self.frametime;
+        self.settings.sv_fps = time::clamp_sv_fps(sv_fps);
+        self.check_cmd_times();
         for (c, cmd, seed) in cmds {
             pmove::run_cmd(self, game, *c, cmd, *seed);
             self.deliver_freed(game);
         }
-        phys::physics(self, game);
-        self.time += self.frametime;
+        if !self.run_game_frame(game) {
+            return;
+        }
+        self.prep_world_frame();
+    }
+
+    /// `SV_CheckCmdTimes` (`sv_main.c:247-292`): once a second of host time, each spawned client's command clock is
+    /// compared with host time; a client more than `clockwindow` ahead has its commands refused until host time
+    /// catches up. Not in single player.
+    fn check_cmd_times(&mut self) {
+        if self.settings.max_clients <= 1 || self.realtime - self.cmd_times_reset < 1.0 {
+            return;
+        }
+        self.cmd_times_reset = self.realtime;
+        let realtime = self.realtime;
+        for cl in self.clients.iter_mut().filter(|c| c.active) {
+            cl.cmd_clock.check(realtime, client::CLOCK_WINDOW);
+        }
+    }
+
+    /// One `clc_move` from a spawned client (`SV_ParseClientMove`, `sv_client.c:3341-3459`), with the netchan's
+    /// loss count (`net_drop`) and incoming sequence: the decision is [`client::plan_move`]; this applies it.
+    pub fn client_move<G>(&mut self, game: &mut G, c: ClientId, mv: &client::ClientMove, net_drop: i32, incoming_sequence: u32)
+    where
+        G: for<'a> Game<Cx<'a, S>>,
+    {
+        let ci = usize::from(c.0);
+        let i = c.entity_index() as usize;
+        let Some(cl) = self.clients.get(ci) else { return };
+        let spawned = cl.active && self.in_use(i);
+        let (frozen, fixangle) = if spawned {
+            let r = self.rec(i);
+            (r.flags().contains(EntFlags::FROZEN), r.fixangle() != 0)
+        } else {
+            (false, false)
+        };
+        let cx = client::MoveContext { net_drop, incoming_sequence, spawned, paused: self.paused, frozen, fixangle };
+        let plan = client::plan_move(mv, &cx, cl.lastcmd.msec);
+        if plan.drop_client {
+            self.drop_client(game, c);
+            return;
+        }
+        if plan.ignored {
+            return;
+        }
+        if let Some(l) = plan.packet_loss {
+            self.clients[ci].packet_loss = l;
+        }
+        if let Some(a) = plan.v_angle {
+            self.rec_mut(i).set_v_angle(a);
+        }
+        self.clients[ci].timebase = self.time + self.frametime - plan.runcmd_time;
+        for (cmd, seed) in &plan.runs {
+            let cmd = cmd.unwrap_or(self.clients[ci].lastcmd);
+            pmove::run_cmd(self, game, c, &cmd, *seed as u32);
+            self.deliver_freed(game);
+        }
+        if !self.clients[ci].active {
+            return;
+        }
+        if let Some(l) = plan.lastcmd {
+            self.clients[ci].lastcmd = l;
+        }
+        // "g-cont. yes we using svgame.globals->time instead of sv.time": a studio player's animtime may not run
+        // ahead of the game clock plus one frame.
+        if self.in_use(i) && matches!(self.model_of(i), Some(ModelRef::Studio(_))) {
+            let limit = f64::from(self.globals_time as f32) + self.frametime;
+            let r = self.rec_mut(i);
+            if f64::from(r.animtime()) > limit {
+                r.set_animtime(limit as f32);
+            }
+        }
+    }
+
+    /// `SV_DropClient` (`sv_client.c:641-712`), the game's part: `ClientDisconnect`, then the slot is no longer
+    /// active. (The network part, `svc_disconnect` and the zombie timer, belongs to the transport layer.)
+    pub fn drop_client<G>(&mut self, game: &mut G, c: ClientId)
+    where
+        G: for<'a> Game<Cx<'a, S>>,
+    {
+        let ci = usize::from(c.0);
+        if !self.clients.get(ci).is_some_and(|cl| cl.active) {
+            return;
+        }
+        let i = c.entity_index() as usize;
+        self.event(game, "dll.ClientDisconnect", Some(i), |g, cx| g.client_disconnect(cx, c));
         self.deliver_freed(game);
+        let cl = &mut self.clients[ci];
+        cl.active = false;
+        cl.cmd_clock = client::CmdClock::default();
+    }
+
+    /// `SV_RunGameFrame` (`sv_main.c:678-707`) for a dedicated server, which always simulates.
+    fn run_game_frame<G>(&mut self, game: &mut G) -> bool
+    where
+        G: for<'a> Game<Cx<'a, S>>,
+    {
+        self.simulating = true;
+        let sv_fps = self.settings.sv_fps;
+        if sv_fps != 0.0 {
+            let step = time::SimClock::fixed_step(sv_fps);
+            let mut n = 0u32;
+            while self.time_residual >= step {
+                self.frametime = step;
+                phys::physics(self, game);
+                self.deliver_freed(game);
+                self.time_residual -= step;
+                self.time += step;
+                n += 1;
+            }
+            n != 0
+        } else {
+            phys::physics(self, game);
+            self.time += self.frametime;
+            self.deliver_freed(game);
+            true
+        }
+    }
+
+    /// `SV_PrepWorldFrame` (`sv_main.c:626-638`): `EF_MUZZLEFLASH` and `EF_NOINTERP` last one frame. (CS has no
+    /// `pfnPrepWorldFrame`.)
+    fn prep_world_frame(&mut self) {
+        for i in 1..self.num_entities {
+            if self.slots[i].free {
+                continue;
+            }
+            if let Some(r) = self.store.get_mut(i) {
+                let fx = r.effects();
+                if fx & (EF_MUZZLEFLASH | EF_NOINTERP) != 0 {
+                    r.set_effects(fx & !(EF_MUZZLEFLASH | EF_NOINTERP));
+                }
+            }
+        }
     }
 
     /// A client joins: `ClientConnect`, then `ClientPutInServer` (5b: no sign-on, the transport comes in 5c).
@@ -704,6 +915,9 @@ impl<S: EntityStore> Engine<S> {
         cl.active = true;
         cl.name = name.to_owned();
         cl.timebase = self.time;
+        // `SV_PutClientInServer` clears the command clock, `SV_Begin_f` starts it at host time.
+        cl.cmd_clock = client::CmdClock { connecttime: self.realtime, ..client::CmdClock::default() };
+        cl.lastcmd = csrs_game::UserCmd::default();
         // `SV_PutClientInServer` (`sv_client.c:1340-1360`): the edict cleared again, then the game told.
         self.init_edict(i);
         self.globals_time = self.time;

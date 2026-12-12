@@ -1017,6 +1017,24 @@ Two services, matching `pfnSetFatPVS`/`pfnSetFatPAS` and `pfnCheckVisibility`:
   size or model is followed by a relink, and the relink refreshes the leafs. `FOLLOW` takes its aiment's state when
   the aiment resolves (`aiment` is `Option<EntityId>`, so a stale aiment is the C "invalid edict" case).
 
+### 18.3 Time: host frames, simulation time and the game's clock [verified, source and measured]
+
+The 5a plan (section 14) had `tick(now, inbox)` with a fixed 100 Hz accumulator. Measurement corrected it: the
+dedicated C server runs variable-length frames, gated at `1/(sys_ticrate + 1)`, each as long as the host time
+that passed (`s4-results.md`, 5c-2). The native interface is therefore:
+- the **host** owns a `Clock` and a `time::HostTimer`, and calls `Engine::server_frame(game, frame, ...)` whenever
+  `poll(now)` returns a frame (or sleeps for `until_next(now)` first). A test or replay feeds a `ManualClock`, so
+  time is injectable and runs are deterministic;
+- the engine never reads a clock. Simulation time advances only by frame lengths, and host time is used only for
+  transport and the command clock;
+- the game's `time()` and `frame_time()` are C floats, as `globalvars_t` stores them.
+
+### 18.4 Client commands [verified, oracle]
+
+`Engine::client_move(game, client, &ClientMove, net_drop, incoming_sequence)` takes one decoded `clc_move` and
+applies `client::plan_move`. 22,044 commands of two real browser sessions are reproduced in order
+(`s4-results.md`, 5c-3). The netchan and the decoder stay in the S3 crates; the transport layer feeds this.
+
 ### 18.2 Validation carried to task 6 and S5: mixed native and C entity storage [requirement]
 
 Accepted as an explicit requirement on 2026-12-11. 17.5 shows only that the engine runs the same on two native

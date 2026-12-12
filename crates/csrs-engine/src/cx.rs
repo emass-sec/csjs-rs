@@ -257,11 +257,12 @@ impl<S: EntityStore> Context for Cx<'_, S> {
 
     // The game's clock is `globals->time`, not the engine's `sv.time`: see `Context::time`.
     #[allow(clippy::misnamed_getters)]
+    // `globalvars_t::time` and `::frametime` are C `float`s assigned from doubles: the game sees them rounded.
     fn time(&self) -> f64 {
-        self.e.globals_time
+        f64::from(self.e.globals_time as f32)
     }
     fn frame_time(&self) -> f64 {
-        self.e.globals_frametime
+        f64::from(self.e.globals_frametime as f32)
     }
     fn random_long(&mut self, lo: i32, hi: i32) -> i32 {
         self.e.rng.random_long(lo, hi)

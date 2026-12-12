@@ -301,6 +301,11 @@ where
     if !e.clients.get(usize::from(c.0)).is_some_and(|cl| cl.active) || !e.in_use(i) {
         return;
     }
+    // The speed-hack gate (`sv_pmove.c:891-906`): a refused command only adds to the client's command clock.
+    let realtime = e.realtime;
+    if !e.clients[usize::from(c.0)].cmd_clock.admit(cmd.msec, realtime) {
+        return;
+    }
     if cmd.msec > 50 {
         let half = UserCmd { msec: cmd.msec / 2, ..*cmd };
         run_cmd(e, game, c, &half, seed);
@@ -316,6 +321,7 @@ where
     let timebase = {
         let cl = &mut e.clients[usize::from(c.0)];
         cl.timebase += ft;
+        cl.cmd_clock.cmdtime += ft;
         cl.timebase
     };
     // PM_CheckMovingGround (`sv_pmove.c:494-512`).
