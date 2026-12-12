@@ -16,5 +16,11 @@ csrs-pmove = { path = "../csrs-pmove" }
 csrs-pmove-world = { path = "../csrs-pmove-world" }
 
 [dev-dependencies]
+# tests/net.rs (S4 task 5c): a scripted client on S3's client-side crates.
+csrs-bitio = { path = "../csrs-bitio" }
+csrs-delta = { path = "../csrs-delta" }
+csrs-msg = { path = "../csrs-msg" }
+csrs-netchan = { path = "../csrs-netchan" }
+csrs-signon = { path = "../csrs-signon" }
 csrs-engine = { path = "../csrs-engine" }
 csrs-bsp = { path = "../csrs-bsp", features = ["testkit"] }

@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! S4 task 5c: one scripted client over the in-memory transport. The client side is S3's: its sign-on machine
+//! (`csrs_signon::client`), a client netchan and the `svc` decoder. It asks for a challenge, connects, signs on
+//! (`new`, `sendres`, `spawn`, `begin`) and sends moves; the server is `csrs_engine::net::NetServer` over the engine.
+
+mod common;
+
+use common::{engine, map, FnGame};
+use csrs_bitio::{BitReader, BitWriter};
+use csrs_delta::{NoEncoder, Tables};
+use csrs_engine::client::usercmd_to_bytes;
+use csrs_engine::net::{MemoryTransport, NetServer, Peer};
+use csrs_engine::time::{Clock, HostTimer, ManualClock};
+use csrs_game::{ClientId, UserCmd};
+use csrs_msg::client::ClientState;
+use csrs_msg::{clc, Text};
+use csrs_netchan::chan::{BlockSizes, Config as ChanConfig, Netchan, Sock, DEFAULT_SEQUENCE_WINDOW};
+use csrs_netchan::packet::{self, Class};
+use csrs_netchan::random::Scripted;
+use csrs_signon::client::{Client, Config, Local, Out, SignonEvent};
+use csrs_signon::oob::ServerOob;
+use csrs_signon::server::Slot;
+
+const DELTA_LST: &[u8] = include_bytes!("../../csrs-delta/tests/fixtures/synthetic-delta.lst");
+
+struct Scripted_ {
+    signon: Client,
+    chan: Option<Netchan>,
+    cl: ClientState,
+    sent: Vec<String>,
+    moves_out: u32,
+}
+
+#[test]
+fn a_scripted_client_connects_signs_on_and_its_moves_run() {
+    let tables = Tables::from_delta_lst(DELTA_LST).expect("fixture tables");
+    let mut e = engine(2);
+    let mut g = FnGame::new();
+    e.load_map(&mut g, "synth", &map(r#"{ "classname" "worldspawn" }"#)).unwrap();
+    let mut net = NetServer::new(tables.clone(), 2);
+    let mut tr = MemoryTransport::default();
+    let peer = Peer { id: 1, addr: [10, 0, 0, 7] };
+    let mut clock = ManualClock(100.0);
+    let mut timer = HostTimer::new(clock.now(), 100.0);
+    let mut c = Scripted_ {
+        signon: Client::new(Config {
+            ident: "\\d\\5\\v\\0.21\\b\\0\\o\\linux\\a\\i386".into(),
+            qport: 4321,
+            userinfo: "\\name\\scripted".into(),
+            test_bandwidth: false,
+            require_challenge_echo: false,
+        }),
+        chan: None,
+        cl: ClientState::new(),
+        sent: Vec::new(),
+        moves_out: 0,
+    };
+    let mut rng = Scripted::new(&[7, 7, 7, 7]);
+    let mut outs = c.signon.start(&mut rng);
+    let local = Local { map_crc: None, missing_resources: false };
+    for _frame in 0..400 {
+        // The client's outputs.
+        let mut reliable: Vec<u8> = Vec::new();
+        let mut rbits = BitWriter::new(1 << 14);
+        for o in outs.drain(..) {
+            match o {
+                Out::Oob(m) => tr.inbox.push_back((peer, m.encode().expect("sendable"))),
+                Out::SetupNetchan { cookie } => {
+                    let cfg = ChanConfig { sock: Sock::Client, qport: 4321, use_lzss: true, use_cookie: cookie.is_some(), local: false, sequence_window: DEFAULT_SEQUENCE_WINDOW };
+                    let mut ch = Netchan::setup(cfg, &mut Scripted::new(&[]));
+                    if let Some(k) = cookie {
+                        ch.set_cookie(k);
+                    }
+                    c.chan = Some(ch);
+                }
+                Out::StringCmd(s) => {
+                    c.sent.push(s.trim().to_owned());
+                    clc::write(&mut rbits, &tables, &clc::Clc::StringCmd(Text::new(s.as_bytes())));
+                }
+                Out::Spawn { servercount, .. } => {
+                    let s = format!("spawn {servercount}");
+                    c.sent.push(s.clone());
+                    clc::write(&mut rbits, &tables, &clc::Clc::StringCmd(Text::new(s.as_bytes())));
+                }
+                Out::ClearNetchan | Out::Disconnect => {}
+            }
+        }
+        let n = rbits.pos();
+        if n > 0 {
+            reliable = rbits.finish();
+            reliable.truncate(n.div_ceil(8));
+        }
+        if let Some(ch) = c.chan.as_mut() {
+            if !reliable.is_empty() {
+                ch.message().write_bytes(&reliable);
+            }
+            // Once spawned, a move every frame in an unreliable-only packet (so the move is byte-aligned for the
+            // checksum, as `CL_WritePacket` computes it over its own buffer).
+            let spawned = matches!(net.slot(ClientId(0)), Some(Slot::Spawned));
+            let sizes = BlockSizes { frag: 1400, split: 0, unreliable: 1400 };
+            let d = if spawned && reliable.is_empty() && ch.reliable_length == 0 {
+                c.moves_out += 1;
+                let cmd = UserCmd { msec: 10, forwardmove: c.moves_out as f32, ..UserCmd::default() };
+                let mut w = BitWriter::new(512);
+                w.write_byte(i32::from(clc::MOVE));
+                for b in [0u8, 0, 0, 1] {
+                    w.write_byte(i32::from(b));
+                }
+                csrs_delta::codec::write_usercmd(&mut w, &tables, &mut NoEncoder, &[0u8; 52], &usercmd_to_bytes(&cmd)).unwrap();
+                let nb = w.pos();
+                let mut b = w.finish();
+                b.truncate(nb.div_ceil(8));
+                // `CL_WritePacket` (`cl_main.c:971-1001`): CRC over the whole bytes after the checksum byte
+                // (`MSG_GetRealBytesWritten` is unpadded), keyed by the outgoing sequence before transmit.
+                b[1] = clc::block_sequence_crc(&b[2..nb / 8], ch.outgoing_sequence as i32);
+                ch.transmit(&b, b.len() * 8, sizes)
+            } else {
+                ch.transmit(&[], 0, sizes)
+            };
+            if let Some(d) = d {
+                tr.inbox.push_back((peer, d));
+            }
+        }
+        // One server frame.
+        clock.advance(0.0100);
+        if let Some(f) = timer.poll(clock.now()) {
+            net.frame(&mut e, &mut g, &mut tr, f);
+        }
+        // The server's datagrams to the client.
+        for (_, d) in std::mem::take(&mut tr.outbox) {
+            if packet::classify(&d) == Class::OutOfBand {
+                if let Some(m) = ServerOob::parse(&d) {
+                    outs.extend(c.signon.on_oob(&m, d.len(), &mut rng));
+                }
+                continue;
+            }
+            let Some(ch) = c.chan.as_mut() else { continue };
+            let Ok(a) = ch.process(&d) else { continue };
+            let mut bufs = Vec::new();
+            if let Some(m) = a.message {
+                bufs.push((m.data, m.start_bit, m.end_bit));
+            }
+            while let Some(Ok(asm)) = ch.copy_normal_fragments() {
+                let nb = asm.data.len() * 8;
+                bufs.push((asm.data, 0, nb));
+            }
+            for (data, s, end) in bufs {
+                c.cl.begin(ch.incoming_sequence);
+                let mut r = BitReader::with_bits(&data, end);
+                r.seek(s).unwrap();
+                let (msgs, _, _) = c.cl.read_all(&mut r);
+                for m in msgs {
+                    if let Some(ev) = SignonEvent::from_svc(&m.msg) {
+                        outs.extend(c.signon.on_svc(&ev, &local));
+                    }
+                }
+            }
+        }
+        if c.moves_out >= 20 {
+            break;
+        }
+    }
+    assert_eq!(c.sent.iter().map(String::as_str).take(4).collect::<Vec<_>>(), ["new", "sendres 1", "spawn 1", "begin"], "{:?}", c.sent);
+    assert_eq!(net.slot(ClientId(0)), Some(&Slot::Spawned));
+    let logged: Vec<&String> = g.log.iter().filter(|l| l.starts_with("cmd 0")).collect();
+    // Every move sent ran once, in order, with the netchan's sequence as its seed.
+    assert!(logged.len() >= 19, "{logged:?}");
+    for (k, l) in logged.iter().enumerate() {
+        assert!(l.contains(&format!("fwd {} ", k + 1)), "{k}: {l}");
+    }
+    assert_eq!(net.dropped_packets, 0);
+}

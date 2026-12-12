@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Entity physics (`engine/server/sv_phys.c`), ported for the move types of this slice: `NONE`, `NOCLIP`, the
-//! toss family (`TOSS`, `BOUNCE`, `FLY`, `FLYMISSILE`, `BOUNCEMISSILE`) and `PUSH`, with their thinks, touches
-//! and blocks, and trigger touches through the area tree (`SV_TouchLinks`, `sv_world.c:499-579`).
+//! Entity physics (`engine/server/sv_phys.c`), every move type the engine runs: `NONE`, `NOCLIP`, the toss family
+//! (`TOSS`, `BOUNCE`, `FLY`, `FLYMISSILE`, `BOUNCEMISSILE`), `PUSH`, and since task 5c `FOLLOW`, `COMPOUND`, `STEP` and
+//! `PUSHSTEP`, with their thinks, touches and blocks, and trigger touches through the area tree (`SV_TouchLinks`,
+//! `sv_world.c:499-579`). `WALK` is the players' and runs through `PM_Move`, never here.
+//!
+//! One deviation by design: `FOLLOW` and `COMPOUND` reach their parent through `aiment`, a handle. When the parent
+//! was freed and its slot reused, C follows the new occupant (`SV_IsValidEdict` checks only `free`); here the stale
+//! handle does not resolve, and the entity falls back to `MOVETYPE_NONE` as C does for a freed parent.
 //!
 //! Single precision in the C operation order, as everywhere else. Every game call goes through
 //! [`Engine::event`], and after each one the engine re-checks the slot it was working on (rule R6): the game may
@@ -9,7 +14,7 @@
 
 use csrs_game::{EntFlags, EntityStore, Game, MoveType, Record, Solid, TraceResult, Vec3};
 use csrs_world::consts::contents;
-use csrs_world::math::{matrix_from_entity, matrix_itransform, matrix_transform};
+use csrs_world::math::{matrix_concat, matrix_from_entity, matrix_invert_simple, matrix_itransform, matrix_to_entity, matrix_transform};
 use csrs_world::ModelRef;
 
 use crate::view::StoreView;
@@ -105,11 +110,11 @@ where
         MoveType::NOCLIP => physics_noclip(e, game, i),
         MoveType::FLY | MoveType::TOSS | MoveType::BOUNCE | MoveType::FLYMISSILE | MoveType::BOUNCEMISSILE => physics_toss(e, game, i),
         MoveType::PUSH => physics_pusher(e, game, i),
-        MoveType::WALK => e.messages.push(format!("SV_Physics: bad movetype {} on entity {i}", mt.0)),
-        _ => {
-            // FOLLOW, STEP, PUSHSTEP, COMPOUND: not in this slice (5c). The C engine would move the entity.
-            e.messages.push(format!("SV_Physics: movetype {} not implemented (entity {i})", mt.0));
-        }
+        MoveType::FOLLOW => physics_follow(e, game, i),
+        MoveType::COMPOUND => physics_compound(e, game, i),
+        MoveType::STEP | MoveType::PUSHSTEP => physics_step(e, game, i),
+        // `SV_Physics_Entity`'s default (`sv_phys.c:1746-1748`): WALK and unknown values.
+        _ => e.messages.push(format!("SV_Physics: bad movetype {} on entity {i}", mt.0)),
     }
     if e.state == State::Active && e.in_use(i) && e.rec(i).flags().contains(EntFlags::KILLME) {
         e.free_edict(i, true);
@@ -945,4 +950,456 @@ where
             g.think(cx, id)
         });
     }
+}
+
+/// The parent `FOLLOW` and `COMPOUND` read: `aiment` when it resolves to a slot in use (`SV_IsValidEdict`).
+fn parent_of<S: EntityStore>(e: &Engine<S>, i: usize) -> Option<usize> {
+    e.rec(i).aiment().and_then(|a| e.resolve(a)).filter(|&p| e.in_use(p))
+}
+
+/// `SV_Physics_Follow` (`sv_phys.c:1197-1216`): think, then take the parent's origin plus `v_angle` (used as an
+/// offset) and the parent's angles, and relink with touches.
+fn physics_follow<S, G>(e: &mut Engine<S>, game: &mut G, i: usize)
+where
+    S: EntityStore,
+    G: for<'a> Game<Cx<'a, S>>,
+{
+    if !run_think(e, game, i) {
+        return;
+    }
+    let Some(p) = parent_of(e, i) else {
+        e.rec_mut(i).set_movetype(MoveType::NONE);
+        return;
+    };
+    let (po, pa) = (e.rec(p).origin(), e.rec(p).angles());
+    let r = e.rec_mut(i);
+    let off = r.v_angle();
+    r.set_origin([po[0] + off[0], po[1] + off[1], po[2] + off[2]]);
+    r.set_angles(pa);
+    e.link_touch(game, i);
+}
+
+/// `SV_Physics_Compound` (`sv_phys.c:1225-1295`): glue to a `PUSH` or `PUSHSTEP` parent. The child keeps the parent's
+/// last origin in `oldorigin` and last angles in `avelocity`; when the parent moved, the child is carried by the
+/// parent's motion (old parent frame inverted, then the new one applied). Without `ENGINE_COMPENSATE_QUAKE_BUG` the
+/// child's pitch is inverted around the transform, as in Quake.
+fn physics_compound<S, G>(e: &mut Engine<S>, game: &mut G, i: usize)
+where
+    S: EntityStore,
+    G: for<'a> Game<Cx<'a, S>>,
+{
+    if !run_think(e, game, i) {
+        return;
+    }
+    let Some(p) = parent_of(e, i) else {
+        e.rec_mut(i).set_movetype(MoveType::NONE);
+        return;
+    };
+    if e.rec(i).solid() != Solid::TRIGGER {
+        e.rec_mut(i).set_solid(Solid::NOT);
+    }
+    if !matches!(e.rec(p).movetype(), MoveType::PUSH | MoveType::PUSHSTEP) {
+        return;
+    }
+    let (po, pa) = (e.rec(p).origin(), e.rec(p).angles());
+    let ft = e.frametime as f32;
+    let compensate = e.settings.features.compensate_quake_bug;
+    let r = e.rec_mut(i);
+    if r.ltime() == 0.0 {
+        r.set_oldorigin(po);
+        r.set_avelocity(pa);
+        r.set_ltime(ft);
+        return;
+    }
+    if po != r.oldorigin() || pa != r.avelocity() {
+        let start = matrix_invert_simple(&matrix_from_entity(r.avelocity(), r.oldorigin(), 1.0));
+        let end = matrix_from_entity(pa, po, 1.0);
+        let mut ang = r.angles();
+        if !compensate {
+            ang[0] = -ang[0];
+        }
+        let child = matrix_from_entity(ang, r.origin(), 1.0);
+        let moved = matrix_concat(&end, &matrix_concat(&start, &child));
+        let (mut ang, org) = matrix_to_entity(&moved);
+        if !compensate {
+            ang[0] = -ang[0];
+        }
+        r.set_angles(ang);
+        r.set_origin(org);
+    }
+    if e.rec(i).solid() == Solid::NOT {
+        e.link_no_touch(i);
+    } else {
+        e.link_touch(game, i);
+    }
+    if !e.in_use(i) {
+        return;
+    }
+    let r = e.rec_mut(i);
+    r.set_oldorigin(po);
+    r.set_avelocity(pa);
+}
+
+/// `SV_CheckMover` (`sv_phys.c:502-516`): standing on a `PUSH` entity that moves or turns.
+fn check_mover<S: EntityStore>(e: &Engine<S>, i: usize) -> bool {
+    let Some(g) = e.rec(i).groundentity().and_then(|g| e.resolve(g)).filter(|&g| e.in_use(g)) else { return false };
+    let r = e.rec(g);
+    r.movetype() == MoveType::PUSH && !(is_null(r.velocity()) && is_null(r.avelocity()))
+}
+
+/// `SV_RecursiveWaterLevel` (`sv_phys.c:379-391`): bisects five times for the water surface.
+fn recursive_water_level<S: EntityStore>(e: &mut Engine<S>, origin: Vec3, mut out: f32, mut inn: f32) -> f32 {
+    let mut count = 0;
+    loop {
+        let offset = ((out - inn) * 0.5) + inn;
+        count += 1;
+        if count > 5 {
+            return offset;
+        }
+        let (c, _) = point_contents(e, [origin[0], origin[1], origin[2] + offset]);
+        if c == contents::WATER {
+            inn = offset;
+        } else {
+            out = offset;
+        }
+    }
+}
+
+/// `SV_Submerged` (`sv_phys.c:400-428`): how deep the entity is, for `FL_FLOAT` buoyancy.
+fn submerged<S: EntityStore>(e: &mut Engine<S>, i: usize) -> f32 {
+    let r = e.rec(i);
+    let (lo, hi, mins, maxs, wl) = (r.absmin(), r.absmax(), r.mins(), r.maxs(), r.waterlevel());
+    let center = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, (lo[2] + hi[2]) * 0.5];
+    let start = lo[2] - center[2];
+    match wl {
+        1 => recursive_water_level(e, center, 0.0, start) - start,
+        2 | 3 => {
+            if wl == 3 {
+                let (c, _) = point_contents(e, [center[0], center[1], hi[2]]);
+                if c == contents::WATER {
+                    return maxs[2] - mins[2];
+                }
+            }
+            recursive_water_level(e, center, hi[2] - center[2], 0.0) - start
+        }
+        _ => 0.0,
+    }
+}
+
+/// `SV_CheckBottom` (`sv_move.c:34-104`) with `MOVE_NORMAL`: false when part of the bottom hangs over an edge that is
+/// not a staircase.
+fn check_bottom<S: EntityStore>(e: &mut Engine<S>, i: usize) -> bool {
+    let r = e.rec(i);
+    let monsterclip = r.flags().contains(EntFlags::MONSTERCLIP);
+    let (o, mn, mx) = (r.origin(), r.mins(), r.maxs());
+    let mins = [o[0] + mn[0], o[1] + mn[1], o[2] + mn[2]];
+    let maxs = [o[0] + mx[0], o[1] + mx[1], o[2] + mx[2]];
+    let step = e.settings.movevars.stepsize;
+    let corner = |x: bool, y: bool, z: f32| [if x { maxs[0] } else { mins[0] }, if y { maxs[1] } else { mins[1] }, z];
+    let mut all_solid = true;
+    'quick: for x in [false, true] {
+        for y in [false, true] {
+            if point_contents(e, corner(x, y, mins[2] - 1.0)).0 != contents::SOLID {
+                all_solid = false;
+                break 'quick;
+            }
+        }
+    }
+    if all_solid {
+        return true;
+    }
+    let mut start = [(mins[0] + maxs[0]) * 0.5, (mins[1] + maxs[1]) * 0.5, mins[2]];
+    if !e.settings.features.quake_compatible {
+        start[2] += step;
+    }
+    let mut stop = [start[0], start[1], start[2] - 2.0 * step];
+    let t = sv_move(e, start, [0.0; 3], [0.0; 3], stop, MOVE_NOMONSTERS, i, monsterclip);
+    if t.fraction == 1.0 {
+        return false;
+    }
+    let mid = t.endpos[2];
+    let mut bottom = mid;
+    for x in [false, true] {
+        for y in [false, true] {
+            let c = corner(x, y, start[2]);
+            start = c;
+            stop = [c[0], c[1], stop[2]];
+            let t = sv_move(e, start, [0.0; 3], [0.0; 3], stop, MOVE_NOMONSTERS, i, monsterclip);
+            if t.fraction != 1.0 && t.endpos[2] > bottom {
+                bottom = t.endpos[2];
+            }
+            if t.fraction == 1.0 || mid - t.endpos[2] > step {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// `SV_WaterMove` (`sv_move.c:106-200`): drowning and damage clocks, entering and leaving water (one random draw
+/// for the sound each time), and water drag on the velocity.
+fn water_move<S: EntityStore>(e: &mut Engine<S>, i: usize) {
+    let time = e.time;
+    let ft = e.frametime as f32;
+    let r = e.rec(i);
+    if r.movetype() == MoveType::NOCLIP {
+        e.rec_mut(i).set_air_finished((time + 12.0) as f32);
+        return;
+    }
+    if r.flags().contains(EntFlags::MONSTER) && r.health() <= 0.0 {
+        return;
+    }
+    let drownlevel: f32 = if r.deadflag() == 0 { 3.0 } else { 1.0 };
+    let (waterlevel, watertype, flags) = (r.waterlevel(), r.watertype(), r.flags());
+    let r = e.rec_mut(i);
+    if !flags.intersects(EntFlags::IMMUNE_WATER | EntFlags::GODMODE) {
+        if (flags.contains(EntFlags::SWIM) && waterlevel as f32 > drownlevel) || waterlevel as f32 <= drownlevel {
+            if f64::from(r.air_finished()) > time && f64::from(r.pain_finished()) > time {
+                r.set_dmg(r.dmg() + 2.0);
+                if r.dmg() < 15.0 {
+                    r.set_dmg(10.0);
+                }
+                r.set_pain_finished((time + 1.0) as f32);
+            }
+        } else {
+            r.set_air_finished((time + 12.0) as f32);
+            r.set_dmg(2.0);
+        }
+    }
+    if waterlevel == 0 {
+        if flags.contains(EntFlags::INWATER) {
+            e.entity_water_sound(i, false);
+            e.rec_mut(i).set_flags(flags.without(EntFlags::INWATER));
+        }
+        e.rec_mut(i).set_air_finished((time + 12.0) as f32);
+        return;
+    }
+    if watertype == contents::LAVA {
+        if !flags.intersects(EntFlags::IMMUNE_LAVA | EntFlags::GODMODE) && f64::from(r.dmgtime()) < time {
+            let d = if f64::from(r.radsuit_finished()) < time { time + 0.2 } else { time + 1.0 };
+            r.set_dmgtime(d as f32);
+        }
+    } else if watertype == contents::SLIME && !flags.intersects(EntFlags::IMMUNE_SLIME | EntFlags::GODMODE) && f64::from(r.dmgtime()) < time && f64::from(r.radsuit_finished()) < time {
+        r.set_dmgtime((time + 1.0) as f32);
+    }
+    if !flags.contains(EntFlags::INWATER) {
+        if watertype == contents::WATER {
+            e.entity_water_sound(i, true);
+        }
+        let r = e.rec_mut(i);
+        r.set_flags(flags | EntFlags::INWATER);
+        r.set_dmgtime(0.0);
+    }
+    if !flags.contains(EntFlags::WATERJUMP) {
+        let r = e.rec_mut(i);
+        let s = r.waterlevel() as f32 * -0.8 * ft;
+        r.set_velocity(vec_ma(r.velocity(), s, r.velocity()));
+    }
+}
+
+/// `SV_FlyMove` (`sv_phys.c:567-701`): the sliding move with up to four clip planes. Returns the blocked flags
+/// (1 floor, 2 wall or step, 4 dead stop).
+fn fly_move<S, G>(e: &mut Engine<S>, game: &mut G, i: usize, time: f32) -> i32
+where
+    S: EntityStore,
+    G: for<'a> Game<Cx<'a, S>>,
+{
+    const MAX_CLIP_PLANES: usize = 5;
+    let monsterclip = e.rec(i).flags().contains(EntFlags::MONSTERCLIP);
+    let mut blocked = 0;
+    let mut original = e.rec(i).velocity();
+    let primal = original;
+    let mut planes: Vec<Vec3> = Vec::with_capacity(MAX_CLIP_PLANES);
+    let mut all_fraction = 0.0f32;
+    let mut time_left = time;
+    let dot = |a: Vec3, b: Vec3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    for _ in 0..MAX_CLIP_PLANES - 1 {
+        let r = e.rec(i);
+        let v = r.velocity();
+        if is_null(v) {
+            break;
+        }
+        let (o, mn, mx) = (r.origin(), r.mins(), r.maxs());
+        let end = vec_ma(o, time_left, v);
+        let t = sv_move(e, o, mn, mx, end, MOVE_NORMAL, i, monsterclip);
+        all_fraction += t.fraction;
+        if t.allsolid {
+            e.rec_mut(i).set_velocity([0.0; 3]);
+            return 4;
+        }
+        if t.fraction > 0.0 {
+            e.rec_mut(i).set_origin(t.endpos);
+            original = e.rec(i).velocity();
+            planes.clear();
+        }
+        if t.fraction == 1.0 {
+            break;
+        }
+        let Some(hit) = t.ent.map(|h| h as usize).filter(|&h| e.in_use(h)) else { break };
+        if t.plane.normal[2] > 0.7 {
+            blocked |= 1;
+            let hr = e.rec(hit);
+            if matches!(hr.solid(), Solid::BSP | Solid::SLIDEBOX) || hr.movetype() == MoveType::PUSHSTEP || hr.flags().contains(EntFlags::CLIENT) {
+                let gid = e.id_of(hit);
+                let r = e.rec_mut(i);
+                r.set_flags(r.flags() | EntFlags::ONGROUND);
+                r.set_groundentity(Some(gid));
+            }
+        }
+        if t.plane.normal[2] == 0.0 {
+            blocked |= 2;
+        }
+        let tr = trace_result(e, &t);
+        impact(e, game, i, hit, &tr);
+        if !e.in_use(i) {
+            break;
+        }
+        time_left -= time_left * t.fraction;
+        if planes.len() >= MAX_CLIP_PLANES {
+            e.rec_mut(i).set_velocity([0.0; 3]);
+            break;
+        }
+        planes.push(t.plane.normal);
+        let mut along = None;
+        for (k, p) in planes.iter().enumerate() {
+            let nv = clip_velocity(original, *p, 1.0);
+            if planes.iter().enumerate().all(|(j, q)| j == k || dot(nv, *q) >= 0.0) {
+                along = Some(nv);
+                break;
+            }
+        }
+        let v = match along {
+            Some(nv) => nv,
+            None => {
+                if planes.len() != 2 {
+                    e.rec_mut(i).set_velocity([0.0; 3]);
+                    break;
+                }
+                let (a, b) = (planes[0], planes[1]);
+                let dir = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+                let d = dot(dir, e.rec(i).velocity());
+                [dir[0] * d, dir[1] * d, dir[2] * d]
+            }
+        };
+        e.rec_mut(i).set_velocity(v);
+        if dot(v, primal) <= 0.0 {
+            e.rec_mut(i).set_velocity([0.0; 3]);
+            break;
+        }
+    }
+    if all_fraction == 0.0 && e.in_use(i) {
+        e.rec_mut(i).set_velocity([0.0; 3]);
+    }
+    blocked
+}
+
+/// `SV_Physics_Step` (`sv_phys.c:1555-1680`), for `STEP` and `PUSHSTEP`: monsters and pushables fall freely when not
+/// on the ground; on the ground (or on a moving platform) they slide with friction; then think.
+fn physics_step<S, G>(e: &mut Engine<S>, game: &mut G, i: usize)
+where
+    S: EntityStore,
+    G: for<'a> Game<Cx<'a, S>>,
+{
+    water_move(e, i);
+    check_velocity(e, i);
+    let wasonground = e.rec(i).flags().contains(EntFlags::ONGROUND);
+    let wasonmover = check_mover(e, i);
+    let inwater = check_water(e, i);
+    let ft = e.frametime as f32;
+    let r = e.rec(i);
+    if r.flags().contains(EntFlags::FLOAT) && r.waterlevel() > 0 {
+        let buoyancy = submerged(e, i) * e.rec(i).skin() as f32 * ft;
+        add_gravity(e, i);
+        let r = e.rec_mut(i);
+        let mut v = r.velocity();
+        v[2] += buoyancy;
+        r.set_velocity(v);
+    }
+    let flags = e.rec(i).flags();
+    if !wasonground && !flags.contains(EntFlags::FLY) && (!flags.contains(EntFlags::SWIM) || e.rec(i).waterlevel() <= 0) && !inwater {
+        add_gravity(e, i);
+    }
+    let r = e.rec(i);
+    if !is_null(r.velocity()) || !is_null(r.basevelocity()) {
+        let r = e.rec_mut(i);
+        r.set_flags(r.flags().without(EntFlags::ONGROUND));
+        if (wasonground || wasonmover) && (e.rec(i).health() > 0.0 || check_bottom(e, i)) {
+            let (svfriction, stopspeed) = (e.settings.friction, e.settings.stopspeed);
+            let r = e.rec_mut(i);
+            let mut v = r.velocity();
+            let speed = (v[0] * v[0] + v[1] * v[1]).sqrt();
+            if speed != 0.0 {
+                let mut friction = svfriction * r.friction();
+                r.set_friction(1.0);
+                if wasonmover {
+                    friction *= 0.5;
+                }
+                let control = if speed < stopspeed { stopspeed } else { speed };
+                let mut newspeed = speed - (ft * control * friction);
+                if newspeed < 0.0 {
+                    newspeed = 0.0;
+                }
+                newspeed /= speed;
+                v[0] *= newspeed;
+                v[1] *= newspeed;
+                r.set_velocity(v);
+            }
+        }
+        let r = e.rec_mut(i);
+        let (v, bv) = (r.velocity(), r.basevelocity());
+        r.set_velocity([v[0] + bv[0], v[1] + bv[1], v[2] + bv[2]]);
+        check_velocity(e, i);
+        fly_move(e, game, i, ft);
+        if !e.in_use(i) {
+            return;
+        }
+        check_velocity(e, i);
+        let r = e.rec_mut(i);
+        let (v, bv) = (r.velocity(), r.basevelocity());
+        r.set_velocity([v[0] - bv[0], v[1] - bv[1], v[2] - bv[2]]);
+        check_velocity(e, i);
+        let r = e.rec(i);
+        let (o, mn, mx) = (r.origin(), r.mins(), r.maxs());
+        let mins = [o[0] + mn[0], o[1] + mn[1], o[2] + mn[2]];
+        let maxs = [o[0] + mx[0], o[1] + mx[1], o[2] + mx[2]];
+        'corners: for x in [false, true] {
+            if e.rec(i).flags().contains(EntFlags::ONGROUND) {
+                break;
+            }
+            for y in [false, true] {
+                let point = [if x { maxs[0] } else { mins[0] }, if y { maxs[1] } else { mins[1] }, mins[2] - 1.0];
+                let t = sv_move(e, point, [0.0; 3], [0.0; 3], point, MOVE_NORMAL, i, false);
+                if t.startsolid {
+                    let gid = t.ent.map(|h| e.id_of(h as usize));
+                    let r = e.rec_mut(i);
+                    r.set_flags(r.flags() | EntFlags::ONGROUND);
+                    r.set_groundentity(gid);
+                    r.set_friction(1.0);
+                    continue 'corners;
+                }
+            }
+        }
+        e.link_touch(game, i);
+        if !e.in_use(i) {
+            return;
+        }
+    } else if e.force_retouch != 0.0 {
+        let r = e.rec(i);
+        let monsterclip = r.flags().contains(EntFlags::MONSTERCLIP);
+        let (o, mn, mx) = (r.origin(), r.mins(), r.maxs());
+        let t = sv_move(e, o, mn, mx, o, MOVE_NORMAL, i, monsterclip);
+        if t.fraction < 1.0 || t.startsolid {
+            if let Some(hit) = t.ent.map(|h| h as usize).filter(|&h| e.in_use(h)) {
+                let tr = trace_result(e, &t);
+                impact(e, game, i, hit, &tr);
+                if !e.in_use(i) {
+                    return;
+                }
+            }
+        }
+    }
+    if !run_think(e, game, i) {
+        return;
+    }
+    check_water_transition(e, i);
 }

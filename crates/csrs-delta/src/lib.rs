@@ -16,6 +16,7 @@
 //! peer depends on it) and what is an engine accident kept for parity. `docs/s3-results.md`
 //! (task 4) lists both. GoldSrc's protocol 48 paths (`Delta_*GSFields`) are out of scope.
 
+#![forbid(unsafe_code)]
 pub mod codec;
 pub mod encoders;
 pub mod field;

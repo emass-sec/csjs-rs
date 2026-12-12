@@ -129,6 +129,13 @@ record! {
     teleport_time / set_teleport_time: f32,
     /// `animtime`: clamped by the engine after a client's commands (`SV_ParseClientMove`).
     animtime / set_animtime: f32,
+    /// `oldorigin`: `MOVETYPE_COMPOUND` keeps the parent's last origin here (`sv_phys.c:1252-1294`).
+    oldorigin / set_oldorigin: Vec3,
+    /// The water and damage clocks `SV_WaterMove` keeps for `MOVETYPE_STEP` and `PUSHSTEP` (`sv_move.c:106-200`).
+    air_finished / set_air_finished: f32,
+    pain_finished / set_pain_finished: f32,
+    dmgtime / set_dmgtime: f32,
+    radsuit_finished / set_radsuit_finished: f32,
     owner / set_owner: Option<EntityId>,
     groundentity / set_groundentity: Option<EntityId>,
     aiment / set_aiment: Option<EntityId>,

@@ -521,6 +521,15 @@ impl<C: Context> Game<C> for Synth {
         self.spawn_crate(cx, add(o, [48.0, 0.0, 40.0]), MoveType::TOSS, v);
         let v = [cx.random_float(150.0, 250.0), cx.random_float(-30.0, 30.0), 300.0];
         self.spawn_crate(cx, add(o, [-48.0, 0.0, 40.0]), MoveType::BOUNCE, v);
+        // Task 5c: a stepping monster (falls, then slides with friction while alive) and a pushable that steps the
+        // same way, so the cross-target runs cover `SV_Physics_Step` and its water and ground checks.
+        if let Some(m) = self.spawn_crate(cx, add(o, [0.0, 48.0, 40.0]), MoveType::STEP, [60.0, 0.0, 0.0]) {
+            if let Some(r) = cx.ent_mut(m) {
+                r.set_health(20.0);
+                r.set_friction(1.0);
+            }
+        }
+        self.spawn_crate(cx, add(o, [0.0, -48.0, 40.0]), MoveType::PUSHSTEP, [0.0, -40.0, 0.0]);
         // A crate just ahead of the first sliding door, in its path.
         let door = self.ents.iter().flatten().find(|x| matches!(&x.class, Class::Door(d) if !d.rotating)).map(|x| x.id);
         if let Some(d) = door {
@@ -702,6 +711,19 @@ impl<C: Context> Game<C> for Synth {
         cx.set_size(e, [-16.0, -16.0, -36.0], [16.0, 16.0, 36.0]);
         cx.set_origin(e, add(o, [0.0, 0.0, 1.0]));
         self.insert(e, Class::Player);
+        // A carried weapon, attached the way ReGameDLL attaches one (`MOVETYPE_FOLLOW`, `aiment` the player, not
+        // drawn), so the cross-target runs cover `SV_Physics_Follow`.
+        if let Ok(w) = cx.create() {
+            let cls = cx.alloc_string("synth_weapon");
+            if let Some(r) = cx.ent_mut(w) {
+                r.set_classname(cls);
+                r.set_solid(Solid::NOT);
+                r.set_movetype(MoveType::FOLLOW);
+                r.set_aiment(Some(e));
+                r.set_effects(128);
+            }
+            self.insert(w, Class::Point);
+        }
     }
 
     fn player_move(&mut self, cx: &mut C, _c: ClientId, mv: &mut PlayerMoveState) {

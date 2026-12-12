@@ -1,6 +1,6 @@
 # STATUS (resume point)
 
-Updated: 2026-12-11, session 20 (task 5c in progress: part 1, PVS/PAS, done). **S4 in progress on `stage/s4` (D20, D21). S3
+Updated: 2026-12-11, session 20 (task 5c in progress: parts 1-6 done). **S4 in progress on `stage/s4` (D20, D21). S3
 accepted and closed; `stage/s3` merged into `main` (fast-forward, `13ef58e`).** S1 and S2 were closed and merged earlier
 (D18). Nothing pushed.
 
@@ -29,8 +29,19 @@ ABI, accepted the Miri fixes and asked to keep the failing case as a regression 
 - **RNG investigation** (5c-4): `rng_oracle --pm --where`. The single hidden draws are the movement code's own
   draws (now placed, so all values reproduce), and the 17 at start fit salts plus qport. 11 draws per joining fake
   player are still unexplained; six candidate sites are eliminated in the source.
-- **Next:** the transport trait with an in-memory backend, connection slots and sign-on, the remaining move types,
-  continuous movement replay.
+- **Part 5, transport and connection slots** (5c-5): a datagram `Transport` trait and an in-memory backend; MD5
+  challenges over 16 salts drawn at map load; S3's admission and sign-on machines; a netchan per slot with its first
+  sequence drawn from the engine's generator; `clc_move` into `client_move`; `SV_CheckTimeouts`. A scripted client
+  made only of S3's client code connects, signs on (`new`, `sendres`, `spawn`, `begin`) and its moves run in order.
+  The S3 crates now forbid `unsafe` code, so the engine's whole dependency tree does.
+  Fuzz target `net_server`: 104,212 runs, clean.
+- **Part 6, the remaining move types** (5c-6): `FOLLOW`, `COMPOUND`, `STEP`, `PUSHSTEP` ported whole. FOLLOW against
+  the C engine: 5,270 of 5,270 logged weapon relinks at their player's origin, bit for bit (`follow_oracle`). The others
+  are tested against the C rules; no recording contains them (task 6 compares hostages). The synthetic game now uses
+  all three, and x86_64, i686 and wasm32 still agree on every tick. Found: a hull whose head is the last clip node
+  is empty to the engine.
+- **Next:** the sign-on payload and per-frame snapshot (the browser client cannot join yet), continuous movement
+  replay.
 
 Session 19, S4 task 5b (you accepted 5a, approved G1-G8, approved Miri and a pinned nightly in a container, and asked
 for the first native slice with seven added requirements):

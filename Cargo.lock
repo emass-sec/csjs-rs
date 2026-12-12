@@ -92,8 +92,13 @@ dependencies = [
 name = "csrs-engine"
 version = "0.1.0"
 dependencies = [
+ "csrs-bitio",
  "csrs-bsp",
+ "csrs-delta",
  "csrs-game",
+ "csrs-msg",
+ "csrs-netchan",
+ "csrs-signon",
  "csrs-text",
  "csrs-world",
 ]
@@ -109,12 +114,17 @@ dependencies = [
 name = "csrs-game-synth"
 version = "0.1.0"
 dependencies = [
+ "csrs-bitio",
  "csrs-bsp",
+ "csrs-delta",
  "csrs-engine",
  "csrs-game",
  "csrs-math",
+ "csrs-msg",
+ "csrs-netchan",
  "csrs-pmove",
  "csrs-pmove-world",
+ "csrs-signon",
 ]
 
 [[package]]

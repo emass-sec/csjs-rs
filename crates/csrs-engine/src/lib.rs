@@ -29,6 +29,7 @@ mod resources;
 mod view;
 
 pub mod log;
+pub mod net;
 pub mod time;
 
 use csrs_bsp::LoadOptions;
@@ -159,6 +160,10 @@ pub struct SoundEvent {
 /// The default sound list's water groups (`common/sounds.c:306-323`; no `scripts/sounds.lst` in the game data).
 const PLAYER_WATER_ENTER: &[&str] = &["player/pl_wade1.wav"];
 const PLAYER_WATER_EXIT: &[&str] = &["player/pl_wade2.wav"];
+/// `EntityWaterEnter` and `EntityWaterExit` (`sounds.c:316-317`): `player/pl_wade%d.wav`, 1 to 4, both.
+const ENTITY_WATER: &[&str] = &["player/pl_wade1.wav", "player/pl_wade2.wav", "player/pl_wade3.wav", "player/pl_wade4.wav"];
+/// `CHAN_BODY`.
+const CHAN_BODY: i32 = 4;
 
 #[derive(Debug, Default)]
 pub(crate) struct Strings {
@@ -203,6 +208,12 @@ pub struct Engine<S: EntityStore> {
     pub(crate) simulating: bool,
     /// `host.realtime` of the current host frame: the transport clock, never read by the simulation.
     pub(crate) realtime: f64,
+    /// `svs.challenge_salt`, drawn at each map load (`sv_init.c:953-955`).
+    pub(crate) challenge_salt: [i32; 16],
+    /// `svs.spawncount`, incremented at each map load.
+    pub(crate) spawncount: i32,
+    /// The map's CRC as clients check it (`csrs_signon::map_crc`).
+    pub(crate) map_crc: u32,
     /// `SV_CheckCmdTimes`'s `static double lastreset`.
     pub(crate) cmd_times_reset: f64,
     /// `sv.paused`.
@@ -289,6 +300,9 @@ impl<S: EntityStore> Engine<S> {
             time_residual: 0.0,
             simulating: false,
             realtime: 0.0,
+            challenge_salt: [0; 16],
+            spawncount: 0,
+            map_crc: 0,
             cmd_times_reset: 0.0,
             paused: false,
             globals_time: 0.0,
@@ -613,6 +627,13 @@ impl<S: EntityStore> Engine<S> {
         G: for<'a> Game<Cx<'a, S>>,
     {
         self.deactivate(game);
+        // `SV_SpawnServer` (`sv_init.c:950-955`): a new spawn count (partly connected clients restart) and 16 challenge
+        // salts from the engine's generator, before the map is read.
+        self.spawncount += 1;
+        for i in 0..self.challenge_salt.len() {
+            self.challenge_salt[i] = self.rng.random_long(0, 0x7FFF_FFFE);
+        }
+        self.map_crc = csrs_signon::map_crc::for_game(Some(bsp), self.settings.max_clients > 1).unwrap_or(0);
         let hulls = csrs_bsp::PlayerHulls { mins: self.hulls.mins, maxs: self.hulls.maxs };
         let loaded = csrs_bsp::load(bsp, &LoadOptions { world: true, hulls, entities: None }).map_err(LoadError::Bsp)?;
         let lump = loaded.entity_text().to_vec();
@@ -747,9 +768,25 @@ impl<S: EntityStore> Engine<S> {
     where
         G: for<'a> Game<Cx<'a, S>>,
     {
+        if !self.frame_begin(host) {
+            return;
+        }
+        for (c, cmd, seed) in cmds {
+            pmove::run_cmd(self, game, *c, cmd, *seed);
+            self.deliver_freed(game);
+        }
+        if !self.frame_simulate(game) {
+            return;
+        }
+        self.frame_end();
+    }
+
+    /// The frame's start: host time taken, the simulation clock advanced or accumulated, the frame length published,
+    /// `SV_CheckCmdTimes`. `false` when no map is active (nothing else runs).
+    pub(crate) fn frame_begin(&mut self, host: time::HostFrame) -> bool {
         self.realtime = host.realtime;
         if self.state != State::Active {
-            return;
+            return false;
         }
         let sv_fps = self.settings.sv_fps;
         let mut clock = time::SimClock { time: self.time, frametime: self.frametime, residual: self.time_residual };
@@ -759,13 +796,19 @@ impl<S: EntityStore> Engine<S> {
         self.globals_frametime = self.frametime;
         self.settings.sv_fps = time::clamp_sv_fps(sv_fps);
         self.check_cmd_times();
-        for (c, cmd, seed) in cmds {
-            pmove::run_cmd(self, game, *c, cmd, *seed);
-            self.deliver_freed(game);
-        }
-        if !self.run_game_frame(game) {
-            return;
-        }
+        true
+    }
+
+    /// `SV_RunGameFrame`: `false` when no physics step ran (then nothing is sent and the frame ends).
+    pub(crate) fn frame_simulate<G>(&mut self, game: &mut G) -> bool
+    where
+        G: for<'a> Game<Cx<'a, S>>,
+    {
+        self.run_game_frame(game)
+    }
+
+    /// The frame's end after the network sent: `SV_PrepWorldFrame`.
+    pub(crate) fn frame_end(&mut self) {
         self.prep_world_frame();
     }
 
@@ -898,8 +941,19 @@ impl<S: EntityStore> Engine<S> {
         }
     }
 
-    /// A client joins: `ClientConnect`, then `ClientPutInServer` (5b: no sign-on, the transport comes in 5c).
+    /// A client joins at once: `ClientConnect`, then `ClientPutInServer` (fake clients and tests; a network
+    /// client goes through [`net::NetServer`], which calls the steps at their sign-on points).
     pub fn connect<G>(&mut self, game: &mut G, c: ClientId, name: &str) -> Result<EntityId, String>
+    where
+        G: for<'a> Game<Cx<'a, S>>,
+    {
+        self.client_connect(game, c, name)?;
+        self.put_in_server(game, c);
+        Ok(self.id_of(c.entity_index() as usize))
+    }
+
+    /// `SV_ConnectClient`'s game part: `ClientConnect`, which may refuse with a reason.
+    pub fn client_connect<G>(&mut self, game: &mut G, c: ClientId, name: &str) -> Result<(), String>
     where
         G: for<'a> Game<Cx<'a, S>>,
     {
@@ -911,20 +965,62 @@ impl<S: EntityStore> Engine<S> {
             self.init_edict(i);
         }
         self.event(game, "dll.ClientConnect", Some(i), |g, cx| g.client_connect(cx, c, name))?;
-        let cl = &mut self.clients[usize::from(c.0)];
+        self.clients[usize::from(c.0)].name = name.to_owned();
+        Ok(())
+    }
+
+    /// `SV_PutClientInServer` (`sv_client.c:1340-1385`), at `spawn`: the edict cleared again, the client's clocks
+    /// reset, then `ClientPutInServer`.
+    pub fn put_in_server<G>(&mut self, game: &mut G, c: ClientId)
+    where
+        G: for<'a> Game<Cx<'a, S>>,
+    {
+        let i = c.entity_index() as usize;
+        let Some(cl) = self.clients.get_mut(usize::from(c.0)) else { return };
         cl.active = true;
-        cl.name = name.to_owned();
         cl.timebase = self.time;
-        // `SV_PutClientInServer` clears the command clock, `SV_Begin_f` starts it at host time.
         cl.cmd_clock = client::CmdClock { connecttime: self.realtime, ..client::CmdClock::default() };
         cl.lastcmd = csrs_game::UserCmd::default();
-        // `SV_PutClientInServer` (`sv_client.c:1340-1360`): the edict cleared again, then the game told.
         self.init_edict(i);
         self.globals_time = self.time;
         self.event(game, "dll.ClientPutInServer", Some(i), |g, cx| g.client_put_in_server(cx, c));
-        Ok(self.id_of(i))
     }
 
+    /// `SV_Begin_f` (`sv_client.c:2175-2193`): the command clock starts at host time, and this fork runs
+    /// `PlayerPreThink` once so the game advances its joining state without waiting for a move.
+    pub fn begin<G>(&mut self, game: &mut G, c: ClientId)
+    where
+        G: for<'a> Game<Cx<'a, S>>,
+    {
+        let i = c.entity_index() as usize;
+        let Some(cl) = self.clients.get_mut(usize::from(c.0)) else { return };
+        cl.cmd_clock.connecttime = self.realtime;
+        if self.in_use(i) {
+            self.event(game, "dll.PlayerPreThink", Some(i), |g, cx| g.pre_think(cx, c));
+            self.deliver_freed(game);
+        }
+    }
+
+    /// A string command that is not the engine's: the game's `ClientCommand`.
+    pub fn client_command<G>(&mut self, game: &mut G, c: ClientId, text: &str)
+    where
+        G: for<'a> Game<Cx<'a, S>>,
+    {
+        let i = c.entity_index() as usize;
+        if self.in_use(i) {
+            self.event(game, "dll.ClientCommand", Some(i), |g, cx| g.client_command(cx, c, text));
+            self.deliver_freed(game);
+        }
+    }
+
+    /// `SV_WaterMove`'s sounds (`sv_move.c:151-156`, `:186-191`): a random `pl_wade` on `CHAN_BODY`.
+    pub(crate) fn entity_water_sound(&mut self, i: usize, _enter: bool) {
+        let k = self.rng.random_long(0, ENTITY_WATER.len() as i32 - 1);
+        if let Some(s) = ENTITY_WATER.get(k as usize) {
+            let ent = self.id_of(i);
+            self.sound_out.push(SoundEvent { ent, channel: CHAN_BODY, sample: (*s).to_owned(), volume: 1.0, attenuation: 0.8, flags: 0, pitch: 100 });
+        }
+    }
 
     /// `SoundList_GetRandom` + `SV_StartSound` for the water transition sounds (one draw even for a single entry).
     pub(crate) fn water_sound(&mut self, i: usize, enter: bool) {

@@ -27,6 +27,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "csrs-abi"
+version = "0.1.0"
+
+[[package]]
 name = "csrs-bitio"
 version = "0.1.0"
 
@@ -45,13 +49,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "csrs-engine"
+version = "0.1.0"
+dependencies = [
+ "csrs-bitio",
+ "csrs-bsp",
+ "csrs-delta",
+ "csrs-game",
+ "csrs-msg",
+ "csrs-netchan",
+ "csrs-signon",
+ "csrs-text",
+ "csrs-world",
+]
+
+[[package]]
 name = "csrs-fuzz"
 version = "0.0.0"
 dependencies = [
  "csrs-bitio",
  "csrs-bsp",
  "csrs-delta",
+ "csrs-engine",
  "csrs-fuzz-common",
+ "csrs-game",
+ "csrs-game-synth",
  "csrs-lzss",
  "csrs-msg",
  "csrs-netchan",
@@ -71,6 +93,23 @@ dependencies = [
  "csrs-msg",
  "csrs-netchan",
  "csrs-signon",
+]
+
+[[package]]
+name = "csrs-game"
+version = "0.1.0"
+dependencies = [
+ "csrs-world",
+]
+
+[[package]]
+name = "csrs-game-synth"
+version = "0.1.0"
+dependencies = [
+ "csrs-game",
+ "csrs-math",
+ "csrs-pmove",
+ "csrs-pmove-world",
 ]
 
 [[package]]
@@ -95,6 +134,23 @@ version = "0.1.0"
 dependencies = [
  "csrs-bitio",
  "csrs-lzss",
+]
+
+[[package]]
+name = "csrs-pmove"
+version = "0.1.0"
+dependencies = [
+ "csrs-abi",
+ "csrs-math",
+]
+
+[[package]]
+name = "csrs-pmove-world"
+version = "0.1.0"
+dependencies = [
+ "csrs-game",
+ "csrs-pmove",
+ "csrs-world",
 ]
 
 [[package]]

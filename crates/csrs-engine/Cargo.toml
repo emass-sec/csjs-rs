@@ -14,3 +14,10 @@ csrs-game = { path = "../csrs-game" }
 csrs-world = { path = "../csrs-world" }
 csrs-bsp = { path = "../csrs-bsp" }
 csrs-text = { path = "../csrs-text" }
+# S3 protocol crates (task 5c): netchan, messages, delta tables, sign-on decisions. None depends on csrs-abi or
+# uses unsafe code.
+csrs-bitio = { path = "../csrs-bitio" }
+csrs-delta = { path = "../csrs-delta" }
+csrs-msg = { path = "../csrs-msg" }
+csrs-netchan = { path = "../csrs-netchan" }
+csrs-signon = { path = "../csrs-signon" }

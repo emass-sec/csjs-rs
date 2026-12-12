@@ -56,6 +56,8 @@ pub trait Game<C: Context> {
     }
     fn client_put_in_server(&mut self, _cx: &mut C, _c: ClientId) {}
     fn client_disconnect(&mut self, _cx: &mut C, _c: ClientId) {}
+    /// `ClientCommand`: a client's string command that is not one of the engine's (`SV_ExecuteClientCommand`).
+    fn client_command(&mut self, _cx: &mut C, _c: ClientId, _text: &str) {}
 
     // ---- one user command (sv_pmove.c:878-1003) ----
     fn cmd_start(&mut self, _cx: &mut C, _c: ClientId, _cmd: &UserCmd, _seed: u32) {}

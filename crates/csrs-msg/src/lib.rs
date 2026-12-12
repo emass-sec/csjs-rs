@@ -32,6 +32,7 @@
 //! the frame state in [`csrs_delta::snapshot::Client`]; the server's authoritative full-precision
 //! state is not visible on the wire at all (S4).
 
+#![forbid(unsafe_code)]
 pub mod clc;
 pub mod client;
 pub mod server;
