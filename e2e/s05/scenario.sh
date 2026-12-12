@@ -46,6 +46,11 @@ fi
 if [ -n "${WQRANDOM:-}" ]; then
   refmounts+=(-e CSRS_SPY_WQRANDOM="$WQRANDOM")
 fi
+# Random visibility queries (S4 task 5c, crates/csrs-spy/src/ffi_visrandom.rs): VISRANDOM=<n>[,<seed>] records fat
+# PVS/PAS sets, CheckVisibility answers and probe links at the end of the scenario, in vis-random.bin.
+if [ -n "${VISRANDOM:-}" ]; then
+  refmounts+=(-e CSRS_SPY_VISRANDOM="$VISRANDOM")
+fi
 # Engine-call log (S4 task 2b, crates/csrs-spy/src/ffi_calllog.rs): CALLLOG=1 writes calllog.jsonl and
 # calllog-summary.tsv (docs/calllog-format.md).
 if [ -n "${CALLLOG:-}" ]; then

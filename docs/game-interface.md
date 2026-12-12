@@ -797,7 +797,9 @@ answer.
   ReGameDLL call log for map load and removal during `Spawn`. No `unsafe` in `csrs-game`, `csrs-engine` or
   `csrs-game-synth`.
 
-**5c. Engine core, complete for M1 and M2.**
+**5c. Engine core, complete for M1 and M2.** *In progress (2026-12-11), in committed parts; results in `docs/s4-results.md`, task 5c.
+Part 1, PVS/PAS oracle first, is done: `csrs_world::vis`, strict parity on five maps, `Context::fat_set` and
+`Context::check_visibility`.*
 - **Engine parts:**
   - the `Server` with strings, precache tables, cvars and commands;
   - the scheduler `tick(now, inbox)` with an accumulator (tick rate 100 unless measurement says otherwise), simulation
@@ -992,3 +994,40 @@ This is why G5 became its own crate (section 13, item 5).
   rule, `FreeOldEntities`, and the settle frames. `crates/csrs-spy/examples/game_load_shape.rs` replays ReGameDLL's
   load decisions through the Rust engine: on both logged maps the slot and serial of every lump entity (101 of 101),
   its key-value count (101 of 101) and every entity created inside `Spawn` (48 of 48) are equal.
+
+## 18. Task 5c: the engine core
+
+5c is done in committed parts. Results and commands are in `docs/s4-results.md`, task 5c.
+
+### 18.1 Visibility services [verified, oracle and code]
+
+Two services, matching `pfnSetFatPVS`/`pfnSetFatPAS` and `pfnCheckVisibility`:
+
+- `Context::fat_set(org, SetKind) -> VisSet` takes `&self`. The point is required. In C a null point is meant to
+  mean "everything", but it crashes the engine (`s4-results.md`, 5c-1), so the native signature has no null case.
+  The engine's `sv_novis` setting (`Settings::novis`) makes every set full.
+- `Context::check_visibility(e, Option<&VisSet>) -> Visibility` takes `&mut self`, because the C call writes: through
+  the headnode path it caches the leaf it found in the entity's leaf slots. `None` is C's null set (visible).
+  `Visibility` keeps C's three answers, `Hidden`, `Leaf` and `Headnode` (0, 1, 2); ReGameDLL only tests for non-zero,
+  but `csrs-gamedll` returns the integer unchanged.
+- The **leaf state is engine state**, in the slot beside the serial (`Slot::leafs`), not in the record. C keeps it in
+  `edict_t` outside `entvars_t`, and it survives frees and map changes. The game never reads it directly. The state
+  hash includes it.
+- A link computes the leafs whenever the area link runs, so rule F1 (17.1) covers them: a direct write to the origin,
+  size or model is followed by a relink, and the relink refreshes the leafs. `FOLLOW` takes its aiment's state when
+  the aiment resolves (`aiment` is `Option<EntityId>`, so a stale aiment is the C "invalid edict" case).
+
+### 18.2 Validation carried to task 6 and S5: mixed native and C entity storage [requirement]
+
+Accepted as an explicit requirement on 2026-12-11. 17.5 shows only that the engine runs the same on two native
+store representations. Task 6 (`csrs-gamedll`) and S5 must also show that:
+1. the engine runs on the **C-layout store** that ReGameDLL writes into, with the `Record` accessors translating
+   edict pointers and string offsets, and gives the same per-tick hashes as the native store on the same scenario;
+2. native Rust entity classes and ReGameDLL classes **coexist in one map**, each reaching the other's entities only
+   through `EntityId` and the `Record` trait, with handles resolving to the same slot and serial from both sides;
+3. **stale handles held by either side** do not resolve after a free, a slot reuse or a map change;
+4. the C side's pointers into the store stay valid for the whole map, which needs a store that never moves
+   (`ChunkedStore` is that shape), and Miri passes on the boundary code under the 17.4 pointer rules: a pointer
+   published to C is derived from the allocation's raw base, never from a reference.
+The Miri regression case for the 5a bug (`experiments/game-interface-spike/tests/miri_regression.rs`) must keep
+being reported as undefined behaviour.

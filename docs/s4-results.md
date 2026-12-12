@@ -874,3 +874,83 @@ publishing only the raw allocation base and capacity (`Region`). This is now a r
 - Fuzz: `world_query` updated for the `Entities` view and extended with `trigger_contains`; 605,574 runs in 120 s,
   clean.
 - Hygiene: `scripts/hygiene.sh` on the staged files, clean (see the commit).
+
+## Task 5c: the engine core (D21)
+
+Accepted 5b on 2026-12-11; 5c in committed parts. Part 1 is visibility, oracle first.
+
+### 5c-1. PVS and PAS, oracle first [verified, ran]
+
+**Oracle** (`crates/csrs-spy/src/ffi_visrandom.rs`, format `CSRSVQ01` in `crates/csrs-spy/src/vqr.rs`, file
+`vis-random.bin`): `VISRANDOM=<n>[,<seed>] e2e/s05/scenario.sh e2e/s05/scenarios/wq-random.scn <map> <name>`, with the SSE2
+engine and the original ReGameDLL, as in 2c. At the director's end the spy records, from the running engine:
+- every entity in use with the `headnode`, `num_leafs` and 48 `leafnums` the engine stored at its last link;
+- `pfnSetFatPVS`/`pfnSetFatPAS` answers (`visbytes` bytes each) at the centre and a random point of every leaf in a
+  cluster (so every PVS and PAS row is reached), at 13 offsets from random node planes (0, ±0.001, ±0.5, ±7.999, ±8,
+  ±8.001, ±16: the walk's `d > radius` and `d < -radius` edges), and anywhere in the world's box, solid included;
+- `pfnCheckVisibility` for every entity against 16 recorded sets and a null set, with the entity's state after each
+  call (the headnode path writes into the edict) and a beam owner's state;
+- a probe entity the spy creates and links with `pfnSetSize`/`pfnSetOrigin` at generated boxes: random, huge (past
+  48 leafs), with a face exactly on an axial node plane, zero-sized at a plane offset, and `MOVETYPE_FOLLOW`; some are
+  `FL_CUSTOMENTITY` beams owned by a client; each link is tested with two `CheckVisibility` calls.
+The spy places points with the map as `csrs-bsp` reads it; every answer is the engine's.
+
+**Port** (`crates/csrs-world/src/vis.rs`): `Mod_DecompressPVS`, `Mod_CompressPVS`, `Mod_PointInLeaf`, `Mod_CalcPHS`,
+`Mod_FatPVS`, `SV_FindTouchedLeafs` with the leaf part of `SV_LinkEdict`, `pfnCheckVisibility` and
+`Mod_HeadnodeVisible`. `SvWorld` holds the map's `Vis` (PAS built only for more than one client slot, as the engine
+does); the engine keeps each slot's leaf state (`Slot::leafs`), across frees and map changes, because the engine
+allocates its edicts once and clears only `v`. The game reaches it through `Context::fat_set` and
+`Context::check_visibility`.
+
+The recordings use `VISRANDOM=2000,1` (500 probes) with 4 client slots, so the engine built the PAS, and
+`sv_novis 0`.
+
+**Strict parity** (`crates/csrs-spy/examples/vis_parity.rs`), five maps, 0 differences:
+
+| Map | Fat sets (PVS + PAS) | Entities linked / never linked | `CheckVisibility` 0 / 1 / 2 | Probe links (past 48 leafs, FOLLOW) |
+|---|---:|---:|---:|---:|
+| `de_dust2` | 8,804 | 52 / 46 | 790 / 1,625 / 251 | 600 (74, 100) |
+| `de_nuke` | 11,436 | 135 / 30 | 1,799 / 1,746 / 260 | 600 (62, 100) |
+| `as_oilrig` | 9,512 | 57 / 48 | 771 / 1,659 / 355 | 600 (85, 100) |
+| `de_aztec` | 7,196 | 208 / 46 | 1,662 / 3,503 / 153 | 600 (48, 100) |
+| `de_airstrip` | 12,844 | 357 / 47 | 3,555 / 3,977 / 336 | 600 (64, 100) |
+| **total** | **49,792** | **809 / 217** | **22,442** (1,355 by headnode) | **3,000** (333, 500) |
+
+Every fat set is equal byte for byte; every link equal in all 48 slots (including the stale slots past `num_leafs`);
+every `CheckVisibility` result equal with the state it left.
+
+**Required behaviour that looks odd (kept, tested):**
+1. A link leaves the leaf slots past `num_leafs` as they were; freeing an entity does not clear them; a `FOLLOW` link
+   copies all 48 slots of the aiment. The probe runs compare these stale slots too.
+2. Past 48 leafs the slots become -1, `num_leafs` 0, and the headnode is the first node the box straddles in
+   depth-first order (child 0 first).
+3. `CheckVisibility` through the headnode stores the leaf it found in slot `num_leafs` and advances it modulo 48:
+   a query with a side effect, so the native service takes the context mutably.
+4. A never-linked edict has headnode 0 (the zeroed edict), not -1, so `CheckVisibility` takes the headnode path for
+   it and answers visible when cluster 0 is in the set. 217 entities on the five maps were never linked (the world
+   never is; `SV_LinkEdict` returns before the leaf code for edict 0).
+5. The PAS row of a cluster is its PVS row OR'ed with the PVS rows of the clusters in it: one step, not a closure.
+   Both sets use a fat radius of 8, and a plane at exactly 8 sends the walk down one side.
+
+**Legacy engine defect found (not reproduced):** `pfnSetFatPVS(NULL)` and `pfnSetFatPAS(NULL)` crash the engine. The
+null check only sets `fullvis`, but `Mod_FatPVS` calls `Mod_PointInLeaf` on the point before it looks at `fullvis`
+(`sv_game.c:4223-4236`, `mod_bmodel.c:1207`). Found by the first oracle run (signal 11 in `Mod_PointInLeaf`). Natively
+the point is not optional.
+
+**Deviations on invalid data only:** more clusters than `MAX_MAP_LEAFS` (the engine would overrun its static fat
+buffers): no visibility; more clusters than leafs (`Mod_CalcPHS` would read past the leaf array): no PAS; a row
+running past the visibility data: ends there; a negative or out-of-set cluster: not visible; a node walk that does
+not end: `Error::Malformed`.
+
+**Other checks:**
+- `csrs-world` unit tests for the codec (round trip, the engine's edge cases) and `CHECKVISBIT`.
+- An engine test (`visibility_follows_links_upcasts_beams_and_hides_stale_handles`): links fill the slot state, a
+  `FOLLOW` entity copies it, a beam owned by a client is tested as the client, a stale handle is hidden.
+- `experiments/world-wasm` extended with the PAS build, fat sets at every cluster centre and random points, and
+  random box links with visibility tests; run on **x86_64, i686 and wasm32**: all 150 maps equal on all three.
+- The `world_query` fuzz target extended with fat sets, links and visibility tests on hostile maps: 1,349,196 runs in
+  300 s, clean.
+- `world_parity` after the change: 483,034 queries equal, 0 deferred (unchanged); the synthetic scenario still equal
+  on x86_64, i686 and wasm32 (3,001 ticks; its state hash now includes the leaf state).
+- The Miri regression case for the 5a aliasing bug is kept (`experiments/game-interface-spike/tests/miri_regression.rs`):
+  `experiments/miri/run.sh` requires Miri to report undefined behaviour on it, and it does.

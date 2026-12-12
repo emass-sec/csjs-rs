@@ -11,6 +11,7 @@ use crate::id::{ClientId, EntityId};
 use crate::movement::MoveWorld;
 use crate::record::EntityStore;
 use crate::types::{HullKind, IgnoreMonsters, ModelIndex, SoundIndex, StrId, Vec3};
+pub use csrs_world::vis::{SetKind, VisSet, Visibility};
 
 /// The record type of a context's store.
 pub type Rec<C> = <<C as Context>::Store as EntityStore>::Rec;
@@ -118,6 +119,17 @@ pub trait Context {
     fn trace_hull(&mut self, from: Vec3, to: Vec3, hull: HullKind, o: TraceOptions) -> TraceResult;
     /// `PointContents`.
     fn point_contents(&self, p: Vec3) -> i32;
+
+    // ---- visibility (`pfnSetFatPVS`, `pfnSetFatPAS`, `pfnCheckVisibility`; S4 task 5c) ----
+
+    /// The fat PVS or PAS around `org`: every cluster within 8 units of it, or of those clusters' audible set. Its
+    /// own value, not a shared buffer. Full when the map has no visibility, `org` is outside every cluster, `sv_novis`
+    /// is set, or (PAS) the server has one client slot.
+    fn fat_set(&self, org: Vec3, kind: SetKind) -> VisSet;
+    /// Whether an entity in use is potentially visible from a set (`None`: no set, always visible). A beam
+    /// (`FL_CUSTOMENTITY`) owned by a client is tested as its owner. Takes the context mutably: an entity linked
+    /// through its headnode caches the leaf it was found by, as the engine does. A stale handle is hidden.
+    fn check_visibility(&mut self, e: EntityId, set: Option<&VisSet>) -> Visibility;
 
     // ---- resources ----
     /// `PrecacheModel` (load phase only). Index 1 is the world, `2..` the map's inline models, then precached ones.

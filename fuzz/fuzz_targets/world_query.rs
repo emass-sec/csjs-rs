@@ -153,4 +153,24 @@ fuzz_target!(|data: &[u8]| {
             break;
         }
     }
+    // Visibility (task 5c): fat sets, leafs of boxes from the input, and visibility tests that may cache into them.
+    if w.map.bsp.leafs.len() <= 4096 {
+        w.build_pas();
+    }
+    let mut state = csrs_world::vis::Leafs::default();
+    let mut last = None;
+    for _ in 0..4 {
+        let k = d.u8();
+        let kind = if k & 1 == 0 { csrs_world::vis::SetKind::Pvs } else { csrs_world::vis::SetKind::Pas };
+        if let Ok(s) = w.fat_set(d.v3(), kind, k & 2 != 0) {
+            last = Some(s);
+        }
+        let follow = (k & 4 != 0).then_some(state);
+        let _ = w.link_leafs(&mut state, d.v3(), d.v3(), k & 8 == 0, follow.as_ref());
+        let _ = w.check_visibility(&mut state, last.as_ref());
+        if k & 16 != 0 {
+            state.headnode = i32::from(d.u8() as i8);
+            state.num_leafs = i32::from(d.u8() as i8);
+        }
+    }
 });

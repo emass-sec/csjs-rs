@@ -109,6 +109,9 @@ impl<S: EntityStore> Engine<S> {
             h.u32(u32::from(s.free));
             h.u32(s.serial);
             h.f32(s.freetime);
+            h.i32(s.leafs.headnode);
+            h.i32(s.leafs.num_leafs);
+            s.leafs.leafnums.iter().for_each(|&l| h.i32(i32::from(l)));
             if !s.free {
                 let r = self.rec(i);
                 csrs_game::record::visit_fields(r, &mut NoStrings(&mut h));

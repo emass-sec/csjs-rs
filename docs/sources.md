@@ -599,3 +599,23 @@ Local, read-only; same fork state as above.
   `pm_adapter_replay`; `game_load_shape`; `rng_oracle`; the spike natively and under Miri (three modes); Clippy
   (host, i686, fuzz, experiments); the `world_query` fuzz target for 120 s.
 - No web sources were used.
+
+## Read and run in session 20 (S4 task 5c), 2026-12-11
+
+- **Xash3D engine** (`~/code/csjs/game/engine/`, read-only), visibility, ported or matched in 5c part 1:
+  - `engine/common/mod_bmodel.c`: `Mod_DecompressPVS` 1054, `Mod_CompressPVS` 1083, `Mod_PointInLeaf` 1116,
+    `Mod_FatPVS_RecursiveBSPNode` 1160, `Mod_FatPVS` 1203 (the null-point crash: `Mod_PointInLeaf` at 1207, before the
+    `fullvis` test), `Mod_SetupSubmodels` 2110 (world `numleafs = visleafs`), `Mod_CalcPHS` 3651.
+  - `engine/common/mod_local.h:27` `CHECKVISBIT`; `engine/common/bspfile.h:76` `MAX_MAP_LEAFS`;
+    `public/xash3d_mathlib.h:197` `BOX_ON_PLANE_SIDE` and `BoxOnPlaneSide` in `public/xash3d_mathlib.c`.
+  - `engine/server/sv_world.c`: `SV_FindTouchedLeafs` 581, `SV_LinkEdict` 627 (the leaf part and the `FOLLOW` copy).
+  - `engine/server/sv_game.c`: `SV_InitEdict` 969, `pfnSetFatPVS` 4223, `pfnSetFatPAS` 4247, `Mod_HeadnodeVisible`
+    4267, `pfnCheckVisibility` 4297, the edict allocation at game DLL load near 5315.
+- **Recordings made (private, gitignored, counts only):** `e2e/s05/out/vis-{dust2,nuke,oilrig,aztec,airstrip}-s1`
+  (`VISRANDOM=2000,1`, 4 client slots so the PAS is built, `sv_novis 0`, SSE2 engine, original ReGameDLL), read by
+  `vis_parity`.
+- **Built and run:** the spy (`scripts/build-spy.sh`); `vis_parity` on five maps; `world_parity` with the coverage and
+  session streams (483,034 equal); `experiments/world-wasm` on x86_64, i686 and wasm32 (150 maps);
+  `experiments/synth-run` on three targets; `experiments/miri/run.sh` (spike and the kept regression case); workspace
+  tests; Clippy; the `world_query` fuzz target for 300 s.
+- No web sources were used.

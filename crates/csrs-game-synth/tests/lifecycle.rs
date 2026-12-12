@@ -367,3 +367,55 @@ fn a_pusher_that_cannot_move_its_rider_is_blocked_and_moved_back() {
     assert_eq!(zs[zs.len() - 1], zs[zs.len() - 2], "{zs:?}");
     assert!(e.world_errors().is_empty(), "{:?}", e.world_errors());
 }
+
+#[test]
+fn visibility_follows_links_upcasts_beams_and_hides_stale_handles() {
+    use csrs_game::{ModelIndex, SetKind, VisSet, Visibility};
+    let mut e = engine(1);
+    let mut g = FnGame::new();
+    e.load_map(&mut g, "synth", &map(r#"{ "classname" "worldspawn" }"#)).unwrap();
+    g.on_frame = Some(Box::new(|cx, log| {
+        // A box above the testkit's floor plane touches its one open leaf: cluster 0.
+        let a = cx.create().unwrap();
+        cx.ent_mut(a).unwrap().set_modelindex(ModelIndex::WORLD);
+        cx.set_size(a, [-4.0; 3], [4.0; 3]);
+        cx.set_origin(a, [20.0, 20.0, 8.0]);
+        // No model: no leafs.
+        let n = cx.create().unwrap();
+        cx.set_origin(n, [20.0, 20.0, 8.0]);
+        // FOLLOW with a valid aiment: the aiment's state, whatever its own box.
+        let f = cx.create().unwrap();
+        cx.ent_mut(f).unwrap().set_movetype(MoveType::FOLLOW);
+        cx.ent_mut(f).unwrap().set_aiment(Some(a));
+        cx.set_origin(f, [100.0, 100.0, -50.0]);
+        let full = cx.fat_set([20.0, 20.0, 8.0], SetKind::Pvs);
+        log.push(format!("full: {:?}", full.0));
+        let none = VisSet(vec![0]);
+        log.push(format!("a: {:?} {:?}", cx.check_visibility(a, Some(&full)), cx.check_visibility(a, Some(&none))));
+        log.push(format!("n: {:?}", cx.check_visibility(n, Some(&full))));
+        log.push(format!("f: {:?}", cx.check_visibility(f, Some(&full))));
+        log.push(format!("no set: {:?}", cx.check_visibility(n, None)));
+        // A beam owned by a client is tested as the client: here the linked entity without a model (no leafs), given
+        // FL_CLIENT. (A never-linked edict would not do: its zeroed state has headnode 0, not -1, so the engine takes
+        // the headnode path, reads slot 0 as cluster 0 and answers visible.)
+        let c = n;
+        let fl = cx.ent(c).unwrap().flags() | EntFlags::CLIENT;
+        cx.ent_mut(c).unwrap().set_flags(fl);
+        let fl = cx.ent(a).unwrap().flags() | EntFlags::CUSTOMENTITY;
+        cx.ent_mut(a).unwrap().set_flags(fl);
+        cx.ent_mut(a).unwrap().set_owner(Some(c));
+        log.push(format!("beam: {:?}", cx.check_visibility(a, Some(&full))));
+        cx.remove(a).unwrap();
+        log.push(format!("stale: {:?}", cx.check_visibility(a, None)));
+        let _ = Visibility::Headnode;
+    }));
+    e.frame(&mut g);
+    for l in ["full: [1]", "a: Leaf Hidden", "n: Hidden", "f: Leaf", "no set: Leaf", "beam: Hidden", "stale: Hidden"] {
+        assert!(g.log.iter().any(|x| x == l), "{l}: {:?}", g.log);
+    }
+    // The slot state: one leaf (cluster 0), no headnode; the FOLLOW entity holds a copy.
+    let a = &e.slots()[2].leafs;
+    assert_eq!((a.headnode, a.num_leafs, a.leafnums[0]), (-1, 1, 0));
+    assert_eq!(e.slots()[4].leafs, *a);
+    assert_eq!((e.slots()[3].leafs.headnode, e.slots()[3].leafs.num_leafs), (-1, 0));
+}

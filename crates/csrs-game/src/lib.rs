@@ -21,7 +21,7 @@ pub mod record;
 pub mod rng;
 pub mod types;
 
-pub use context::{Context, EngineError, Rec, TraceOptions, TraceResult};
+pub use context::{Context, EngineError, Rec, SetKind, TraceOptions, TraceResult, VisSet, Visibility};
 pub use game::{Game, Spawned};
 pub use id::{ClientId, EntityId};
 pub use movement::{MoveEnt, MoveSound, MoveTouch, MoveVars, MoveWorld, PlayerMoveState, UserCmd};

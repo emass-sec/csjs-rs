@@ -1,8 +1,24 @@
 # STATUS (resume point)
 
-Updated: 2026-12-11, session 19 (task 5b done: the first native slice). **S4 in progress on `stage/s4` (D20, D21). S3
+Updated: 2026-12-11, session 20 (task 5c in progress: part 1, PVS/PAS, done). **S4 in progress on `stage/s4` (D20, D21). S3
 accepted and closed; `stage/s3` merged into `main` (fast-forward, `13ef58e`).** S1 and S2 were closed and merged earlier
 (D18). Nothing pushed.
+
+Session 20, S4 task 5c (you accepted 5b, approved `csrs-pmove-world` and the split of native engine code from the C
+ABI, accepted the Miri fixes and asked to keep the failing case as a regression test, and asked for the engine core):
+- **Part 1, PVS/PAS, oracle first** (`docs/s4-results.md`, 5c-1): a new spy mode (`VISRANDOM`, format `CSRSVQ01`)
+  records the engine's fat sets, entity leaf states, `CheckVisibility` answers and probe links; `csrs_world::vis`
+  ports them; `vis_parity` is **0 differences on five maps** (49,792 fat sets, 1,026 entities, 22,442 visibility
+  tests, 1,355 of them through the headnode, 3,000 probe links, 333 past 48 leafs, 500 FOLLOW).
+- Engine: `Slot::leafs` (kept across frees and map changes, as C does), PAS built for more than one client slot,
+  `Context::fat_set` and `Context::check_visibility`, leaf state in the state hash.
+- Legacy defect found: `pfnSetFatPVS(NULL)` crashes the engine (`Mod_FatPVS` calls `Mod_PointInLeaf` first).
+- Three targets: `experiments/world-wasm` now also builds for i686; with visibility added, x86_64, i686 and wasm32
+  agree on all 150 maps.
+- Miri: the 5a aliasing case is kept (`tests/miri_regression.rs`); `experiments/miri/run.sh` requires the UB report.
+- Mixed native/C storage written down as an explicit task 6 and S5 requirement (`docs/game-interface.md` 18.2).
+- **Next:** scheduler and time, the transport trait, client slots, the remaining move types, continuous movement
+  replay, the RNG investigation.
 
 Session 19, S4 task 5b (you accepted 5a, approved G1-G8, approved Miri and a pinned nightly in a container, and asked
 for the first native slice with seven added requirements):
