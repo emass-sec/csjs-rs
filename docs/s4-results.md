@@ -773,3 +773,104 @@ Found on the way:
 - the borrow checker enforces "no record reference across a game call";
 - direct field writes by a C game are invisible until the next read, so the engine may not cache fields.
 
+
+## Task 5b: the first native slice (D21; decisions G1-G8 approved)
+
+Accepted 5a and approved G1-G8 on 2026-12-11; 5b built the first slice. The rules settled by it (field writes,
+timing, handles, the C boundary, S5 coexistence, layering, determinism) are in `docs/game-interface.md`, section 17.
+This section has what was built and what was measured, all on 2026-12-11.
+
+### 5b-1. What was built [verified, code]
+
+- **`crates/csrs-game`**: `EntityId`/`ClientId`, the `Record` accessor trait and the flat `NativeRecord` (G2), the
+  `EntityStore` trait and `NativeStore` (G1), the `Context` services and the `Game` events, the hook data
+  (`AbsBoxRule`, bone inputs), the movement state passed to the game, and `XashRng` (G7).
+- **`crates/csrs-engine`** (minimal): slots with serials and the reuse rule, the string pool, precache tables (load
+  phase only), `init`, `load_map` (the C entity-lump path), activation and deactivation, the frame
+  (`StartFrame`, commands, physics for `NONE`, `NOCLIP`, `TOSS`/`BOUNCE`/`FLY`/`FLYMISSILE`/`BOUNCEMISSILE` and `PUSH`, think,
+  touch and impact), player commands (`SV_RunCmd`: msec chop, `CmdStart`, pre-think, movement through the game,
+  `FinishPMove`, touch links, impacts, `PostThink`, `CmdEnd`), a call log in the `csrs-calllog` shape, and a state
+  hash. `FOLLOW`, `STEP`, `PUSHSTEP` and `COMPOUND` are reported as not implemented (5c). No lag compensation.
+- **`csrs-world` refactor** (13, items 1 and 3): entity fields read through the `Entities` view at query time instead
+  of the `Body` copy; `trigger_contains` (the brush-trigger test of `SV_TouchLinks`) added.
+- **`crates/csrs-pmove-world`** (G5, as its own crate): the `csrs_pmove::World` backend over `csrs_world::PmWorld`,
+  and `PlayerMover`, which writes the `SV_SetupPMove` fields into `playermove_t`, runs `PM_Move`, and reads the
+  `SV_FinishPMove` fields and touches back. Model and hull pointers are integer tokens, never dereferenced.
+- **`crates/csrs-game-synth`**: the test game. Doors (linear and rotating, used on a timer), a counting trigger,
+  brushes, point entities, tossed and bouncing crates with the `CWeaponBox` abs-box rule, a missile that kills
+  itself on touch (`FL_KILLME`), a timer, a spawner whose children must think in their creation frame, removals in
+  `Spawn`, rejected spawns, unknown classes, probes created and removed in `worldspawn`, and a player walking a
+  script through `csrs-pmove`. Every lookup goes through serial-checked handles.
+- **No `unsafe`** in `csrs-game`, `csrs-engine`, `csrs-game-synth` or `csrs-pmove-world` (`#![forbid(unsafe_code)]`).
+
+### 5b-2. Checks against the C engine [verified, ran]
+
+| Check | Result |
+|---|---|
+| `world_parity --session` on the five `-bones` recordings, after the `Entities` refactor | 483,034 queries equal, 0 deferred (unchanged from 4g) |
+| `experiments/world-wasm`, native against wasm32 | all 150 maps equal |
+| Movement corpus through the adapter (`csrs-spy/examples/pm_adapter_replay.rs`): `PM_Move` with every world answer computed by `csrs-world`, not taken from the recording | 21,346 of 21,346 calls exact (state, touch list, callback order) |
+| ReGameDLL's map-load decisions replayed through the Rust engine (`csrs-spy/examples/game_load_shape.rs`), `de_dust2` and `de_oilrig` call logs | slot and serial of every lump entity 101/101, key-value counts 101/101, creates inside `Spawn` 48/48 on each map: "shape: equal" |
+| `XashRng` against every random number in the call logs (`csrs-spy/examples/rng_oracle.rs`) | 11,061 of 11,061 (`de_dust2`) and 8,044 of 8,044 (`de_oilrig`) game draws and bot seeds reproduced bit for bit, seeded from the capture's clock second |
+
+The RNG oracle had to model the engine's own draws, which the log does not show. The C engine seeds from
+`time(NULL)` at its first draw and then draws for itself too: `challenge_salt` (16 at server spawn), one seed per
+bot command in `pfnRunPlayerMove` (logged as `CmdStart`'s `seed` only when the command gets that far), and others. The
+oracle searches the second (a window around the log's start) and skips unseen draws where the next logged values
+demand it. Found: 17 unseen draws before the first logged one; one stretch of 100 (`de_dust2`) or 50 (`de_oilrig`)
+while the bots join, of which 78 or 39 fall at bot commands that never reached `CmdStart`; and two single draws.
+Every logged value matches; none needed a different algorithm.
+
+### 5b-3. The synthetic game on three targets [verified, ran]
+
+`experiments/synth-run/` (README there): `de_nuke`, one scripted player, 3000 ticks, seed 7.
+- **i686 and wasm32 equal to x86_64 on all 3,001 per-tick hashes** (engine state and game state).
+- Counts, identical on all three: 211 spawned, 51 removed in `Spawn`, 167 entities at the end, 61 thinks, 18,072
+  touches, 34 door moves, 2 engine frees notified, the child thought in its creation frame (1/1), 0 movement errors,
+  0 stale handles resolved, 0 world errors, 59 movement sounds.
+- Rerun after the last refactor (the `Push` parameters struct in `phys.rs`): same hashes, same counts.
+
+`crates/csrs-game-synth/tests/real_map.rs` (with `GAME_DATA`): 1500 ticks on `de_nuke` pass, 0 world errors, 0 movement
+errors, a 2,559-unit player path, 3 crates of which 2 come to rest.
+
+### 5b-4. Interface invariants as tests [verified, ran]
+
+`crates/csrs-game-synth/tests/lifecycle.rs`, 12 tests, on a synthetic map built in memory: load order and slot reuse
+as in C; the engine's call log has the C shape for map load; stale handles after reuse and after a map change;
+engine frees notified in order at top level; an entity created during a frame thinks in that frame; services never
+call the game; rule F1; removing a client or the world is refused; `FL_KILLME` set by the game is freed after the
+event and notified; the same scenario on a second store representation (`ChunkedStore`) gives equal hashes; runs
+are deterministic and the seed matters; a pusher that cannot move its rider is blocked and moved back.
+
+### 5b-5. The C boundary under Miri [verified, ran]
+
+`experiments/miri/` (README there): Miri in a container with a pinned nightly (`nightly-2026-12-08`: rustc
+1.102.0-nightly 0d885462f, miri 0.1.0); the workspace stays on stable 1.100.0. The spike gained 4 boundary tests
+(bad pointers, a pointer kept across slot reuse, calls after shutdown, nested callbacks). 10 tests pass in three Miri
+modes (Stacked Borrows, strict provenance, Tree Borrows with strict provenance), and natively on x86_64 and i686.
+
+**Miri found undefined behaviour in the 5a spike's adapter** that every native test had missed: the store pointer
+published to the trampolines was derived from a shared reference, and a later `&mut` borrow invalidated it. Fixed by
+publishing only the raw allocation base and capacity (`Region`). This is now a rule for `csrs-gamedll`
+(`docs/game-interface.md` 17.4). Miri checks the Rust model of the C side; it is no substitute for running ReGameDLL.
+
+### 5b-6. Found on the way
+
+1. **The studio cache doc was wrong in one detail**, caught at review: `csrs-game`'s field-write rule claimed the
+   cache key held `gamestate`. It does not, in C or in our port (4f item 7). The doc now says so and adds the
+   consequence for a native `Bones`.
+2. **The testkit maps cannot host physics scenarios that need expanded hulls**: `csrs-bsp`'s testkit builds hulls as
+   unexpanded half-spaces, so crates sank 18 units. Pusher blocking is tested with a hull-0 box instead.
+3. **A child spawned during a frame can take a lower free slot** than the spawner and so think only in the next
+   frame, exactly as in C (the frame walks slots in order). The synthetic game counts both cases; the invariant is
+   that one created above the current slot thinks in the same frame.
+4. **`%g`** for `angle` → `angles` on load is reproduced (`lump.rs`, unit test `percent_g_matches_c`).
+
+### 5b-7. Build checks
+
+- Workspace tests: 320 passed, 0 failed. The new crates' tests also on i686: 19 passed.
+- Clippy with `-D warnings`: host workspace, the i686 crates, the new crates on i686, the fuzz targets, the spike
+  (x86_64 and i686) and `synth-run`: clean.
+- Fuzz: `world_query` updated for the `Entities` view and extended with `trigger_contains`; 605,574 runs in 120 s,
+  clean.
+- Hygiene: `scripts/hygiene.sh` on the staged files, clean (see the commit).

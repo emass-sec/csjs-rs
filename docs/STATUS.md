@@ -1,8 +1,31 @@
 # STATUS (resume point)
 
-Updated: 2026-12-11, session 18 (task 5a design written; **stopped for architectural review**). **S4 in progress on
-`stage/s4` (D20, D21). S3 accepted and closed; `stage/s3` merged into `main` (fast-forward, `13ef58e`).** S1 and S2 were
-closed and merged earlier (D18). Nothing pushed.
+Updated: 2026-12-11, session 19 (task 5b done: the first native slice). **S4 in progress on `stage/s4` (D20, D21). S3
+accepted and closed; `stage/s3` merged into `main` (fast-forward, `13ef58e`).** S1 and S2 were closed and merged earlier
+(D18). Nothing pushed.
+
+Session 19, S4 task 5b (you accepted 5a, approved G1-G8, approved Miri and a pinned nightly in a container, and asked
+for the first native slice with seven added requirements):
+- **New crates** (all `#![forbid(unsafe_code)]`): `csrs-game` (handles, `Record`/`EntityStore`, the native record,
+  `Context`, `Game`, `XashRng`), a minimal `csrs-engine` (slots, load path, activation, physics for
+  `NONE`/`NOCLIP`/`TOSS` family/`PUSH`, player commands, call log, state hash), `csrs-pmove-world` (G5 as its own
+  crate, so `csrs-engine` never depends on `csrs-abi`), `csrs-game-synth` (the test game).
+  `csrs-world` now reads entity fields through an `Entities` view.
+- **The seven requirements** are answered in `docs/game-interface.md` section 17: F1 (field writes, abs box, area
+  link, cache), timing of hook data, notifications and `globals->time`, stale handles across reuse and map changes,
+  the C boundary (Miri), S5 coexistence (second store), the acyclic layering, deterministic RNG and lifecycle.
+- **Checks against C:** `world_parity` 483,034 equal / 0 deferred; movement corpus through the adapter 21,346/21,346
+  exact; ReGameDLL's map-load decisions replayed, slot/serial and creates equal on both logged maps; `XashRng`
+  reproduces all 11,061 and 8,044 logged draws once seeded from the capture's clock.
+- **Three targets:** the `de_nuke` scenario gives equal per-tick hashes on x86_64, i686 and wasm32 (3,001 ticks).
+- **Miri** (nightly-2026-12-08, container `csrs-miri`): the spike plus 4 boundary tests pass in three modes. Miri found
+  undefined behaviour in the 5a adapter's store pointer, now fixed; the lesson is a rule for `csrs-gamedll`.
+- **Checks:** workspace 320 tests pass; Clippy clean (host, i686, fuzz, experiments); fuzz `world_query` 120 s clean;
+  hygiene clean. Committed, not pushed.
+- **Next action: 5c** (engine core for M1 and M2: scheduler, transport, client slots, the remaining move types,
+  PVS/PAS oracle first), after your review of 5b.
+- **Machine state:** new images `csrs-miri`; `experiments/synth-run/{target,out}` and the spike's `target/miri`
+  (gitignored); no containers left running.
 
 Session 18, S4 task 5a (you accepted task 4 with the warm-cache limitation, kept the shield case open, and asked for
 the native game interface as a design document, then a stop for review):

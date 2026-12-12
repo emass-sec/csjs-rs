@@ -25,7 +25,31 @@ use csrs_world::studio::{BoneMatrix, BoneRequest, Bones, Studio, StudioModel, St
 use std::cell::RefCell;
 use std::rc::Rc;
 use csrs_spy::wqr::{self, SvKind};
-use csrs_world::{consts::Features, Body, Error, Map, ModelRef, SvWorld, Trace};
+use csrs_world::{consts::Features, Bodies, Body, Error, Map, ModelRef, SvWorld, Trace};
+
+/// The replayed world and its entity table: the queries read the snapshot's bodies through
+/// [`csrs_world::Entities`], as the engine reads its store.
+struct W {
+    sv: SvWorld,
+    ents: Bodies,
+}
+
+impl std::ops::Deref for W {
+    type Target = SvWorld;
+    fn deref(&self) -> &SvWorld {
+        &self.sv
+    }
+}
+
+impl W {
+    fn body(&self, ent: u32) -> Option<&Body> {
+        self.ents.get(ent)
+    }
+    fn link(&mut self, ent: u32) {
+        let b = self.ents.get(ent).cloned();
+        self.sv.link(ent, b.as_ref());
+    }
+}
 
 /// The player hulls after ReGameDLL's `GetHullBounds` (as in `bsp_parity`).
 const CS_HULLS: BspHulls = BspHulls {
@@ -194,7 +218,7 @@ fn model_ref(name: &[u8], ty: i32, map_name: &str) -> Option<ModelRef> {
     (name == format!("maps/{map_name}.bsp").as_bytes()).then_some(ModelRef::Brush(0))
 }
 
-fn decode_entities(p: &[u8], map_name: &str, session: Option<&SvWorld>) -> Option<(u8, Vec<PhysEnt>)> {
+fn decode_entities(p: &[u8], map_name: &str, session: Option<&W>) -> Option<(u8, Vec<PhysEnt>)> {
     let mut d = Dec(p);
     let list = d.u8()?;
     let n = d.u32()?;
@@ -232,7 +256,7 @@ fn physref(d: &mut Dec) -> Option<(u8, u32)> {
     Some((d.u8()?, d.u32()?))
 }
 
-fn pm_stream(map: &Map, map_name: &str, bytes: &[u8], tag: &str, r: &mut Report, session: Option<&SvWorld>) {
+fn pm_stream(map: &Map, map_name: &str, bytes: &[u8], tag: &str, r: &mut Report, session: Option<&W>) {
     assert!(bytes.starts_with(pmq::MAGIC), "{tag}: not a v2 stream");
     let mut call: Option<Call> = None;
     for (k, p) in pmq::chunks(bytes) {
@@ -266,7 +290,7 @@ fn pm_stream(map: &Map, map_name: &str, bytes: &[u8], tag: &str, r: &mut Report,
             kind::QUERY => {
                 let q = pmq::Query::decode(p).expect("bad QUERY");
                 let c = call.as_mut().expect("QUERY outside a call");
-                pm_query(map, c, &q, tag, r, session.map(|w| &w.studio));
+                pm_query(map, c, &q, tag, r, session.map(|w| (&w.sv.studio, w.ents.bones.as_ref())));
             }
             kind::CALL_END => call = None,
             _ => {}
@@ -274,8 +298,9 @@ fn pm_stream(map: &Map, map_name: &str, bytes: &[u8], tag: &str, r: &mut Report,
     }
 }
 
-fn pm_query(map: &Map, c: &mut Call, q: &pmq::Query, tag: &str, r: &mut Report, studio: Option<&Studio>) {
-    let w = PmWorld { map, hulls: &c.hulls, ents: &c.lists[0], usehull: q.usehull, features: Features::default(), studio };
+fn pm_query(map: &Map, c: &mut Call, q: &pmq::Query, tag: &str, r: &mut Report, studio: Option<(&Studio, &dyn Bones)>) {
+    let bones = studio.map_or(&csrs_world::studio::NoBones as &dyn Bones, |s| s.1);
+    let w = PmWorld { map, hulls: &c.hulls, ents: &c.lists[0], usehull: q.usehull, features: Features::default(), studio: studio.map(|s| s.0), bones };
     let mut d = Dec(&q.args);
     let res = &q.result;
     let at = || format!("{tag} ordinal {} usehull {}", q.ordinal, q.usehull);
@@ -499,7 +524,7 @@ struct Recorded {
 type BoneLog = Rc<RefCell<Vec<Vec<u32>>>>;
 
 impl Bones for Recorded {
-    fn setup_bones(&mut self, q: &BoneRequest) -> Result<Vec<BoneMatrix>, Error> {
+    fn setup_bones(&self, q: &BoneRequest) -> Result<Vec<BoneMatrix>, Error> {
         let name = self.names.get(q.model.id as usize).ok_or(Error::Malformed("unknown studio id"))?;
         let key = bones_key(name, q.frame, q.sequence, q.angles, q.origin, q.controller, q.blending, q.ibone, q.edict.map_or(-1, |e| e as i32));
         self.log.borrow_mut().push(key.clone());
@@ -716,9 +741,9 @@ static SHOW: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// The server stream; returns the world (its studio state) for the session's movement stream, and the engine's
 /// bone setups in order.
-fn sv_stream(map: &Map, map_name: &str, game: Option<&PathBuf>, bytes: &[u8], tag: &str, r: &mut Report, pm_extra: &[wqr::BonesRec]) -> (SvWorld, Vec<Vec<u32>>, BoneLog) {
+fn sv_stream(map: &Map, map_name: &str, game: Option<&PathBuf>, bytes: &[u8], tag: &str, r: &mut Report, pm_extra: &[wqr::BonesRec]) -> (W, Vec<Vec<u32>>, BoneLog) {
     let c = wqr::read(bytes).unwrap_or_else(|e| panic!("{tag}: {e}"));
-    let mut w = SvWorld::new(map.clone());
+    let mut w = W { sv: SvWorld::new(map.clone()), ents: Bodies::default() };
     let mut cache = StudioTable::default();
     // Pointers in the snapshot are identities: each edict's own address is its pContainingEntity.
     let by_ptr: BTreeMap<u32, i32> = c.edicts.iter().map(|e| (u32_at(&e.entvars, ev::CONTAINING), e.index)).collect();
@@ -750,7 +775,7 @@ fn sv_stream(map: &Map, map_name: &str, game: Option<&PathBuf>, bytes: &[u8], ta
             blending: [v[ev::BLENDING], v[ev::BLENDING + 1]],
             gamestate: i32_at(v, ev::GAMESTATE),
         };
-        w.set_body(e.index as u32, Some(body));
+        w.ents.set(e.index as u32, Some(body));
     }
     // Studio models and the recorded bones (this stream's and the session's movement stream's).
     let names: Vec<Vec<u8>> = {
@@ -766,7 +791,8 @@ fn sv_stream(map: &Map, map_name: &str, game: Option<&PathBuf>, bytes: &[u8], ta
         by_key.insert(rec_key(b), rec_bones(b));
     }
     let log = Rc::new(RefCell::new(Vec::new()));
-    w.studio = Studio { models: std::mem::take(&mut cache.models), bones: RefCell::new(Box::new(Recorded { by_key, names, log: log.clone() })), ..Studio::default() };
+    w.sv.studio = Studio { models: std::mem::take(&mut cache.models), ..Studio::default() };
+    w.ents.bones = Box::new(Recorded { by_key, names, log: log.clone() });
     let rotated: std::collections::BTreeSet<i32> = c
         .edicts
         .iter()
@@ -844,7 +870,7 @@ fn sv_stream(map: &Map, map_name: &str, game: Option<&PathBuf>, bytes: &[u8], ta
             SvKind::TraceLine => {
                 let (s, e) = (vec3(&mut d).unwrap(), vec3(&mut d).unwrap());
                 let (nm, sk) = (d.i32().unwrap(), d.i32().unwrap());
-                let out = w.trace_line(s, e, nm, skip(sk), 0).map(|t| trace_result_bytes(&t));
+                let out = w.sv.trace_line(&w.ents, s, e, nm, skip(sk), 0).map(|t| trace_result_bytes(&t));
                 if out.as_ref().is_ok_and(|b| b == res) {
                     cover(r, s, e, res, &rotated, &studio_ents);
                 }
@@ -854,7 +880,7 @@ fn sv_stream(map: &Map, map_name: &str, game: Option<&PathBuf>, bytes: &[u8], ta
             SvKind::TraceHull => {
                 let (s, e) = (vec3(&mut d).unwrap(), vec3(&mut d).unwrap());
                 let (nm, hull, sk) = (d.i32().unwrap(), d.i32().unwrap(), d.i32().unwrap());
-                let out = w.trace_hull(s, e, nm, hull, skip(sk), 0).map(|t| trace_result_bytes(&t));
+                let out = w.sv.trace_hull(&w.ents, s, e, nm, hull, skip(sk), 0).map(|t| trace_result_bytes(&t));
                 if out.as_ref().is_ok_and(|b| b == res) {
                     cover(r, s, e, res, &rotated, &studio_ents);
                 }
@@ -863,13 +889,13 @@ fn sv_stream(map: &Map, map_name: &str, game: Option<&PathBuf>, bytes: &[u8], ta
             }
             SvKind::PointContents => {
                 let p = vec3(&mut d).unwrap();
-                let out = w.point_contents(p).map(|(c, _)| c);
+                let out = w.sv.point_contents(&w.ents, p).map(|(c, _)| c);
                 r.note("pfnPointContents", out.clone().map(|c| c == i32_at(res, 0)), || format!("{}: engine {} | ours {:?}", at(), i32_at(res, 0), out));
             }
             SvKind::TraceModel => {
                 let (s, e) = (vec3(&mut d).unwrap(), vec3(&mut d).unwrap());
                 let (hull, ent) = (d.i32().unwrap(), d.i32().unwrap());
-                let out = w.trace_model(s, e, hull, ent as u32, 0).map(|t| t.map(|t| trace_result_bytes(&t)));
+                let out = w.sv.trace_model(&w.ents, s, e, hull, ent as u32, 0).map(|t| t.map(|t| trace_result_bytes(&t)));
                 if out.as_ref().is_ok_and(|b| b.as_deref() == Some(&res[..])) {
                     cover(r, s, e, res, &rotated, &studio_ents);
                 }
@@ -880,7 +906,7 @@ fn sv_stream(map: &Map, map_name: &str, game: Option<&PathBuf>, bytes: &[u8], ta
                 let ent = d.i32().unwrap();
                 let (s, e) = (vec3(&mut d).unwrap(), vec3(&mut d).unwrap());
                 let out = match u32::try_from(ent) {
-                    Ok(ent) => w.trace_texture(ent, s, e).map(|o| o.and_then(|sid| map.surface_texture(sid)).map(<[u8]>::to_vec)),
+                    Ok(ent) => w.sv.trace_texture(&w.ents, ent, s, e).map(|o| o.and_then(|sid| map.surface_texture(sid)).map(<[u8]>::to_vec)),
                     Err(_) => Ok(None),
                 };
                 let rec = Dec(res).str().unwrap().map(<[u8]>::to_vec);

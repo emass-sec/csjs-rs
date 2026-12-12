@@ -151,7 +151,10 @@ pub struct BoneRequest {
 /// replay recorded bones.
 pub trait Bones {
     /// The model's `numbones` matrices for `req` (at least as many as its hitboxes reference).
-    fn setup_bones(&mut self, req: &BoneRequest) -> Result<Vec<BoneMatrix>, Error>;
+    ///
+    /// Takes `&self`: the engine may ask during any query, while the game is borrowed elsewhere. A source that
+    /// keeps state (a recording, a log) uses interior mutability.
+    fn setup_bones(&self, req: &BoneRequest) -> Result<Vec<BoneMatrix>, Error>;
 }
 
 /// The bone source of a world without a game: every hitbox trace is refused.
@@ -159,7 +162,7 @@ pub trait Bones {
 pub struct NoBones;
 
 impl Bones for NoBones {
-    fn setup_bones(&mut self, _: &BoneRequest) -> Result<Vec<BoneMatrix>, Error> {
+    fn setup_bones(&self, _: &BoneRequest) -> Result<Vec<BoneMatrix>, Error> {
         Err(Error::Unsupported("studio hitbox trace without a bone source"))
     }
 }
@@ -272,7 +275,7 @@ impl StudioHulls {
     ///   one. The skipped slot keeps whatever planes and hitgroup the previous call left there, and the last
     ///   hitbox is the one that drops out. This matters only for models with more than 22 hitboxes.
     #[allow(clippy::too_many_arguments)]
-    pub fn hull_for_studio(&mut self, model: StudioRef, m: &StudioModel, bones: &mut dyn Bones, frame: f32, sequence: i32, angles: Vec3, origin: Vec3, size: Vec3, controller: [u8; 4], blending: [u8; 2], edict: Option<(u32, i32)>) -> Result<StudioHullSet, Error> {
+    pub fn hull_for_studio(&mut self, model: StudioRef, m: &StudioModel, bones: &dyn Bones, frame: f32, sequence: i32, angles: Vec3, origin: Vec3, size: Vec3, controller: [u8; 4], blending: [u8; 2], edict: Option<(u32, i32)>) -> Result<StudioHullSet, Error> {
         if self.cache_enabled {
             for i in 0..CACHE_SIZE {
                 let e = &self.cache[(self.current.wrapping_sub(i)) & (CACHE_SIZE - 1)];
@@ -340,16 +343,10 @@ fn hull_plane(planenum: usize, bone: &BoneMatrix, axis: usize, offset: f32, size
 
 /// The world's studio models, the engine's studio state and the game's bone source, shared by the movement and
 /// the server queries (as the engine's globals are).
+#[derive(Default)]
 pub struct Studio {
     pub models: Vec<StudioModel>,
     pub hulls: RefCell<StudioHulls>,
-    pub bones: RefCell<Box<dyn Bones>>,
-}
-
-impl Default for Studio {
-    fn default() -> Self {
-        Studio { models: Vec::new(), hulls: RefCell::new(StudioHulls::default()), bones: RefCell::new(Box::new(NoBones)) }
-    }
 }
 
 impl std::fmt::Debug for Studio {
@@ -363,13 +360,13 @@ impl Studio {
         self.models.get(r.id as usize).ok_or(Error::Malformed("studio model id out of range"))
     }
 
-    /// [`StudioHulls::hull_for_studio`] with this world's state and bones.
+    /// [`StudioHulls::hull_for_studio`] with this world's state and the caller's bone source (the game's, reached
+    /// through the entity view: [`crate::sv::Entities::bones`]).
     #[allow(clippy::too_many_arguments)]
-    pub fn hull_for_studio(&self, model: StudioRef, frame: f32, sequence: i32, angles: Vec3, origin: Vec3, size: Vec3, controller: [u8; 4], blending: [u8; 2], edict: Option<(u32, i32)>) -> Result<StudioHullSet, Error> {
+    pub fn hull_for_studio(&self, bones: &dyn Bones, model: StudioRef, frame: f32, sequence: i32, angles: Vec3, origin: Vec3, size: Vec3, controller: [u8; 4], blending: [u8; 2], edict: Option<(u32, i32)>) -> Result<StudioHullSet, Error> {
         let m = self.model(model)?;
-        let mut bones = self.bones.try_borrow_mut().map_err(|_| Error::Malformed("bone source re-entered"))?;
         let mut hulls = self.hulls.try_borrow_mut().map_err(|_| Error::Malformed("studio state re-entered"))?;
-        hulls.hull_for_studio(model, m, bones.as_mut(), frame, sequence, angles, origin, size, controller, blending, edict)
+        hulls.hull_for_studio(model, m, bones, frame, sequence, angles, origin, size, controller, blending, edict)
     }
 }
 
@@ -377,10 +374,10 @@ impl Studio {
 mod tests {
     use super::*;
 
-    struct Identity(usize);
+    struct Identity(std::cell::Cell<usize>);
     impl Bones for Identity {
-        fn setup_bones(&mut self, _: &BoneRequest) -> Result<Vec<BoneMatrix>, Error> {
-            self.0 += 1;
+        fn setup_bones(&self, _: &BoneRequest) -> Result<Vec<BoneMatrix>, Error> {
+            self.0.set(self.0.get() + 1);
             Ok(vec![[[1.0, 0.0, 0.0, 10.0], [0.0, 1.0, 0.0, 20.0], [0.0, 0.0, 1.0, 30.0]]; 2])
         }
     }
@@ -393,20 +390,20 @@ mod tests {
     #[test]
     fn planes_cache_and_the_shield_quirk() {
         let mut s = StudioHulls::default();
-        let mut b = Identity(0);
+        let b = Identity(std::cell::Cell::new(0));
         let r = StudioRef { id: 0, flags: 0 };
         let m = model(24);
-        let a = s.hull_for_studio(r, &m, &mut b, 0.0, 0, [5.0, 0.0, 0.0], [0.0; 3], [1.0; 3], [0; 4], [0; 2], Some((1, 0))).unwrap();
+        let a = s.hull_for_studio(r, &m, &b, 0.0, 0, [5.0, 0.0, 0.0], [0.0; 3], [1.0; 3], [0; 4], [0; 2], Some((1, 0))).unwrap();
         assert_eq!(a.numhitboxes, 24);
         // +x face: normal = bone column 0, dist = 10 + 2, widened by |1| * 1.
         assert_eq!((a.planes[0].normal, a.planes[0].dist), ([1.0, 0.0, 0.0], 13.0));
         assert_eq!((a.planes[1].normal, a.planes[1].dist), ([1.0, 0.0, 0.0], 8.0));
         // The same key hits the cache: no second bone setup.
-        let again = s.hull_for_studio(r, &m, &mut b, 0.0, 0, [5.0, 0.0, 0.0], [0.0; 3], [1.0; 3], [0; 4], [0; 2], None).unwrap();
-        assert_eq!((again, b.0), (a.clone(), 1));
+        let again = s.hull_for_studio(r, &m, &b, 0.0, 0, [5.0, 0.0, 0.0], [0.0; 3], [1.0; 3], [0; 4], [0; 2], None).unwrap();
+        assert_eq!((again, b.0.get()), (a.clone(), 1));
         // Without a shield (gamestate 1): 23 hulls, slot 21 keeps the previous call's planes and hitgroup.
         let size2 = [2.0; 3];
-        let c = s.hull_for_studio(r, &m, &mut b, 0.0, 0, [5.0, 0.0, 0.0], [0.0; 3], size2, [0; 4], [0; 2], Some((1, 1))).unwrap();
+        let c = s.hull_for_studio(r, &m, &b, 0.0, 0, [5.0, 0.0, 0.0], [0.0; 3], size2, [0; 4], [0; 2], Some((1, 1))).unwrap();
         assert_eq!(c.numhitboxes, 23);
         assert_eq!(c.planes[21 * 6..22 * 6], a.planes[21 * 6..22 * 6]);
         assert_ne!(c.planes[0], a.planes[0]);

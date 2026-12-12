@@ -13,12 +13,12 @@ use csrs_world::consts::{flags, movetype, solid, Features};
 use csrs_world::math::matrix_from_entity;
 use csrs_world::pm::{PhysEnt, PlayerHulls as PmHulls, PmWorld};
 use csrs_world::studio::{BoneMatrix, BoneRequest, Bones, Hitbox, Sequence, Studio, StudioModel, StudioRef, STUDIO_TRACE_HITBOX};
-use csrs_world::{Body, Error, Map, ModelRef, SvWorld};
+use csrs_world::{Bodies, Body, Error, Map, ModelRef, SvWorld};
 
 /// Three bones stacked along the entity's turned z axis, each also turned by its blend and controller bytes.
 struct Synth;
 impl Bones for Synth {
-    fn setup_bones(&mut self, q: &BoneRequest) -> Result<Vec<BoneMatrix>, Error> {
+    fn setup_bones(&self, q: &BoneRequest) -> Result<Vec<BoneMatrix>, Error> {
         Ok((0..3)
             .map(|i| {
                 let turn = [q.angles[0] + f32::from(q.blending[0]) * 0.25, q.angles[1] + f32::from(q.controller[i]) + q.frame, q.angles[2] + i as f32 * 10.0];
@@ -111,10 +111,12 @@ pub fn digest(file: &[u8]) -> (u64, u64, u64, u64) {
     let (lo, hi) = (bsp.models[0].mins, bsp.models[0].maxs);
     let nmodels = bsp.models.len();
     let mut w = SvWorld::new(Map::new(bsp));
+    let mut ents = Bodies::default();
     w.clienttrace = 1.0;
-    w.studio = Studio { models: vec![synth_model()], bones: std::cell::RefCell::new(Box::new(Synth)), ..Studio::default() };
+    w.studio = Studio { models: vec![synth_model()], ..Studio::default() };
+    ents.bones = Box::new(Synth);
     let mut r = Rng(1);
-    w.set_body(0, Some(Body { solid: solid::BSP, movetype: movetype::PUSH, model: Some(ModelRef::Brush(0)), ..Body::default() }));
+    ents.set(0, Some(Body { solid: solid::BSP, movetype: movetype::PUSH, model: Some(ModelRef::Brush(0)), ..Body::default() }));
     let mut pes = vec![PhysEnt { solid: solid::BSP, model: Some(ModelRef::Brush(0)), ..PhysEnt::default() }];
     let mut ent = 1u32;
     for m in 1..nmodels {
@@ -137,8 +139,8 @@ pub fn digest(file: &[u8]) -> (u64, u64, u64, u64) {
             ..Body::default()
         };
         pes.push(PhysEnt { origin, angles, mins: mmin, maxs: mmax, solid: solid::BSP, model: Some(ModelRef::Brush(m)), ..PhysEnt::default() });
-        w.set_body(ent, Some(b));
-        w.link(ent);
+        ents.set(ent, Some(b));
+        w.link(ent, ents.get(ent));
         ent += 1;
     }
     for k in 0..8u32 {
@@ -163,8 +165,8 @@ pub fn digest(file: &[u8]) -> (u64, u64, u64, u64) {
             ..Body::default()
         };
         pes.push(PhysEnt { origin, angles, mins: b.mins, maxs: b.maxs, solid: solid::SLIDEBOX, studio: Some(st), frame, controller: b.controller, blending: b.blending, ..PhysEnt::default() });
-        w.set_body(ent, Some(b));
-        w.link(ent);
+        ents.set(ent, Some(b));
+        w.link(ent, ents.get(ent));
         ent += 1;
     }
     let hulls = PmHulls { mins: HULLS.mins, maxs: HULLS.maxs };
@@ -174,13 +176,13 @@ pub fn digest(file: &[u8]) -> (u64, u64, u64, u64) {
         let k = r.below(9);
         let _ = write!(h, "{i} {k} ");
         let _ = match k {
-            0 => write!(h, "{:?}", w.trace_line(a, b, r.below(2) as i32, None, 0)),
-            1 => write!(h, "{:?}", w.trace_hull(a, b, r.below(2) as i32, r.below(4) as i32, None, 0)),
-            2 => write!(h, "{:?}", w.point_contents(a)),
-            3 => write!(h, "{:?}", w.trace_model(a, b, r.below(4) as i32, r.below(ent), 0)),
-            4 => write!(h, "{:?}", w.trace_texture(r.below(ent.min(nmodels as u32)), a, b)),
+            0 => write!(h, "{:?}", w.trace_line(&ents, a, b, r.below(2) as i32, None, 0)),
+            1 => write!(h, "{:?}", w.trace_hull(&ents, a, b, r.below(2) as i32, r.below(4) as i32, None, 0)),
+            2 => write!(h, "{:?}", w.point_contents(&ents, a)),
+            3 => write!(h, "{:?}", w.trace_model(&ents, a, b, r.below(4) as i32, r.below(ent), 0)),
+            4 => write!(h, "{:?}", w.trace_texture(&ents, r.below(ent.min(nmodels as u32)), a, b)),
             _ => {
-                let pm = PmWorld { map: &w.map, hulls: &hulls, ents: &pes, usehull: [0, 1, 2, 3][r.below(4) as usize], features: Features::default(), studio: Some(&w.studio) };
+                let pm = PmWorld { map: &w.map, hulls: &hulls, ents: &pes, usehull: [0, 1, 2, 3][r.below(4) as usize], features: Features::default(), studio: Some(&w.studio), bones: ents.bones.as_ref() };
                 match k {
                     5 | 6 => write!(h, "{:?}", pm.player_trace(a, b, 0, -1)),
                     7 => write!(h, "{:?}", pm.test_player_position(a, a)),

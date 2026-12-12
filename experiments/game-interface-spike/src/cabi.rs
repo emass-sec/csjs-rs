@@ -54,11 +54,43 @@ impl CStore {
         unsafe { self.base.add(i as usize) }
     }
 
-    /// `IndexOfEdict`: the slot of a pointer C gave back; `None` for a pointer outside the records.
+    /// The records' allocation as C sees it: its base pointer (from `Box::into_raw`, so never derived from a
+    /// reference to the store) and capacity. The adapter keeps this, not a pointer to the store.
+    pub fn region(&self) -> Region {
+        Region { base: self.base, cap: self.cap }
+    }
+}
+
+/// The records' memory as plain address arithmetic: what the adapter needs to turn a C pointer into a slot and back,
+/// without reaching through a reference to the [`CStore`] (which the engine borrows mutably while C runs).
+///
+/// Found by Miri (S4 task 5b): the first version kept `*const CStore` taken from `&CStore`; the engine's later
+/// `&mut` borrow of the server invalidated it (Stacked Borrows), and every trampoline read through a dead pointer.
+#[derive(Clone, Copy, Debug)]
+pub struct Region {
+    base: *mut CEntVars,
+    cap: usize,
+}
+
+impl Region {
+    const NONE: Region = Region { base: ptr::null_mut(), cap: 0 };
+
+    /// `IndexOfEdict`: the slot of a pointer C gave back; `None` for null, a pointer outside the records, or one
+    /// not at a record's start. Never dereferences `p`. Whether the slot is live is the engine's question.
     pub fn index_of(&self, p: *const CEntVars) -> Option<u32> {
-        let off = (p as usize).checked_sub(self.base as usize)?;
+        let off = p.addr().checked_sub(self.base.addr())?;
         let size = std::mem::size_of::<CEntVars>();
-        (off % size == 0 && off / size < self.len).then_some((off / size) as u32)
+        (!self.base.is_null() && off % size == 0 && off / size < self.cap).then_some((off / size) as u32)
+    }
+
+    /// The pointer C holds for slot `i` (`EdictNum`), or null outside the records.
+    pub fn ptr(&self, i: u32) -> *mut CEntVars {
+        if (i as usize) < self.cap {
+            // SAFETY: in bounds of the allocation.
+            unsafe { self.base.add(i as usize) }
+        } else {
+            ptr::null_mut()
+        }
     }
 }
 
@@ -128,6 +160,13 @@ pub mod fake_c_game {
         pub static LIFE: Cell<u32> = const { Cell::new(3) };
         /// Set to make `set_abs_box` call the engine (forbidden; the adapter must refuse it).
         pub static MISBEHAVE: Cell<bool> = const { Cell::new(false) };
+        /// Set to make `think` first pass the engine pointers that name no record (null, misaligned, past the
+        /// records, a stack address): the adapter must ignore them without reading through them.
+        pub static BAD_POINTERS: Cell<bool> = const { Cell::new(false) };
+        /// Set to make `think` keep its own pointer after removing itself and use it: at once (a free slot: ignored)
+        /// and in later thinks of other entities (after the slot is reused: C's behaviour, the new occupant moves).
+        pub static KEEP_DEAD_POINTER: Cell<bool> = const { Cell::new(false) };
+        pub static DEAD: Cell<*mut CEntVars> = const { Cell::new(ptr::null_mut()) };
     }
 
     /// `GiveFnptrsToDll` and `GetEntityAPI2` in one.
@@ -144,12 +183,26 @@ pub mod fake_c_game {
     unsafe extern "C" fn spawn(pev: *mut CEntVars) {
         (eng().set_size)(pev, [-16.0f32; 3].as_ptr(), [16.0f32; 3].as_ptr());
         (*pev).nextthink = (eng().time)() + 0.1;
-        PRIVATE.with_borrow_mut(|m| m.insert(pev as usize, 0));
+        PRIVATE.with_borrow_mut(|m| m.insert(pev.addr(), 0));
     }
 
     unsafe extern "C" fn think(pev: *mut CEntVars) {
+        if BAD_POINTERS.get() {
+            let v = [999.0f32; 3];
+            let mut local = CEntVars::default();
+            for bad in [ptr::null_mut(), (pev as *mut u8).wrapping_add(1) as *mut CEntVars, pev.wrapping_add(100_000), &mut local as *mut CEntVars] {
+                (eng().set_origin)(bad, v.as_ptr());
+                (eng().set_size)(bad, v.as_ptr(), v.as_ptr());
+                (eng().remove_entity)(bad);
+            }
+        }
+        if KEEP_DEAD_POINTER.get() && !DEAD.get().is_null() {
+            // A pointer to an entity removed earlier: C does not know whether the slot was reused.
+            let o = [-50.0f32, 0.0, 0.0];
+            (eng().set_origin)(DEAD.get(), o.as_ptr());
+        }
         // The borrow of PRIVATE ends before any engine call: the engine calls `on_free` back into this game.
-        let Some(n) = PRIVATE.with_borrow_mut(|m| m.get_mut(&(pev as usize)).map(|n| {
+        let Some(n) = PRIVATE.with_borrow_mut(|m| m.get_mut(&pev.addr()).map(|n| {
             *n += 1;
             *n
         })) else {
@@ -162,9 +215,16 @@ pub mod fake_c_game {
             let child = (eng().create_entity)();
             if !child.is_null() {
                 (eng().set_size)(child, [-1.0f32; 3].as_ptr(), [1.0f32; 3].as_ptr());
-                PRIVATE.with_borrow_mut(|m| m.insert(child as usize, 0));
+                PRIVATE.with_borrow_mut(|m| m.insert(child.addr(), 0));
             }
             (eng().remove_entity)(pev);
+            if KEEP_DEAD_POINTER.get() {
+                // Straight after the removal the slot is free: the engine must ignore this.
+                (eng().set_origin)(pev, [1.0e6f32; 3].as_ptr());
+                if DEAD.get().is_null() {
+                    DEAD.set(pev);
+                }
+            }
         } else {
             (*pev).nextthink = (eng().time)() + 0.1;
         }
@@ -180,11 +240,26 @@ pub mod fake_c_game {
     }
 
     unsafe extern "C" fn on_free(pev: *mut CEntVars) {
-        PRIVATE.with_borrow_mut(|m| m.remove(&(pev as usize)));
+        PRIVATE.with_borrow_mut(|m| m.remove(&pev.addr()));
     }
 
     pub fn private_count() -> usize {
         PRIVATE.with_borrow(HashMap::len)
+    }
+
+    /// C code calling the engine table outside any engine call (for example from a timer after shutdown): the
+    /// adapter has no context to give it and must refuse without touching the pointer or the store.
+    // Safe for any `p` by design: the engine table never dereferences a record pointer, it only compares addresses
+    // (`Region::index_of`). That is the property this exists to test under Miri.
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
+    pub fn call_engine_outside(p: *mut CEntVars) {
+        let v = [1.0f32; 3];
+        // SAFETY: the engine functions take any pointer; `v` is a valid array.
+        unsafe {
+            (eng().set_origin)(p, v.as_ptr());
+            (eng().remove_entity)(p);
+            let _ = (eng().create_entity)();
+        }
     }
 }
 
@@ -198,7 +273,7 @@ thread_local! {
     /// Engine calls refused because they came from a hook (or from outside any call).
     pub static REFUSED: Cell<u32> = const { Cell::new(0) };
     /// The store's records, for pointer conversion in the trampolines without touching the context.
-    static STORE: Cell<*const CStore> = const { Cell::new(ptr::null()) };
+    static STORE: Cell<Region> = const { Cell::new(Region::NONE) };
 }
 
 /// Runs `f` (a call into C) with `cx` published for the trampolines, then restores the previous one (nesting).
@@ -225,9 +300,7 @@ unsafe fn active<'a>() -> Option<&'a mut CCx> {
 }
 
 fn index_of(p: *const CEntVars) -> Option<u32> {
-    let s = STORE.get();
-    // SAFETY: STORE is set by `CGame::new` to the server's store, which outlives every C call in the spike.
-    (!s.is_null()).then(|| unsafe { (*s).index_of(p) }).flatten()
+    STORE.get().index_of(p)
 }
 
 unsafe extern "C" fn eng_set_origin(pev: *mut CEntVars, v: *const f32) {
@@ -256,7 +329,7 @@ unsafe extern "C" fn eng_remove_entity(pev: *mut CEntVars) {
 unsafe extern "C" fn eng_create_entity() -> *mut CEntVars {
     let Some(cx) = active() else { return ptr::null_mut() };
     match cx.create() {
-        Some(id) => (*STORE.get()).ptr(id.index),
+        Some(id) => STORE.get().ptr(id.index),
         None => ptr::null_mut(),
     }
 }
@@ -298,7 +371,7 @@ impl CGame {
     /// Exchanges the tables and returns the game with its hooks. `store` must be the server's store and stay where it
     /// is (the spike boxes the server).
     pub fn new(store: &CStore) -> (CGame, CHooks) {
-        STORE.set(store as *const CStore);
+        STORE.set(store.region());
         REFUSED.set(0);
         let eng = EngFuncs {
             set_origin: eng_set_origin,
@@ -327,6 +400,5 @@ impl Game<CStore, CHooks> for CGame {
 
 fn cx_ptr(cx: &Cx<'_, CStore, CHooks>, e: EntityId) -> *mut CEntVars {
     let i = cx.resolve(e).expect("live entity");
-    // SAFETY: STORE is the server's store (see `index_of`).
-    unsafe { (*STORE.get()).ptr(i) }
+    STORE.get().ptr(i)
 }

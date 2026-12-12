@@ -1,7 +1,10 @@
 # The native game interface (`csrs-game`): design from measurement
 
-S4 task 5a (D21). Status: **design for architectural review, 2026-12-11.** Nothing here is implemented except the
-throwaway spike in `experiments/game-interface-spike/` (section 10). Tasks 5b and later start only after review.
+S4 task 5a (D21). Status: **accepted 2026-12-11, decisions G1-G8 approved** (G5 implemented as its own crate, see
+section 13). **Task 5b implemented** (section 17): `csrs-game`, a minimal `csrs-engine`, `csrs-pmove-world` and
+`csrs-game-synth`, with the rules this design left open now fixed in code and tests (F1, timing, handles across maps,
+the C boundary, S5 coexistence, layering, determinism). Sections 1-16 are the design as reviewed; where 5b changed or
+sharpened it, section 17 says so.
 
 Claim tags: **verified** (read in code, ran, measured), **inherited** (from the wasm study), **inferred** (a design
 conclusion or a reading not yet tested). Code blocks are **sketches for review**, not the final API: their job is to make
@@ -24,6 +27,7 @@ Contents:
 14. Task 5 implementation steps, refined (PVS/PAS and the `csrs_pmove::World` adapter placed)
 15. Decisions for review
 16. Open coverage items carried forward
+17. Task 5b: the first native slice, and the rules it fixed
 
 ---
 
@@ -643,7 +647,8 @@ game that writes into C memory and a native game with typed state, without copyi
 
 **Limits:**
 - The "C" game is Rust with `extern "C"` functions, not the i386 ReGameDLL. Task 6 and M1 test the real one.
-- Not run under Miri: no local toolchain has it, and adding it needs the network (section 15).
+- Not run under Miri in 5a. **Run in 5b** (G8 approved): Miri found undefined behaviour in the adapter's store
+  pointer, now fixed (section 17.4, `experiments/miri/`).
 - The spike does not cover entity references inside fields, messages or traces: those are mechanical extensions,
   checked in 5b.
 
@@ -757,7 +762,11 @@ test game, not a rules port (D21: no S5 work).
      fields (`ptr::without_provenance_mut`) and never dereferences them [inferred; checked in 5b by the `pm-replay`
      corpus].
    - A cleaner, pointer-free trait is a later refactor that needs the S2 parity rerun; it is not needed for task 5.
-5. **Where the `World` adapter lives:** in `csrs-engine`, not `csrs-world`.
+5. **Where the `World` adapter lives:** not in `csrs-world`. **As built in 5b: in its own crate, `csrs-pmove-world`**,
+   not in `csrs-engine` as first proposed, because D21's exit criterion forbids `csrs-engine` to depend on
+   `csrs-abi`, and `csrs-pmove` brings it in. The engine reaches movement only through the game's `player_move`
+   event; the game crate that wants `csrs-pmove` depends on `csrs-pmove-world` (section 17.6). The reasons below
+   still hold for keeping it out of `csrs-world`:
    - The adapter needs `csrs-pmove`, which brings in `csrs-abi`. `csrs-world`'s rule is "no C ABI here"
      (`crates/csrs-world/src/lib.rs`).
    - Building `PlayerMove` from the shared fields and client state (`SV_SetupPMove`) is engine work anyway.
@@ -771,7 +780,8 @@ test game, not a rules port (D21: no S5 work).
 Each step ends with a measured check, a commit, and the docs updated. Oracle first wherever the C engine defines the
 answer.
 
-**5b. `csrs-game` and `csrs-game-synth`, first slice.**
+**5b. `csrs-game` and `csrs-game-synth`, first slice.** *Done 2026-12-11; results in section 17 and
+`docs/s4-results.md`, task 5b.*
 - **`csrs-game`**: handles, the `EntityStore` and record traits, the native typed record, `Cx` with entity, collision,
   resource and time services, the `Game` trait with the load, frame and entity events. Grown only as the synthetic game
   needs it (P7).
@@ -797,7 +807,7 @@ answer.
 - **Entity physics** for the move types CS uses: `TOSS`/`BOUNCE`, `PUSH`, `FOLLOW`, `NOCLIP`, checked against the call
   log's `SetAbsBox` lines (they carry origin and velocity after every relink).
 - **The random generator** ported from Xash3D's and checked against the call log's `RandomLong`/`RandomFloat` results
-  once seeded the same.
+  once seeded the same. *Done early, in 5b (section 17.7).*
 - **PVS/PAS in `csrs-world`, oracle first:**
   1. Extend the spy's random-query driver (2c) to ask `pfnSetFatPVS`, `pfnSetFatPAS` and `pfnCheckVisibility` at
      generated points, and to record each linked entity's leafs and headnode next to `AREA_LINKS`.
@@ -818,6 +828,9 @@ answer.
 ---
 
 ## 15. Decisions for review
+
+*All eight approved on 2026-12-11. G5 is implemented as a separate crate (section 13, item 5); G8 was done in 5b
+rather than task 6, on the spike.*
 
 | # | Question | Recommendation |
 |---|---|---|
@@ -844,3 +857,138 @@ answer.
   sessions. The PVS oracle of 5c covers the engine side; M2 covers the rest.
 - **Shared-field writes in ReGameDLL's network events** (section 9). Its game-private writes are known; whether it
   writes shared fields there is checked in task 6, with the call log on a browser session.
+
+---
+
+## 17. Task 5b: the first native slice, and the rules it fixed
+
+Implemented 2026-12-11 after review. Measurements and checks are in `docs/s4-results.md`, task 5b; this section
+records the rules the code now follows, one per requirement of the review, with where each is enforced and tested.
+
+### 17.1 Direct field writes: spatial index, bounds, relinking, caches (rule F1) [verified, code and tests]
+
+A record setter is a plain write: it takes effect at the next read of that field, by anyone, and does nothing
+else. This is the C engine's behaviour (ReGameDLL writes `pev` fields all the time; the engine sees them when it next
+reads them), stated instead of left implicit (`crates/csrs-game/src/record.rs`, module doc):
+
+| What | When it changes |
+|---|---|
+| the field itself | at once; the next read sees it |
+| `absmin`/`absmax` | only at a link, computed from the record's `AbsBoxRule` and the fields **of that moment** (`SV_LinkEdict` calls `SetAbsBox` there, `sv_world.c:625`ff.) |
+| the area-tree placement | only at a link: `set_origin`, `set_size`, `set_model`, `link`, the physics step, a movement command. Until then the entity stays in the node its last link chose |
+| collision queries | read `origin`, `angles`, `mins`, `maxs`, `solid`, `skin`, `owner`, `flags`, the model and the bone inputs from the record **at the query** (`csrs-world`'s `Entities` view; `crates/csrs-engine/src/view.rs`), so a write is seen by the next trace of an entity the area tree already reaches |
+| the studio hull cache | never invalidated, keyed (`Mod_HullForStudio`): model, frame, sequence, angles, origin, size, controllers, blending, compared exactly. `gamestate` and private bone state are not in the key, as in C (`docs/s4-results.md` 4f item 7), so a native `Bones` must derive bones from published fields only |
+| touch dispatch | only at the engine's own links with touch (physics and commands), never from a service (17.2) |
+
+Test: `direct_field_writes_follow_rule_f1` (`crates/csrs-game-synth/tests/lifecycle.rs`) moves a solid box by a plain
+write, checks that its abs box and area placement wait for a link (a trace at the new place misses before the link
+and hits after it), then changes the `AbsBoxRule` and checks it is read at the next link only.
+
+### 17.2 Deferred notifications and precomputed inputs keep the simulation's timing [verified, code and tests]
+
+G3 replaces the C engine's nested calls into the game with data the engine evaluates itself and notifications it
+delivers later. Each replacement is placed so that no state the game or engine can observe moves in time:
+
+- **Abs box rule** (replaces `SetOrigin > SetAbsBox`): evaluated inside the link, at the same point in the link
+  where C calls `SetAbsBox`, from the fields as they are then. Same inputs, same moment, no game code.
+- **Bone inputs** (replaces `TraceLine > SV_StudioSetupBones`): `frame`, `sequence`, `controller`, `blending`,
+  `gamestate` are record fields read by the hitbox trace at the trace, the moment C would call into the game. The
+  `Bones` object is stateless and reads only the store.
+- **`entity_freed`** (replaces `RemoveEntity > OnFreeEntPrivateData`): queued when the **engine** frees an entity
+  (`FL_KILLME` after think or physics, `FreeOldEntities` at activation, every slot at deactivation) and delivered
+  before the next event the engine sends, at top level (rule R5; `Engine::event` drains the queue first). In C the
+  nested call runs during the free; it is measured to touch only the game's private state and to call the engine
+  0 times on both maps (3.2), so nothing the engine or another entity can observe happens between the free and the
+  delivery. The game's own `cx.remove` is not notified (it knows), and neither are the load-path frees the game
+  decided itself (an unknown class, a rejected `Spawn`).
+- **Services never call events** (rule R2): `link` no longer takes a "touch triggers" flag; trigger touches happen
+  only in the engine's physics step and commands, which are top-level engine code. Test:
+  `services_never_call_the_game`; the engine's `debug_assert` on nested events would fire otherwise.
+- **The game's clock is `globals->time`, set exactly where C sets it**, not the engine's `sv.time`
+  (`crates/csrs-engine/src/lib.rs`, `globals_time`): `sv.time` at load, activation, deactivation, `StartFrame`,
+  touches and impacts, pusher thinks; `max(nextthink, time)` before `Think`; the client's `timebase` around a command;
+  frame time once per frame and the command length after `PostThink`. Between those points it keeps its last value,
+  as in C, so a game reading time inside a touch sees what ReGameDLL would.
+
+Tests: `engine_frees_are_notified_in_order_at_top_level`, `killme_set_by_the_game_is_freed_after_the_event_and_notified`,
+`an_entity_created_during_a_frame_thinks_in_that_frame`, `a_pusher_that_cannot_move_its_rider_is_blocked_and_moved_back`.
+
+### 17.3 Stale handles never resolve: slot reuse and map changes [verified, code and tests]
+
+`EntityId { index, serial }` resolves only while the slot is in use with the same serial (`Engine::resolve`, every
+`Cx` service). The engine bumps the serial on every free (`SV_FreeEdict`) and **keeps serials across map changes**,
+because the C engine keeps its edict array too, and a map change frees every slot, the world and the clients
+included. So a handle from the old map never names an entity of the new one, even in the same slot with the same
+class. Test: `stale_handles_do_not_resolve_after_reuse_or_a_map_change` (reuse inside the 2 s window, reuse after
+0.5 s, and a map reload). The synthetic game counts handles that resolved when they should not have: 0 in every run.
+
+### 17.4 Valid legacy C behaviour kept, invalid pointers unable to break Rust's memory safety [verified, Miri]
+
+This is the job of `csrs-gamedll` (task 6). 5b settled its pattern on the spike, under Miri
+(`experiments/miri/`, the spike's README):
+- **No pointer the adapter keeps for C is derived from a Rust reference.** The adapter publishes the records
+  allocation's raw base pointer (from `Box::into_raw`) and its capacity. Miri found undefined behaviour in the 5a
+  version, which kept a pointer derived from `&CStore`: a later `&mut` borrow of the store invalidated it under
+  Stacked Borrows, while every native test passed.
+- **Pointers from C are checked by address before use**: null, alignment, inside the block, on a record boundary.
+  A pointer that names no record is refused and counted, never dereferenced.
+- **Valid C behaviour is kept**: a pointer C keeps after a free still addresses the slot's record, and a write
+  through it lands in the next occupant, as in Xash3D. That is defined behaviour on live memory; it is not allowed
+  to turn into undefined behaviour in Rust.
+- **Calls with no active context are refused**: an engine call outside any adapter call (for example after shutdown).
+- **One context at every depth** of nested callbacks.
+
+Under Miri: 10 tests pass in three modes (Stacked Borrows, strict provenance, Tree Borrows with strict provenance).
+**Miri checks the Rust model of the C side, not ReGameDLL**: task 6 and M1 test the real library.
+
+`csrs-game`, `csrs-engine`, `csrs-game-synth` and `csrs-pmove-world` have `#![forbid(unsafe_code)]`.
+
+### 17.5 The store design leaves room for S5 coexistence [verified for two stores; S5 shape inferred]
+
+- The engine is generic over `EntityStore` and reads and writes fields only through the `Record` trait. It never
+  names `NativeRecord` or `NativeStore` (checked by search of `crates/csrs-engine/src`).
+- `csrs-game-synth`'s tests run the engine on a **second store representation**: `ChunkedStore`, fixed capacity in
+  chunks that never move (the property a C-backed store needs, since C keeps pointers). The scenario gives equal
+  per-tick hashes on both stores (`the_engine_runs_the_same_on_a_second_store_representation`).
+- For S5 the store is the C-layout one, because ReGameDLL writes into it. Native Rust entity classes then sit next to
+  ReGameDLL classes in the **game layer**, reaching their shared fields through the same `Record` trait over the C
+  record; the engine sees one store and one game either way. Entity references are `Option<EntityId>` at the trait
+  and edict pointers in C memory, translated by the C record's accessors [inferred; tested when `csrs-gamedll`
+  implements `Record` in task 6].
+
+### 17.6 Crate layering: acyclic, and `csrs-engine` without the C ABI [verified, `cargo tree`]
+
+```
+csrs-text, csrs-math ─► csrs-bsp ─► csrs-world ─► csrs-game ─► csrs-engine           (no csrs-abi below this line)
+csrs-abi ─► csrs-pmove ─┐
+csrs-world, csrs-game ──┴─► csrs-pmove-world
+csrs-game, csrs-math, csrs-pmove, csrs-pmove-world ─► csrs-game-synth                (dev: csrs-engine, csrs-bsp)
+csrs-engine, csrs-game-synth ─► experiments/synth-run
+```
+
+Cargo refuses cycles. `csrs-engine` depends on `csrs-game`, `csrs-world`, `csrs-bsp` and `csrs-text`, and its
+dependency tree has no `csrs-abi` or `csrs-pmove`. The game crate supplies movement through the `player_move` event.
+This is why G5 became its own crate (section 13, item 5).
+
+### 17.7 Deterministic random numbers, draw order and lifecycle [verified, ran]
+
+- **The generator is Xash3D's** (`COM_RandomLong`/`COM_RandomFloat`, `common.c:65-136`), in `csrs_game::XashRng`,
+  seeded explicitly. One generator is shared by the engine, the game and movement, as in C, so the **order of draws**
+  is part of the behaviour: the engine draws where C does (`pm_shared` sounds through the movement host, a water
+  sound at a water transition), and its state is in the per-tick state hash.
+- **Checked against ReGameDLL's real draws** (`crates/csrs-spy/examples/rng_oracle.rs`): the C engine seeds from the
+  clock on first use, then draws for itself and for the game. Seeded from the capture's clock second (found by a
+  search in a window around the log's start time) and stepped past the engine's own unseen draws, our generator
+  reproduces **every** logged game draw and bot-command seed bit for bit: 11,061 of 11,061 (`de_dust2`) and 8,044 of
+  8,044 (`de_oilrig`). Unseen engine draws, as the oracle counts them: 17 before the first logged draw (16
+  `challenge_salt` values at server spawn would account for 16 [inferred]); then one stretch while the bots join
+  (100 draws on `de_dust2`, 50 on `de_oilrig`), of which 78 and 39 fall at bot commands that never reached
+  `CmdStart` and the rest (22 and 11) are engine draws the log does not identify; then two single draws per map.
+- **Determinism**: the same seed gives the same per-tick hashes; another seed changes them
+  (`runs_are_deterministic_and_the_seed_matters`). x86_64, i686 and `wasm32-unknown-unknown` give equal hashes on
+  3,001 ticks of the `de_nuke` scenario (`experiments/synth-run/`).
+- **Lifecycle** follows the C load path and frame, and is compared with the ReGameDLL call log: the lump order, the
+  classname-first rule, unknown classes freed at once, `Spawn` rejection, removals inside `Spawn`, the slot reuse
+  rule, `FreeOldEntities`, and the settle frames. `crates/csrs-spy/examples/game_load_shape.rs` replays ReGameDLL's
+  load decisions through the Rust engine: on both logged maps the slot and serial of every lump entity (101 of 101),
+  its key-value count (101 of 101) and every entity created inside `Spawn` (48 of 48) are equal.

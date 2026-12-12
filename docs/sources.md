@@ -570,3 +570,32 @@ Local, read-only; same fork state as above.
     both, the wasm32 build (`csrs-rust-wasm`);
   - the `world_query` fuzz target for 600 s on `77f87dd`.
 - No web sources were used.
+
+## Read and run in session 19 (S4 task 5b), 2026-12-11
+
+- **Xash3D engine** (`~/code/csjs/game/engine/engine/`, read-only), the functions ported or matched in 5b:
+  - `common/common.c`: `lran1` 65-97, `COM_SetRandomSeed` 109, `COM_RandomFloat` 120, `COM_RandomLong` 128.
+  - `server/sv_phys.c`: `SV_CheckVelocity` 68, `SV_TryThink`/`SV_RunThink` around 206-246, `SV_PlayerRunThink` 259,
+    `SV_Impact` 283, `SV_CheckWater` 434, `SV_ClipVelocity` 525, `SV_FlyMove` 567 (read; not used by this slice's move
+    types), `SV_PushEntity` 766, `SV_PushMove` 872, `SV_PushRotate` 986, `SV_Physics_Pusher` 1124,
+    `SV_Physics_Noclip` 1305, `SV_CheckWaterTransition` 1332, `SV_Physics_Toss` 1409, `SV_Physics_Entity` and
+    `SV_Physics` 1692-1819.
+  - `server/sv_world.c`: `SV_TouchLinks` 499-560 (the brush-trigger test 533-555), `SV_LinkEdict` 625ff.
+  - `server/sv_pmove.c`: `SV_CopyEdictToPhysEnt` 42, `SV_AddLinksToPmove` 190, `SV_SetupPMove` 515,
+    `SV_FinishPMove` 591, `SV_RunCmd` 878-1003.
+  - `server/sv_game.c`: `SV_SetMinMaxSize` 165-183, `SV_ConvertTrace` 274, `SV_InitEdict`/`SV_FreeEdict`/
+    `SV_AllocEdict` 969-1052, `pfnRunPlayerMove` 3795-3826, `SV_ParseEdict` 4862, `SV_LoadFromFile` 5056.
+  - `server/sv_init.c`: `SV_FreeOldEntities` 554, `SV_ActivateServer` 578, `SV_DeactivateServer` 681,
+    `SV_SpawnServer` 932 (the `challenge_salt` draws 953-954).
+- **Recordings analysed (private, counts only):** `calllog-dust2-v3` and `calllog-oilrig-v3` (`calllog.jsonl`) by
+  `game_load_shape` and `rng_oracle`; the five `wq-*-s1-bones` sessions by `world_parity`; the S2 movement corpus
+  by `pm_adapter_replay`; the `de_nuke` entity lump's class counts, read once to choose the scenario.
+- **Toolchain downloaded (approved, container only):** `nightly-2026-12-08` with `miri` and `rust-src` into the
+  `csrs-miri` image (`experiments/miri/Dockerfile`, base `rust:1-bookworm@sha256:75d26c23…`): rustc
+  1.102.0-nightly (0d885462f 2026-12-07), cargo 1.102.0-nightly (17f7fa48a 2026-12-05), miri 0.1.0
+  (0d885462f4 2026-12-07). Nothing installed on the host. The stable toolchain stays 1.100.0 (0ef1bc386 2026-11-09).
+- **Built and run:** workspace tests; `csrs-game-synth` tests (also with `GAME_DATA`); `experiments/synth-run` on
+  x86_64, i686 and wasm32 (Node in `csrs-emsdk-rust`); `world_parity`; `experiments/world-wasm`;
+  `pm_adapter_replay`; `game_load_shape`; `rng_oracle`; the spike natively and under Miri (three modes); Clippy
+  (host, i686, fuzz, experiments); the `world_query` fuzz target for 120 s.
+- No web sources were used.

@@ -1,0 +1,29 @@
+# synth-run (S4 task 5b)
+
+**Question.** Does the native engine slice (`csrs-engine`) running the synthetic game (`csrs-game-synth`) on a real
+map produce the same state, tick by tick, on x86_64, on i686 (the server's target, x87-free SSE2 code) and as
+`wasm32-unknown-unknown` under Node? Same code, same seed, executed, not just compiled.
+
+**What runs.** `src/lib.rs`: load `de_nuke` from its bytes (with `sound/materials.txt` for movement sounds), connect
+one player, and run `TICKS` frames of the scripted walk (`csrs_game_synth::script`: walk, strafe and jump, duck,
+back, stand; a 60 ms command every 20 ticks in the last phase, which the engine chops). The synthetic game opens
+doors, tosses crates, fires a missile that kills itself on touch, runs timers, spawners and children. After each
+tick it records two hashes: the engine's state hash (times, globals, RNG state, slots and serials, every record
+field, strings by content, area links, precache tables) and the game's own. `src/bin/native.rs` prints them;
+`run.mjs` runs the wasm module under Node and prints the same lines.
+
+**Command** (repo root; offline containers; the game data mounted read-only and never copied):
+```sh
+GAME_DATA=<your game-data directory> experiments/synth-run/run.sh       # TICKS=3000 SEED=7 by default
+```
+Output in `out/{x86_64,i686,wasm32}.tsv` (gitignored): tick hashes and a summary of counts, nothing from the map.
+
+**Result (2026-12-11, 3000 ticks, seed 7)** [verified, ran]:
+- i686: equal to x86_64 (3001 tick hashes); wasm32: equal to x86_64 (3001 tick hashes).
+- Summary (identical on all three): 167 entities at the end; 211 spawned, 51 removed during `Spawn`; 61 thinks;
+  18,072 touches; 34 door moves, 0 blocked; 2 engine frees notified; child born in frame 1/1; 0 movement errors;
+  0 stale handles resolved; 0 world errors; 59 sounds.
+
+**Limits.** One map and one script; the synthetic game is a test game, not CS rules. Equality across targets shows
+determinism of this code, not agreement with the C engine; that is checked separately (the C call-log shape
+comparison in `crates/csrs-spy/examples/game_load_shape.rs`, the RNG oracle, `world_parity`, the movement replay).
