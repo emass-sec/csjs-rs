@@ -986,6 +986,9 @@ This is why G5 became its own crate (section 13, item 5).
   `challenge_salt` values at server spawn would account for 16 [inferred]); then one stretch while the bots join
   (100 draws on `de_dust2`, 50 on `de_oilrig`), of which 78 and 39 fall at bot commands that never reached
   `CmdStart` and the rest (22 and 11) are engine draws the log does not identify; then two single draws per map.
+- **Task 5c follow-up** (`s4-results.md`, 5c-4): the two single unseen draws per map are the movement code's own
+  (`pmove->RandomLong`), and the 17 at start fit 16 salts plus the qport. 11 draws per joining fake player
+  remain unexplained, with the usual candidates eliminated in the source.
 - **Determinism**: the same seed gives the same per-tick hashes; another seed changes them
   (`runs_are_deterministic_and_the_seed_matters`). x86_64, i686 and `wasm32-unknown-unknown` give equal hashes on
   3,001 ticks of the `de_nuke` scenario (`experiments/synth-run/`).

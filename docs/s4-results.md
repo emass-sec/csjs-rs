@@ -1034,3 +1034,26 @@ production code. The rules are listed at the top of the module. Some are easy to
   backup runs the repeat twice (seed 0), then the backup and the new command. A 120 ms command runs as four 30 ms
   pieces. The time base ends at `sv.time + sv.frametime`. A client ahead of the window is refused while its
   `cmdtime` advances. Too many commands drops the client (`ClientDisconnect`).
+
+### 5c-4. The unexplained random draws, investigated [verified, ran; one stretch still open]
+
+`rng_oracle` has two new options. `--pm <pmove-v2.bin>` places the movement code's own draws (`pmove->RandomLong`
+and `RandomFloat` call `COM_RandomLong` directly, so the call log cannot show them; the movement stream records
+them) at their `PM_Move`. `--where` lists the functions the log shows around each place with hidden draws.
+
+| Draws the log does not show | `de_dust2` | `as_oilrig` | Explanation |
+|---|---:|---:|---|
+| Before the first logged draw | 17 | 17 | 16 `challenge_salt` at server spawn (`sv_init.c:953-955`) plus 1 qport at `Netchan_Init` (`net_chan.c:174`; the server runs without `-qport`) [inferred: counts and order fit] |
+| Single draws inside a player command | 2 | 2 | **Explained:** the movement code's draws, placed at their `PM_Move` from the movement stream. With them, 11,063 of 11,063 and 8,046 of 8,046 draws reproduce bit for bit [verified] |
+| While fake players join (40 frames) | 100 | 50 | 78 / 39 are `pfnRunPlayerMove` seeds (`sv_game.c:3822`) of commands that `SV_RunCmd`'s clock gate refused before `CmdStart`. **22 / 11 are still unexplained: 11 per joining player** |
+
+Eliminated for the 11 per player, each checked in the source: `sv_world.c:196` (only under `RANDOM_HULL_NULLIZATION`,
+which nothing defines, so not compiled); master heartbeats (`masterlist.c:187`: the server is not `public`, and
+`sv_nat` is 0); `SV_NewChaseDir` (`sv_move.c:469,487`: no `pfnMoveToOrigin` call in the logs); netchan setup
+(`net_chan.c:254`: fake clients get no netchan, `SV_FakeConnect` `sv_client.c:538-582`); water sound lists
+(`sounds.c:111`: no water transitions in the stretch); net fake loss (`net_ws.c:1214`: off). The calls logged in
+the stretch (`MessageBegin`/`End`, `AlertMessage`, `FindEntityByString`, `Voice_SetClientListening`, `SetAbsBox`,
+`StartFrame`) draw nothing. Next step when the join path is ported: a spy hook on the join (team selection and
+spawn) that records the generator's position. Production code skips no draws: the native engine draws only where
+C does (movement sounds and water sounds now; the challenge salts, qport and netchan sequence when the connection
+layer draws them).
