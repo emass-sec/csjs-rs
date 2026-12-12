@@ -954,3 +954,83 @@ not end: `Error::Malformed`.
   on x86_64, i686 and wasm32 (3,001 ticks; its state hash now includes the leaf state).
 - The Miri regression case for the 5a aliasing bug is kept (`experiments/game-interface-spike/tests/miri_regression.rs`):
   `experiments/miri/run.sh` requires Miri to report undefined behaviour on it, and it does.
+
+### 5c-2. Time and the server frame [verified, source, measured and tests]
+
+**What the reference does** (`host.c:615-768`, `sv_main.c:247-292` and `675-797`):
+- The host loop passes elapsed wall-clock time, scaled by `sys_timescale`, into `host.realtime`. A dedicated server
+  runs a frame once `1/(sys_ticrate + 1)` of that has passed since the last frame (`Host_Autosleep`). The frame's
+  length is **the host time that actually passed**, clamped to `[0.0001, 0.25]` s (`Host_FilterTime`). The bounds
+  are C floats widened to double.
+- With `sv_fps 0` (the default), the simulation advances by exactly that length: `sv.frametime = host.frametime`,
+  then `SV_Physics`, then `sv.time += sv.frametime`. With `sv_fps` set, an accumulator steps `1/(sv_fps - 0.01)`
+  (subtracted in float) as often as it holds, possibly zero times. A frame with no step sends nothing.
+- Frame order: `SV_CheckCmdTimes`, `SV_ReadPackets` (client commands), movevars, missing resources, timeouts,
+  `SV_RunGameFrame`, `SV_SendClientMessages`, `SV_PrepWorldFrame` (clears `EF_MUZZLEFLASH` and `EF_NOINTERP`).
+- **Measured in the reference call logs** (`calllog-dust2-v3`, `calllog-oilrig-v3`, `sys_ticrate 100`): of 1,827
+  steps between `StartFrame` calls, 16 are the zero-length settle frames at map load, 1,727 are within 1.5 µs of
+  `1/101` s (as precise as `globals->time`, a float, can show), and 84 are later: 33 by more than 50 µs, the
+  longest 0.22 s, the first frame after a load. None is shorter than `1/101` s beyond float rounding. So the
+  frames are `1/101` s apart, and the timestep is variable but nearly constant on an idle machine. The task 5a plan said a fixed 100 Hz tick "unless measurement says
+  otherwise"; measurement says otherwise, so the C rule is kept.
+
+**Port** (`crates/csrs-engine/src/time.rs`, `Engine::server_frame`):
+- `HostTimer::poll(now)` takes a wall-clock reading from a `Clock` the host owns and answers whether a frame is
+  due, and with what host time and length. `until_next` is for hosts that sleep, such as a browser timer.
+- `SimClock` holds the `sv_fps` accumulator. `Engine::server_frame(game, HostFrame, cmds)` runs the C frame order;
+  the transport attaches where `SV_ReadPackets` and `SV_SendClientMessages` sit.
+- Three clocks are kept apart: the **wall clock** is outside the engine (never read by it); **host time**
+  (`Engine::realtime`) is used by transport timing and the command clock; **simulation time** (`Engine::time`)
+  advances only by frames.
+- The game reads `globals->time` and `->frametime` rounded through `f32`, as C stores them. 5b returned the
+  doubles; this is fixed now.
+
+**Checks:**
+- 9 unit tests: the launch offset (0.1 s), the `1/101` gate at 1 ms polling, a late host getting one clamped frame
+  rather than a burst, `sys_ticrate 0`, `sys_timescale` (frames keep their wall-clock cadence and each is longer),
+  `until_next`, and the `sv_fps` step and clamp.
+- Feeding exactly `1/101` s per call can land one rounding step short, so C skips that frame; the test shows the
+  port does the same.
+- 2 engine tests: 0.2 s of 1 ms polling gives 20 frames whose lengths sum to the simulation time, with the game
+  seeing float times; `sv_fps 50` steps once every other 10 ms frame; one-frame effect bits are cleared and others
+  kept.
+
+### 5c-3. Client commands, checked against a real session [verified, ran]
+
+**Port** (`crates/csrs-engine/src/client.rs`, `Engine::client_move`, the gate in `pmove::run_cmd`):
+`SV_ParseClientMove`, `SV_EstablishTimeBase`, `SV_RunCmd`'s speed-hack gate and long-command halving, and
+`SV_CheckCmdTimes`. The decision (`plan_move`) and the halving (`split`) are pure functions, so the oracle runs the
+production code. The rules are listed at the top of the module. Some are easy to get wrong:
+- C stores commands newest first, and seeds are `incoming_sequence - i`.
+- A lost packet is made up for by repeating **the previous packet's last command** with seed 0 while more packets
+  were lost than backups sent, then by the backups.
+- `SV_EstablishTimeBase` assigns, rather than adds, the repeated command's length, so several repeats count once
+  in the time base (kept).
+- A frozen or paused client's view angles come from the **oldest** new command.
+- A long command is halved recursively, and an odd millisecond is lost each time (205 ms runs as eight pieces of
+  25 ms).
+
+**Oracle** (`crates/csrs-spy/examples/cmd_replay.rs`):
+- The S3 captures hold every WebSocket message between two unmodified browser clients and the original server;
+  the spy's movement stream from the same run holds every `PM_Move` the server ran.
+- The oracle replays each client's packets through S3's netchan and `clc` decoders, then through `plan_move` and
+  `split`. The commands it decides to run must equal the C server's, **in order and byte for byte**, per player.
+- Command: `cmd_replay --delta-lst <cstrike/delta.lst> --spy <spy/pmove-v2.bin> <capture.cap>`.
+
+| Capture | `clc_move` packets (after a loss) | Commands equal in order | Of them, pieces of halved commands | Not compared |
+|---|---:|---:|---:|---:|
+| `cap1` (truncated by its writer; read to the damage) | 2,931 (620) | 7,277 of 7,277 | 5,286 | 32 after the spy stream ends |
+| `cap2` (with a level change and rejoin) | 5,704 (1,669) | 14,767 of 14,767 | 10,150 | 2 after the spy stream ends; 2 packets in flight at the level change, which C did not read |
+
+- Every command C ran for these four connections, 22,044 in all, is reproduced in order. This covers
+  unspawned packets (ignored), backups, halving, and the time base's sequence seeds.
+- Two rules cover what a capture cannot show. A level change inactivates clients at some moment between the
+  server's last ordinary packet and its `reconnect`. A client packet recorded in that window is taken whole or not
+  at all, whichever C's sequence shows; both such packets were not read. Commands after the spy stream's last one
+  are counted, not compared.
+- Not covered by these sessions: a pause, `FL_FROZEN` (0 commands with the flag), repeats of the last command
+  (losses here were within the backups), and the clock gate. Those are covered by unit and engine tests only.
+- Engine test `client_moves_run_with_the_c_rules_for_losses_splits_and_the_clock_window`: a two-packet loss with one
+  backup runs the repeat twice (seed 0), then the backup and the new command. A 120 ms command runs as four 30 ms
+  pieces. The time base ends at `sv.time + sv.frametime`. A client ahead of the window is refused while its
+  `cmdtime` advances. Too many commands drops the client (`ClientDisconnect`).

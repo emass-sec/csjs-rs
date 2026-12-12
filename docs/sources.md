@@ -611,6 +611,20 @@ Local, read-only; same fork state as above.
   - `engine/server/sv_world.c`: `SV_FindTouchedLeafs` 581, `SV_LinkEdict` 627 (the leaf part and the `FOLLOW` copy).
   - `engine/server/sv_game.c`: `SV_InitEdict` 969, `pfnSetFatPVS` 4223, `pfnSetFatPAS` 4247, `Mod_HeadnodeVisible`
     4267, `pfnCheckVisibility` 4297, the edict allocation at game DLL load near 5315.
+  - `engine/common/host.c`: `sys_ticrate` 195, `host_maxfps` 203, `Host_CalcFPS` 622, `Host_Autosleep` 661,
+    `Host_FilterTime` 745, `Host_Frame` 775, the launch offset 1435 and the loop 1465-1470;
+    `engine/common/common.h:105-111` (`MIN_FPS`, `MAX_FPS_HARD`, `MAX_FRAMETIME`, `MIN_FRAMETIME`);
+    `engine/common/host_state.c:194` `COM_Frame`.
+  - `engine/server/sv_main.c`: `sv_fps` 117, `SV_CheckCmdTimes` 247, `SV_PrepWorldFrame` 626, `SV_RunGameFrame` 678,
+    `Host_ServerFrame` 754; `engine/server/sv_phys.c:1780` `SV_Physics`; `engine/common/net_ws.c:149`
+    `net_clockwindow`; `sv_speedhack_kick` at `sv_main.c:68`.
+  - `engine/server/sv_client.c`: `SV_EstablishTimeBase` 1102, the command clock reset 1383-1385, `SV_Begin_f`
+    2175-2193 (this fork runs `PlayerPreThink` at `begin`), `SV_PlayerIsFrozen` 3315, `SV_ParseClientMove` 3341;
+    `engine/server/sv_pmove.c`: `SV_SetupPMove` 515 (`pmove->time` from the time base), `SV_RunCmd` 878;
+    `engine/common/net_chan.c:1963` (`net_drop`); `engine/client/cl_main.c:134` and `engine/common/common.h:751`
+    (`CL_IsInGame` is true on a dedicated server).
+- **Recordings analysed (private, counts only):** the S3 captures `private/s3/cap1` and `cap2` (`capture.cap`,
+  `spy/pmove-v2.bin`) by `cmd_replay`; the frame spacing of `calllog-dust2-v3` and `calllog-oilrig-v3`.
 - **Recordings made (private, gitignored, counts only):** `e2e/s05/out/vis-{dust2,nuke,oilrig,aztec,airstrip}-s1`
   (`VISRANDOM=2000,1`, 4 client slots so the PAS is built, `sv_novis 0`, SSE2 engine, original ReGameDLL), read by
   `vis_parity`.

@@ -127,6 +127,8 @@ record! {
     takedamage / set_takedamage: f32,
     maxspeed / set_maxspeed: f32,
     teleport_time / set_teleport_time: f32,
+    /// `animtime`: clamped by the engine after a client's commands (`SV_ParseClientMove`).
+    animtime / set_animtime: f32,
     owner / set_owner: Option<EntityId>,
     groundentity / set_groundentity: Option<EntityId>,
     aiment / set_aiment: Option<EntityId>,

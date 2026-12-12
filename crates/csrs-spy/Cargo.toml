@@ -31,6 +31,13 @@ csrs-pmove-world = { path = "../csrs-pmove-world" }
 # examples/game_load_shape.rs (S4 task 5b): the native engine's map load against the C call log.
 csrs-engine = { path = "../csrs-engine" }
 csrs-game = { path = "../csrs-game" }
+# examples/cmd_replay.rs (S4 task 5c): a captured session's client packets through S3's decoders and the
+# engine's command decision, against the spy's movement stream.
+csrs-capture = { path = "../csrs-capture" }
+csrs-msg = { path = "../csrs-msg" }
+csrs-netchan = { path = "../csrs-netchan" }
+csrs-delta = { path = "../csrs-delta" }
+csrs-bitio = { path = "../csrs-bitio" }
 # examples/map_facts.rs (S4 task 2d): the map CRC as S3 computes it, the WADs a map uses as A0 computes them.
 csrs-signon = { path = "../csrs-signon" }
 csrs-assets = { path = "../csrs-assets" }

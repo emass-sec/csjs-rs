@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 
 use csrs_engine::{Cx, Engine, Settings};
-use csrs_game::{ClientId, EntityId, EntityStore, Game, NativeRecord, NativeStore, PlayerMoveState, Record, Spawned};
+use csrs_game::{ClientId, Context, EntityId, EntityStore, Game, NativeRecord, NativeStore, PlayerMoveState, Record, Spawned, UserCmd};
 
 /// `csrs_bsp::testkit::Builder::minimal` (a 128-unit floor at z = 0 and one inline model `*1`) with `lump` as its
 /// entity text.
@@ -106,6 +106,12 @@ impl<'a> Game<Cx<'a, NativeStore>> for FnGame {
     fn spawn(&mut self, _cx: &mut Cx<'a, NativeStore>, e: EntityId) -> Spawned {
         self.log.push(format!("spawn {e}"));
         Spawned::Keep
+    }
+    fn cmd_start(&mut self, cx: &mut Cx<'a, NativeStore>, c: ClientId, cmd: &UserCmd, seed: u32) {
+        self.log.push(format!("cmd {} msec {} fwd {} seed {} t {}", c.0, cmd.msec, cmd.forwardmove, seed as i32, cx.time()));
+    }
+    fn client_disconnect(&mut self, _cx: &mut Cx<'a, NativeStore>, c: ClientId) {
+        self.log.push(format!("disconnect {}", c.0));
     }
     fn start_frame(&mut self, cx: &mut Cx<'a, NativeStore>) {
         self.log.push("start_frame".into());
