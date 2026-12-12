@@ -8,26 +8,29 @@
 use csrs_bsp::testkit::{Builder, CS_HULLS};
 use csrs_bsp::LoadOptions;
 use csrs_world::consts::{contents, movetype, solid, DIST_EPSILON};
+mod common;
+
+use common::W;
 use csrs_world::{Body, Error, Map, ModelRef, SvWorld, Trace};
 
-fn world() -> SvWorld {
+fn world() -> W {
     let mut b = Builder::minimal();
     // Wind the floor clockwise seen from its front (above), as compilers do: the face bevels that
     // `TraceTexture` tests then face outward. The testkit's winding is the reverse.
     b.surfedges[..4].copy_from_slice(&[-4, -3, -2, -1]);
     let bsp = csrs_bsp::load(&b.bytes(), &LoadOptions { world: true, hulls: CS_HULLS, entities: None }).unwrap();
-    let mut w = SvWorld::new(Map::new(bsp));
+    let mut w = W::new(SvWorld::new(Map::new(bsp)));
     w.set_body(0, Some(Body { solid: solid::BSP, movetype: movetype::PUSH, model: Some(ModelRef::Brush(0)), ..Body::default() }));
     w
 }
 
 /// A line that also hits monsters and boxes (`no_monsters` 0).
-fn line(w: &SvWorld, a: [f32; 3], b: [f32; 3]) -> Trace {
+fn line(w: &W, a: [f32; 3], b: [f32; 3]) -> Trace {
     w.trace_line(a, b, 0, None, 0).unwrap()
 }
 
 /// A brush entity with model `*1` at `origin`, turned by `angles`, linked with a generous box.
-fn brush(w: &mut SvWorld, ent: u32, origin: [f32; 3], angles: [f32; 3], solid_kind: i32, skin: i32) {
+fn brush(w: &mut W, ent: u32, origin: [f32; 3], angles: [f32; 3], solid_kind: i32, skin: i32) {
     let b = Body {
         origin,
         angles,
@@ -267,8 +270,8 @@ fn link_order_decides_ties() {
         w.set_body(e, Some(b));
         w.link(e);
     }
-    let out = |w: &SvWorld| line(w, [64.0, 64.0, 20.0], [64.0, 64.0, 40.0]).ent;
-    let stay = |w: &SvWorld| line(w, [64.0, 64.0, 20.0], [64.0, 64.0, 21.0]).ent;
+    let out = |w: &W| line(w, [64.0, 64.0, 20.0], [64.0, 64.0, 40.0]).ent;
+    let stay = |w: &W| line(w, [64.0, 64.0, 20.0], [64.0, 64.0, 21.0]).ent;
     assert_eq!((out(&w), stay(&w)), (Some(2), Some(1)));
     // Relinking moves entity 1 to the tail.
     w.link(1);

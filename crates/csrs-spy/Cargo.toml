@@ -25,6 +25,12 @@ csrs-pmove-dll = { path = "../csrs-pmove-dll", optional = true }
 csrs-bsp = { path = "../csrs-bsp" }
 # examples/world_parity.rs (S4 task 4): the world queries as csrs-world answers them.
 csrs-world = { path = "../csrs-world" }
+# examples/pm_adapter_replay.rs (S4 task 5b): the movement corpus through csrs-pmove and the native world.
+csrs-pmove = { path = "../csrs-pmove" }
+csrs-pmove-world = { path = "../csrs-pmove-world" }
+# examples/game_load_shape.rs (S4 task 5b): the native engine's map load against the C call log.
+csrs-engine = { path = "../csrs-engine" }
+csrs-game = { path = "../csrs-game" }
 # examples/map_facts.rs (S4 task 2d): the map CRC as S3 computes it, the WADs a map uses as A0 computes them.
 csrs-signon = { path = "../csrs-signon" }
 csrs-assets = { path = "../csrs-assets" }

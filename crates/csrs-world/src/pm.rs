@@ -40,7 +40,7 @@ pub struct PhysEnt {
 
 /// The player hull sizes by `usehull` (`host.player_mins`/`player_maxs`): the game's `GetHullBounds`, or the
 /// engine defaults where it declined.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PlayerHulls {
     pub mins: [Vec3; 4],
     pub maxs: [Vec3; 4],
@@ -48,7 +48,7 @@ pub struct PlayerHulls {
 
 /// What one movement query needs besides its arguments: the map, the hull sizes, the call's entity list and
 /// the implicit `pmove->usehull`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct PmWorld<'a> {
     pub map: &'a Map,
     pub hulls: &'a PlayerHulls,
@@ -57,6 +57,14 @@ pub struct PmWorld<'a> {
     pub features: Features,
     /// The studio models, the engine's studio state and the game's bones; `None`: hitbox traces are refused.
     pub studio: Option<&'a crate::studio::Studio>,
+    /// The game's bone setup for hitbox traces (the movement code passes no entity: `edict` is `None`).
+    pub bones: &'a dyn crate::studio::Bones,
+}
+
+impl core::fmt::Debug for PmWorld<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PmWorld").field("ents", &self.ents.len()).field("usehull", &self.usehull).finish_non_exhaustive()
+    }
 }
 
 /// A hull chosen for a physent: a brush model's (with its `clip_mins`), a box (`pm_boxhull`) or hitboxes (the
@@ -209,7 +217,7 @@ impl<'a> PmWorld<'a> {
         let studio = self.studio.ok_or(Error::Unsupported("studio hitbox trace without studio models"))?;
         let d = sub(self.hulls.maxs[uh], self.hulls.mins[uh]);
         let size = [d[0] * 0.5, d[1] * 0.5, d[2] * 0.5];
-        studio.hull_for_studio(st, pe.frame, pe.sequence, pe.angles, pe.origin, size, pe.controller, pe.blending, None)
+        studio.hull_for_studio(self.bones, st, pe.frame, pe.sequence, pe.angles, pe.origin, size, pe.controller, pe.blending, None)
     }
 
     fn box_for(&self, pe: &PhysEnt, uh: usize) -> BoxHull {

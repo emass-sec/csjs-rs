@@ -14,12 +14,15 @@ use csrs_world::pm::{PhysEnt, PlayerHulls, PmWorld};
 use csrs_world::studio::{BoneMatrix, BoneRequest, Bones, Hitbox, Sequence, Studio, StudioModel, StudioRef, STUDIO_TRACE_HITBOX};
 use csrs_world::{Body, Error, Map, ModelRef, SvWorld, Trace};
 
+mod common;
+use common::W;
+
 type Log = Rc<RefCell<Vec<BoneRequest>>>;
 
 /// Fixed bones, every request logged.
 struct Fixed(Log);
 impl Bones for Fixed {
-    fn setup_bones(&mut self, q: &BoneRequest) -> Result<Vec<BoneMatrix>, Error> {
+    fn setup_bones(&self, q: &BoneRequest) -> Result<Vec<BoneMatrix>, Error> {
         self.0.borrow_mut().push(*q);
         let at = |z: f32| [[1.0, 0.0, 0.0, 64.0], [0.0, 1.0, 0.0, 64.0], [0.0, 0.0, 1.0, z]];
         Ok(vec![at(20.0), at(40.0)])
@@ -36,14 +39,15 @@ fn model(hitboxes: usize) -> StudioModel {
     }
 }
 
-fn world(m: StudioModel) -> (SvWorld, Log) {
+fn world(m: StudioModel) -> (W, Log) {
     let mut b = Builder::minimal();
     b.surfedges[..4].copy_from_slice(&[-4, -3, -2, -1]);
     let bsp = csrs_bsp::load(&b.bytes(), &LoadOptions { world: true, hulls: CS_HULLS, entities: None }).unwrap();
-    let mut w = SvWorld::new(Map::new(bsp));
+    let mut w = W::new(SvWorld::new(Map::new(bsp)));
     w.set_body(0, Some(Body { solid: solid::BSP, movetype: movetype::PUSH, model: Some(ModelRef::Brush(0)), ..Body::default() }));
     let log = Log::default();
-    w.studio = Studio { models: vec![m], bones: RefCell::new(Box::new(Fixed(log.clone()))), ..Studio::default() };
+    w.studio = Studio { models: vec![m], ..Studio::default() };
+    w.set_bones(Fixed(log.clone()));
     (w, log)
 }
 
@@ -64,12 +68,12 @@ fn body(flags_: i32, model_flags: u32, gamestate: i32) -> Body {
     }
 }
 
-fn place(w: &mut SvWorld, b: Body) {
+fn place(w: &mut W, b: Body) {
     w.set_body(1, Some(b));
     w.link(1);
 }
 
-fn down(w: &SvWorld, x: f32, from: f32, to: f32) -> Trace {
+fn down(w: &W, x: f32, from: f32, to: f32) -> Trace {
     w.trace_line([x, 64.0, from], [x, 64.0, to], 0, None, 0).unwrap()
 }
 
@@ -188,7 +192,7 @@ fn no_hitboxes_left_is_an_all_solid_trace() {
 #[test]
 fn hitbox_traces_need_a_bone_source() {
     let (mut w, _) = world(model(2));
-    w.studio.bones = RefCell::new(Box::new(csrs_world::studio::NoBones));
+    w.set_bones(csrs_world::studio::NoBones);
     place(&mut w, body(0, 0, 0));
     assert!(matches!(w.trace_line([64.0, 64.0, 100.0], [64.0, 64.0, 0.0], 0, None, 0), Err(Error::Unsupported(_))));
 }
@@ -213,7 +217,7 @@ fn physents(model_flags: u32) -> Vec<PhysEnt> {
 fn movement_uses_hitboxes_for_the_point_hull_or_when_the_model_asks() {
     let (w, log) = world(model(2));
     let ents = physents(0);
-    let pm = |usehull| PmWorld { map: &w.map, hulls: &HULLS, ents: &ents, usehull, features: Features::default(), studio: Some(&w.studio) };
+    let pm = |usehull| PmWorld { map: &w.map, hulls: &HULLS, ents: &ents, usehull, features: Features::default(), studio: Some(&w.studio), bones: w.ents.bones.as_ref() };
     let t = pm(2).player_trace([64.0, 64.0, 100.0], [64.0, 64.0, 0.0], pm_flags::NORMAL, -1).unwrap();
     assert_eq!((t.ent, t.hitgroup, t.fraction), (Some(1), 9, (56.0 - DIST_EPSILON) / 100.0));
     // Without an entity: no shield rule, and the request has no edict.
@@ -238,7 +242,7 @@ fn a_physent_without_any_model_is_skipped_by_traces_but_not_by_position_tests() 
     let (w, _) = world(model(2));
     let mut ents = physents(0);
     ents[1].studio = None;
-    let pm = PmWorld { map: &w.map, hulls: &HULLS, ents: &ents, usehull: 2, features: Features::default(), studio: Some(&w.studio) };
+    let pm = PmWorld { map: &w.map, hulls: &HULLS, ents: &ents, usehull: 2, features: Features::default(), studio: Some(&w.studio), bones: w.ents.bones.as_ref() };
     let t = pm.player_trace([64.0, 64.0, 100.0], [64.0, 64.0, 50.0], pm_flags::NORMAL, -1).unwrap();
     assert_eq!((t.ent, t.fraction), (None, 1.0));
     assert_eq!(pm.test_player_position([64.0, 64.0, 50.0], [0.0; 3]).unwrap().0, 1);
@@ -250,12 +254,12 @@ fn malformed_studio_data_is_an_error() {
     // (the engine reads past the sequence table there).
     struct Short;
     impl Bones for Short {
-        fn setup_bones(&mut self, _: &BoneRequest) -> Result<Vec<BoneMatrix>, Error> {
+        fn setup_bones(&self, _: &BoneRequest) -> Result<Vec<BoneMatrix>, Error> {
             Ok(vec![[[0.0; 4]; 3]])
         }
     }
     let (mut w, _) = world(model(2));
-    w.studio.bones = RefCell::new(Box::new(Short));
+    w.set_bones(Short);
     place(&mut w, body(0, 0, 0));
     assert!(matches!(w.trace_line([64.0, 64.0, 100.0], [64.0, 64.0, 0.0], 0, None, 0), Err(Error::Malformed(_))));
     let (mut w, _) = world(model(2));

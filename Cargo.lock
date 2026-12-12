@@ -89,6 +89,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "csrs-engine"
+version = "0.1.0"
+dependencies = [
+ "csrs-bsp",
+ "csrs-game",
+ "csrs-text",
+ "csrs-world",
+]
+
+[[package]]
+name = "csrs-game"
+version = "0.1.0"
+dependencies = [
+ "csrs-world",
+]
+
+[[package]]
+name = "csrs-game-synth"
+version = "0.1.0"
+dependencies = [
+ "csrs-bsp",
+ "csrs-engine",
+ "csrs-game",
+ "csrs-math",
+ "csrs-pmove",
+ "csrs-pmove-world",
+]
+
+[[package]]
 name = "csrs-game-thin"
 version = "0.1.0"
 dependencies = [
@@ -140,6 +169,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "csrs-pmove-world"
+version = "0.1.0"
+dependencies = [
+ "csrs-game",
+ "csrs-pmove",
+ "csrs-world",
+]
+
+[[package]]
 name = "csrs-signon"
 version = "0.1.0"
 dependencies = [
@@ -158,7 +196,11 @@ dependencies = [
  "csrs-abi",
  "csrs-assets",
  "csrs-bsp",
+ "csrs-engine",
+ "csrs-game",
+ "csrs-pmove",
  "csrs-pmove-dll",
+ "csrs-pmove-world",
  "csrs-signon",
  "csrs-world",
  "serde_json",

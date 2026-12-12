@@ -32,7 +32,7 @@ pub mod trace;
 pub use hull::{BoxHull, Hull};
 pub use map::{BrushModel, Map, ModelRef};
 pub use pm::{PhysEnt, PlayerHulls, PmWorld};
-pub use sv::{Body, SvWorld};
+pub use sv::{Bodies, Body, Entities, SvWorld};
 pub use trace::{Trace, TracePlane};
 
 /// Why a query has no answer.

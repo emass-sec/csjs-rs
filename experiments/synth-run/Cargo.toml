@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "synth-run"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-or-later"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+csrs-engine = { path = "../../crates/csrs-engine" }
+csrs-game = { path = "../../crates/csrs-game" }
+csrs-game-synth = { path = "../../crates/csrs-game-synth" }
+
+[profile.release]
+opt-level = 2

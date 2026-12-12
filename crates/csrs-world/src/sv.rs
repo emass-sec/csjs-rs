@@ -50,8 +50,68 @@ pub struct Body {
     pub gamestate: i32,
 }
 
-/// One server world: the map, the entities by edict number, the area tree, and the settings that change
-/// answers.
+/// Where the world queries read entities: the authoritative entity store, **at the moment of use**. `SvWorld`
+/// keeps no copy of any entity field (`docs/game-interface.md`, rule O2); what it keeps is what the engine itself
+/// derives at link time (the area tree) and the studio hull cache.
+///
+/// The engine implements this over its store; the parity tools and tests use [`Bodies`].
+pub trait Entities {
+    /// The body of an edict in use, read now; `None` for a free or missing slot (`SV_IsValidEdict`).
+    fn body(&self, ent: u32) -> Option<Body>;
+    /// The game's bone setup, for hitbox traces (`SV_StudioSetupBones`).
+    fn bones(&self) -> &dyn crate::studio::Bones;
+}
+
+/// A plain entity table with a bone source: for the parity tools, the fuzz target and tests, which replay recorded
+/// entity snapshots. The engine does not use it.
+pub struct Bodies {
+    bodies: Vec<Option<Body>>,
+    pub bones: Box<dyn crate::studio::Bones>,
+}
+
+impl Default for Bodies {
+    fn default() -> Self {
+        Bodies { bodies: Vec::new(), bones: Box::new(crate::studio::NoBones) }
+    }
+}
+
+impl core::fmt::Debug for Bodies {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Bodies").field("bodies", &self.bodies).finish_non_exhaustive()
+    }
+}
+
+impl Bodies {
+    /// Sets or frees (`None`) an edict's body. Linking is separate, as in the engine: a freed edict must also be
+    /// unlinked from the world's area tree ([`SvWorld::unlink`]).
+    pub fn set(&mut self, ent: u32, body: Option<Body>) {
+        let i = ent as usize;
+        if self.bodies.len() <= i {
+            self.bodies.resize(i + 1, None);
+        }
+        self.bodies[i] = body;
+    }
+
+    pub fn get(&self, ent: u32) -> Option<&Body> {
+        self.bodies.get(ent as usize).and_then(Option::as_ref)
+    }
+}
+
+impl Entities for Bodies {
+    fn body(&self, ent: u32) -> Option<Body> {
+        self.get(ent).cloned()
+    }
+    fn bones(&self) -> &dyn crate::studio::Bones {
+        self.bones.as_ref()
+    }
+}
+
+fn get<E: Entities + ?Sized>(ents: &E, ent: u32) -> Result<Body, Error> {
+    ents.body(ent).ok_or(Error::Malformed("entity not in use"))
+}
+
+/// One server world: the map, the area tree, the studio models and hull cache, and the settings that change
+/// answers. Entities are read through [`Entities`].
 #[derive(Debug)]
 pub struct SvWorld {
     pub map: Map,
@@ -64,9 +124,8 @@ pub struct SvWorld {
     /// `svs.groupop`, `svs.groupmask` (`pfnSetGroupMask`).
     pub groupop: i32,
     pub groupmask: i32,
-    bodies: Vec<Option<Body>>,
     pub area: AreaTree,
-    /// Studio models, the engine's studio hull state and the game's bones (shared with the movement queries).
+    /// Studio models and the engine's studio hull state (shared with the movement queries).
     pub studio: crate::studio::Studio,
 }
 
@@ -218,44 +277,20 @@ impl SvWorld {
             clienttrace: 1.0,
             groupop: 0,
             groupmask: 0,
-            bodies: Vec::new(),
             studio: crate::studio::Studio::default(),
         }
     }
 
-    /// Sets or frees (`None`) an edict's body. Linking is separate, as in the engine.
-    pub fn set_body(&mut self, ent: u32, body: Option<Body>) {
-        let i = ent as usize;
-        if self.bodies.len() <= i {
-            self.bodies.resize(i + 1, None);
-        }
-        if body.is_none() {
-            self.area.unlink(ent);
-        }
-        self.bodies[i] = body;
-    }
-
-    /// `SV_IsValidEdict`: in use (not free).
-    pub fn body(&self, ent: u32) -> Option<&Body> {
-        self.bodies.get(ent as usize).and_then(Option::as_ref)
-    }
-
-    fn valid(&self, ent: u32) -> bool {
-        self.body(ent).is_some()
-    }
-
-    fn get(&self, ent: u32) -> Result<&Body, Error> {
-        self.body(ent).ok_or(Error::Malformed("entity not in use"))
-    }
-
-    /// The area-tree part of `SV_LinkEdict` (`sv_world.c:627-693`), after the game set the absolute box: the
-    /// world and free edicts are never linked, a non-solid entity without special contents is only unlinked.
-    pub fn link(&mut self, ent: u32) {
+    /// The area-tree part of `SV_LinkEdict` (`sv_world.c:627-693`), after the game set the absolute box. `b` is
+    /// the edict's body as it is now (`None`: free). The world and free edicts are never linked; a non-solid entity
+    /// without special contents is only unlinked. The abs box is copied into the tree here, as the engine copies
+    /// it into its area links: it stays as it was until the next link, whatever the game writes in between.
+    pub fn link(&mut self, ent: u32, b: Option<&Body>) {
         self.area.unlink(ent);
         if ent == 0 {
             return;
         }
-        let Some(b) = self.body(ent) else { return };
+        let Some(b) = b else { return };
         if b.solid == solid::NOT && b.skin >= contents::EMPTY {
             return;
         }
@@ -321,16 +356,17 @@ impl SvWorld {
     }
 
     /// `SV_ClipMoveToEntity` (`sv_world.c:821-942`): the move against one entity, in its frame.
-    pub fn clip_move_to_entity(&self, ent: u32, start: Vec3, mins: Vec3, maxs: Vec3, end: Vec3, trace_flags: i32) -> Result<Trace, Error> {
-        let b = self.get(ent)?;
-        self.clip_move_body(ent, b, start, mins, maxs, end, trace_flags)
+    #[allow(clippy::too_many_arguments)]
+    pub fn clip_move_to_entity<E: Entities + ?Sized>(&self, ents: &E, ent: u32, start: Vec3, mins: Vec3, maxs: Vec3, end: Vec3, trace_flags: i32) -> Result<Trace, Error> {
+        let b = get(ents, ent)?;
+        self.clip_move_body(ents, ent, &b, start, mins, maxs, end, trace_flags)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn clip_move_body(&self, ent: u32, b: &Body, start: Vec3, mins: Vec3, maxs: Vec3, end: Vec3, trace_flags: i32) -> Result<Trace, Error> {
+    fn clip_move_body<E: Entities + ?Sized>(&self, ents: &E, ent: u32, b: &Body, start: Vec3, mins: Vec3, maxs: Vec3, end: Vec3, trace_flags: i32) -> Result<Trace, Error> {
         let (chosen, mut offset) = match b.model {
             // Hitboxes: the offset is cleared. A SOLID_BSP studio entity with angles still turns the move below.
-            Some(ModelRef::Studio(st)) => match self.hull_for_studio_model(ent, b, st, mins, maxs, trace_flags)? {
+            Some(ModelRef::Studio(st)) => match self.hull_for_studio_model(ents.bones(), ent, b, st, mins, maxs, trace_flags)? {
                 Some(set) => (Chosen::Studio(set), [0.0; 3]),
                 None => self.hull_for_entity(b, mins, maxs)?,
             },
@@ -377,7 +413,7 @@ impl SvWorld {
     /// `sv_clienttrace` units); `None`: the entity's box. A client's hitboxes use the engine's own pitch blend and
     /// centred controllers, not the entity's.
     #[allow(clippy::too_many_arguments)]
-    fn hull_for_studio_model(&self, ent: u32, b: &Body, st: crate::studio::StudioRef, mins: Vec3, maxs: Vec3, trace_flags: i32) -> Result<Option<crate::studio::StudioHullSet>, Error> {
+    fn hull_for_studio_model(&self, bones: &dyn crate::studio::Bones, ent: u32, b: &Body, st: crate::studio::StudioRef, mins: Vec3, maxs: Vec3, trace_flags: i32) -> Result<Option<crate::studio::StudioHullSet>, Error> {
         let mut size = sub(maxs, mins);
         let mut scale = 0.5f32;
         let mut complex = false;
@@ -404,9 +440,9 @@ impl SvWorld {
             let seq = usize::try_from(b.sequence).ok().and_then(|i| m.sequences.get(i)).ok_or(Error::Malformed("client sequence out of range (the engine would read past the table)"))?;
             let mut angles = b.angles;
             let blend = player_blend(seq, &mut angles[0]);
-            self.studio.hull_for_studio(st, b.frame, b.sequence, angles, b.origin, size, [0x7F; 4], [blend as u8, 0], edict)?
+            self.studio.hull_for_studio(bones, st, b.frame, b.sequence, angles, b.origin, size, [0x7F; 4], [blend as u8, 0], edict)?
         } else {
-            self.studio.hull_for_studio(st, b.frame, b.sequence, b.angles, b.origin, size, b.controller, b.blending, edict)?
+            self.studio.hull_for_studio(bones, st, b.frame, b.sequence, b.angles, b.origin, size, b.controller, b.blending, edict)?
         };
         Ok(Some(set))
     }
@@ -432,9 +468,10 @@ impl SvWorld {
 
     /// `SV_ClipToEntity` (`sv_world.c:1090-1179`): false stops the walk of the current list (the trace is
     /// all solid).
-    fn clip_to_entity(&self, touch: u32, clip: &mut MoveClip) -> Result<bool, Error> {
-        let t = self.get(touch)?;
-        let pass = self.body(clip.passedict);
+    fn clip_to_entity<E: Entities + ?Sized>(&self, ents: &E, touch: u32, clip: &mut MoveClip) -> Result<bool, Error> {
+        let t = &get(ents, touch)?;
+        let pass = ents.body(clip.passedict);
+        let pass = pass.as_ref();
         if let Some(p) = pass {
             if t.groupinfo != 0 && p.groupinfo != 0 && !group_op(self.groupop, t.groupinfo, p.groupinfo) {
                 return Ok(true);
@@ -491,9 +528,9 @@ impl SvWorld {
         let tr = if t.solid == solid::CUSTOM {
             return Err(Error::Unsupported("SOLID_CUSTOM (game physics callback)"));
         } else if t.flags & flags::MONSTER != 0 {
-            self.clip_move_body(touch, t, clip.start, clip.mins2, clip.maxs2, clip.end, clip.trace_flags)?
+            self.clip_move_body(ents, touch, t, clip.start, clip.mins2, clip.maxs2, clip.end, clip.trace_flags)?
         } else {
-            self.clip_move_body(touch, t, clip.start, clip.mins, clip.maxs, clip.end, clip.trace_flags)?
+            self.clip_move_body(ents, touch, t, clip.start, clip.mins, clip.maxs, clip.end, clip.trace_flags)?
         };
         combine(&mut clip.trace, tr, touch);
         Ok(true)
@@ -501,11 +538,11 @@ impl SvWorld {
 
     /// `SV_ClipToLinks` and `SV_ClipToPortals` (`sv_world.c:1188-1245`): each node's list in link order, then
     /// the children the box reaches.
-    fn clip_to_links(&self, node: usize, list: List, clip: &mut MoveClip) -> Result<(), Error> {
+    fn clip_to_links<E: Entities + ?Sized>(&self, ents: &E, node: usize, list: List, clip: &mut MoveClip) -> Result<(), Error> {
         let n = &self.area.nodes[node];
         let mut stopped = false;
         for &touch in &n.lists[list as usize] {
-            if !self.clip_to_entity(touch, clip)? {
+            if !self.clip_to_entity(ents, touch, clip)? {
                 stopped = true; // trace.allsolid
                 break;
             }
@@ -515,10 +552,10 @@ impl SvWorld {
         }
         let a = n.axis as usize;
         if clip.boxmaxs[a] > n.dist {
-            self.clip_to_links(n.children[0], list, clip)?;
+            self.clip_to_links(ents, n.children[0], list, clip)?;
         }
         if clip.boxmins[a] < n.dist {
-            self.clip_to_links(n.children[1], list, clip)?;
+            self.clip_to_links(ents, n.children[1], list, clip)?;
         }
         Ok(())
     }
@@ -528,8 +565,8 @@ impl SvWorld {
     /// (`None`: the world, as the engine substitutes it). `kind` is the game's `fNoMonsters` value: the low
     /// byte is the move type, the rest `ignoretrans`.
     #[allow(clippy::too_many_arguments)]
-    pub fn sv_move(&self, start: Vec3, mins: Vec3, maxs: Vec3, end: Vec3, kind: i32, pass: Option<u32>, monsterclip: bool, trace_flags: i32) -> Result<Trace, Error> {
-        let world = self.clip_move_to_entity(0, start, mins, maxs, end, trace_flags)?;
+    pub fn sv_move<E: Entities + ?Sized>(&self, ents: &E, start: Vec3, mins: Vec3, maxs: Vec3, end: Vec3, kind: i32, pass: Option<u32>, monsterclip: bool, trace_flags: i32) -> Result<Trace, Error> {
+        let world = self.clip_move_to_entity(ents, 0, start, mins, maxs, end, trace_flags)?;
         if world.fraction == 0.0 {
             return Ok(world);
         }
@@ -556,16 +593,16 @@ impl SvWorld {
         let (lo, hi) = move_bounds(start, clip.mins2, clip.maxs2, clip.end);
         clip.boxmins = lo;
         clip.boxmaxs = hi;
-        self.clip_to_links(0, List::Solid, &mut clip)?;
-        self.clip_to_links(0, List::Portal, &mut clip)?;
+        self.clip_to_links(ents, 0, List::Solid, &mut clip)?;
+        self.clip_to_links(ents, 0, List::Portal, &mut clip)?;
         clip.trace.fraction *= world.fraction;
         Ok(clip.trace)
     }
 
     /// `pfnTraceLine` (`sv_game.c:2097-2105`): a point move; a missing or freed hit entity becomes the world.
-    pub fn trace_line(&self, v1: Vec3, v2: Vec3, no_monsters: i32, skip: Option<u32>, trace_flags: i32) -> Result<Trace, Error> {
-        let mut t = self.sv_move(v1, [0.0; 3], [0.0; 3], v2, no_monsters, skip, false, trace_flags)?;
-        if !t.ent.is_some_and(|e| self.valid(e)) {
+    pub fn trace_line<E: Entities + ?Sized>(&self, ents: &E, v1: Vec3, v2: Vec3, no_monsters: i32, skip: Option<u32>, trace_flags: i32) -> Result<Trace, Error> {
+        let mut t = self.sv_move(ents, v1, [0.0; 3], [0.0; 3], v2, no_monsters, skip, false, trace_flags)?;
+        if !t.ent.is_some_and(|e| ents.body(e).is_some()) {
             t.ent = Some(0);
         }
         Ok(t)
@@ -573,16 +610,17 @@ impl SvWorld {
 
     /// `pfnTraceHull` (`sv_game.c:2130-2139`): the move with the world model's clipping hull box `hull`
     /// (out of range: 0).
-    pub fn trace_hull(&self, v1: Vec3, v2: Vec3, no_monsters: i32, hull: i32, skip: Option<u32>, trace_flags: i32) -> Result<Trace, Error> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn trace_hull<E: Entities + ?Sized>(&self, ents: &E, v1: Vec3, v2: Vec3, no_monsters: i32, hull: i32, skip: Option<u32>, trace_flags: i32) -> Result<Trace, Error> {
         let h = if (0..=3).contains(&hull) { hull as usize } else { 0 };
         let (mins, maxs) = (self.map.clip_mins(0, h)?, self.map.clip_maxs(0, h)?);
-        self.sv_move(v1, mins, maxs, v2, no_monsters, skip, false, trace_flags)
+        self.sv_move(ents, v1, mins, maxs, v2, no_monsters, skip, false, trace_flags)
     }
 
     /// `pfnTraceModel` (`sv_game.c:2170-2210`): one entity alone; a brush model is clipped as a pusher.
     /// `None` when the edict is not valid (the engine leaves the result untouched).
-    pub fn trace_model(&self, v1: Vec3, v2: Vec3, hull: i32, ent: u32, trace_flags: i32) -> Result<Option<Trace>, Error> {
-        let Some(b) = self.body(ent) else { return Ok(None) };
+    pub fn trace_model<E: Entities + ?Sized>(&self, ents: &E, v1: Vec3, v2: Vec3, hull: i32, ent: u32, trace_flags: i32) -> Result<Option<Trace>, Error> {
+        let Some(b) = ents.body(ent) else { return Ok(None) };
         let h = if (0..=3).contains(&hull) { hull as usize } else { 0 };
         let (mins, maxs) = (self.map.clip_mins(0, h)?, self.map.clip_maxs(0, h)?);
         if b.solid == solid::CUSTOM {
@@ -592,17 +630,17 @@ impl SvWorld {
             let mut pusher = b.clone();
             pusher.movetype = movetype::PUSH;
             pusher.solid = solid::BSP;
-            self.clip_move_body(ent, &pusher, v1, mins, maxs, v2, trace_flags)?
+            self.clip_move_body(ents, ent, &pusher, v1, mins, maxs, v2, trace_flags)?
         } else {
-            self.clip_move_body(ent, b, v1, mins, maxs, v2, trace_flags)?
+            self.clip_move_body(ents, ent, &b, v1, mins, maxs, v2, trace_flags)?
         };
         Ok(Some(t))
     }
 
     /// `pfnTraceTexture` -> `SV_TraceSurface` (`sv_world.c:1393-1437`): the surface a line hits on a brush
     /// entity (hull 0's offset), or `None`.
-    pub fn trace_texture(&self, ent: u32, v1: Vec3, v2: Vec3) -> Result<Option<SurfaceId>, Error> {
-        let Some(b) = self.body(ent) else { return Ok(None) };
+    pub fn trace_texture<E: Entities + ?Sized>(&self, ents: &E, ent: u32, v1: Vec3, v2: Vec3) -> Result<Option<SurfaceId>, Error> {
+        let Some(b) = ents.body(ent) else { return Ok(None) };
         let Some(ModelRef::Brush(model)) = b.model else { return Ok(None) };
         self.map.trace_surface(model, b.origin, b.angles, v1, v2)
     }
@@ -610,17 +648,32 @@ impl SvWorld {
     /// `SV_PointContents` (`sv_world.c:775-804`): the world's hull 0 from node 0, then the non-solid brush
     /// entities in the area tree (`SV_WaterLinks`), by contents rank. Returns `(contents with currents folded
     /// into water, true contents)`.
-    pub fn point_contents(&self, p: Vec3) -> Result<(i32, i32), Error> {
+    pub fn point_contents<E: Entities + ?Sized>(&self, ents: &E, p: Vec3) -> Result<(i32, i32), Error> {
         let mut c = self.map.hull(0, 0)?.point_contents(0, p)?;
-        self.water_links(p, &mut c, 0)?;
+        self.water_links(ents, p, &mut c, 0)?;
         Ok((fold_current(c), c))
     }
 
+    /// The brush-trigger test of `SV_TouchLinks` (`sv_world.c:533-555`): whether a box of size `mins`..`maxs` at
+    /// `origin` is inside the trigger's clip hull for that size (the hull's contents at the point are solid). A
+    /// trigger that is free or not a brush model answers `true`: the C only tests brush triggers.
+    pub fn trigger_contains<E: Entities + ?Sized>(&self, ents: &E, trigger: u32, origin: Vec3, mins: Vec3, maxs: Vec3) -> Result<bool, Error> {
+        let Some(t) = ents.body(trigger) else { return Ok(true) };
+        let Some(ModelRef::Brush(model)) = t.model else { return Ok(true) };
+        let (Chosen::Bsp(hull, _), offset) = self.hull_for_bsp(&t, mins, maxs)? else { unreachable!("hull_for_bsp gives a bsp hull") };
+        let test = if crate::consts::model_flags_has_origin(self.map.model(model)?.flags) && !is_null(t.angles) {
+            matrix_itransform(&matrix_from_entity(t.angles, offset, 1.0), origin)
+        } else {
+            sub(origin, offset)
+        };
+        Ok(hull.point_contents(hull.firstclipnode, test)? == contents::SOLID)
+    }
+
     /// `SV_WaterLinks` (`sv_world.c:702-767`). A point exactly on a node's plane visits neither child.
-    fn water_links(&self, p: Vec3, c: &mut i32, node: usize) -> Result<(), Error> {
+    fn water_links<E: Entities + ?Sized>(&self, ents: &E, p: Vec3, c: &mut i32, node: usize) -> Result<(), Error> {
         let n = &self.area.nodes[node];
         for &e in &n.lists[List::Solid as usize] {
-            let t = self.get(e)?;
+            let t = &get(ents, e)?;
             if t.solid != solid::NOT {
                 continue;
             }
@@ -649,10 +702,10 @@ impl SvWorld {
         }
         let a = n.axis as usize;
         if p[a] > n.dist {
-            self.water_links(p, c, n.children[0])?;
+            self.water_links(ents, p, c, n.children[0])?;
         }
         if p[a] < n.dist {
-            self.water_links(p, c, n.children[1])?;
+            self.water_links(ents, p, c, n.children[1])?;
         }
         Ok(())
     }
