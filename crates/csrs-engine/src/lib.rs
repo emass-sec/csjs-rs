@@ -24,7 +24,7 @@ pub mod client;
 mod hash;
 mod lump;
 mod phys;
-mod pmove;
+pub mod pmove;
 mod resources;
 mod view;
 

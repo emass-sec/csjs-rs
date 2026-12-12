@@ -652,3 +652,7 @@ Local, read-only; same fork state as above.
   (`SoundList_GetRandom`, the default lists); `engine/common/pm_trace.c:217-223` (the empty-hull check).
 - Call logs used by `follow_oracle`: `e2e/s05/out/calllog-dust2-v3/calllog.jsonl`,
   `e2e/s05/out/calllog-oilrig-v3/calllog.jsonl` (and the v2 runs, same counts), recorded in session 18; run 2026-12-11.
+- Part 7 (chained movement), read 2026-12-11: `~/code/csjs/game/engine/engine/server/sv_pmove.c:515-590`
+  (`SV_SetupPMove`, angles from `v_angle`), `:591-660` (`SV_FinishPMove`, angles back at `:646-649`), `:925-945` (`SV_RunCmd`: the
+  command's view angles into `v_angle` unless `fixangle`, then `PlayerPreThink`). Streams: `e2e/s05/out/sse2full-cov-*/pmove-v2.bin`
+  (the S2 strict corpus) and the S3 captures' `spy/pmove-v2.bin` (local only, under `private/`), run 2026-12-11.

@@ -9,7 +9,17 @@
 //! engine's nondeterministic inputs come from the recording (`RandomLong`, `Sys_FloatTime`), and the file the
 //! movement code loads (`sound/materials.txt`) comes from the game data, its length checked against the recording.
 //!
-//!   pm_adapter_replay --bsp <map.bsp> --game <game dir> --stream <pmove-v2.bin> [--examples <n>]
+//!   pm_adapter_replay --bsp <map.bsp> --game <game dir> --stream <pmove-v2.bin> [--examples <n>] [--chain]
+//!
+//! `--chain` (S4 task 5c, toward continuous simulation): each player keeps an edict (`NativeRecord`) that is never
+//! restored from the recording after the first command. After each `PM_Move`, Rust's result is written into it with
+//! the engine's own `SV_FinishPMove` rules (`csrs_engine::pmove::finish_to_record`); the next command's input is
+//! rebuilt from it with the engine's `SV_SetupPMove` rules (`setup_from_record`). Where that rebuilt input differs
+//! from the recorded one, something outside movement changed the player between the commands (the game, or engine
+//! physics); that value is taken from the recording and counted by field. The census is the list of what a
+//! continuous engine still needs from its game; every other field already evolves in Rust alone. The per-command
+//! clock (`time`, `frametime`), the command, the entity lists and the shared struct's leftovers (`forward`, texture
+//! name) stay recorded inputs.
 //!
 //! Runs on i686 only: the recordings hold the i386 `playermove_t` bytes, which are copied into the struct as they
 //! are. Exit 1 on any difference. Prints counts and field names only (no map content).
@@ -182,6 +192,44 @@ mod imp {
         Ok(())
     }
 
+    /// Byte range of a head field.
+    fn field_range(off: usize, k: &compare::Kind) -> core::ops::Range<usize> {
+        let n = match k {
+            compare::Kind::Int | compare::Kind::Float => 4,
+            compare::Kind::Vec3 => 12,
+            compare::Kind::CStr(n) => *n,
+            compare::Kind::Char => 1,
+        };
+        off..off + n
+    }
+
+    /// The head fields `SV_SetupPMove` fills from the edict, by their names in `compare::HEAD_FIELDS`.
+    const RECORD_FIELDS: &[&str] = &[
+        "origin", "angles", "oldangles", "velocity", "movedir", "basevelocity", "view_ofs", "flDuckTime", "bInDuck", "flTimeStepSound", "iStepLeft", "flFallVelocity",
+        "punchangle", "flSwimTime", "effects", "flags", "usehull", "gravity", "friction", "oldbuttons", "waterjumptime", "dead", "deadflag", "spectator", "movetype",
+        "onground", "waterlevel", "watertype", "maxspeed", "clientmaxspeed", "iuser1", "iuser2", "iuser3", "iuser4", "fuser1", "fuser2", "fuser3", "fuser4",
+    ];
+
+    /// `--chain` state: each player's edict and last `onground`, and the edit census.
+    #[derive(Default)]
+    struct Chain {
+        players: std::collections::HashMap<i32, (csrs_game::NativeRecord, i32)>,
+        edits: std::collections::BTreeMap<String, u64>,
+        chained: u64,
+        edited: u64,
+        exact: u64,
+    }
+
+    /// The movement state of `p` as `SV_FinishPMove` reads it, with the command's buttons and a physent list of the
+    /// right length (`finish_to_record` checks `onground` against it).
+    fn finished_state(p: &PlayerMove) -> csrs_game::PlayerMoveState {
+        let mut st = csrs_game::PlayerMoveState::default();
+        let _ = csrs_pmove_world::read_state(p, &mut st);
+        st.cmd.buttons = p.cmd.buttons;
+        st.physents = vec![csrs_game::MoveEnt::default(); p.numphysent.max(0) as usize];
+        st
+    }
+
     #[derive(Default)]
     struct Totals {
         calls: u64,
@@ -194,12 +242,14 @@ mod imp {
     pub fn main() -> i32 {
         let mut args = std::env::args().skip(1);
         let (mut bsp, mut game, mut streams, mut examples) = (None, None, Vec::new(), 10usize);
+        let mut chain: Option<Chain> = None;
         while let Some(a) = args.next() {
             match a.as_str() {
                 "--bsp" => bsp = args.next().map(PathBuf::from),
                 "--game" => game = args.next().map(PathBuf::from),
                 "--stream" => streams.push(PathBuf::from(args.next().expect("--stream <file>"))),
                 "--examples" => examples = args.next().and_then(|v| v.parse().ok()).expect("--examples <n>"),
+                "--chain" => chain = Some(Chain::default()),
                 _ => panic!("unknown argument {a}"),
             }
         }
@@ -223,6 +273,51 @@ mod imp {
                 let mut problems = Vec::new();
                 if let Err(e) = setup(&mut p, &mut mv, &call, &map_name) {
                     problems.push(e);
+                }
+                let mut chained = false;
+                if let Some(c) = chain.as_mut() {
+                    if call.entry == 0 {
+                        c.players.clear();
+                    } else if let Some((rec, last_onground)) = c.players.get_mut(&call.player_index) {
+                        // Rebuild the input from the edict with the engine's rules; keep the recorded value only
+                        // where the two differ (an edit made outside the movement code). First `SV_RunCmd`'s own
+                        // write: the command's view angles into `v_angle` unless `fixangle` (`sv_pmove.c:935`).
+                        use csrs_game::Record as _;
+                        if rec.fixangle() == 0 {
+                            rec.set_v_angle(p.cmd.viewangles);
+                        }
+                        let mut st = csrs_game::PlayerMoveState::default();
+                        csrs_engine::pmove::setup_from_record(rec, &mut st, p.multiplayer != 0, *last_onground, mv.maxspeed);
+                        let mut scratch = new_player_move();
+                        let _ = csrs_pmove_world::write_state(&mut scratch, &st);
+                        let predicted = bytes_of(&mut *scratch)[..pm::HEAD].to_vec();
+                        let raw = bytes_of(&mut *p);
+                        let mut any = false;
+                        for (name, off, k) in compare::HEAD_FIELDS {
+                            if !RECORD_FIELDS.contains(name) {
+                                continue;
+                            }
+                            let r = field_range(*off, k);
+                            if raw[r.clone()] != predicted[r.clone()] {
+                                *c.edits.entry((*name).to_string()).or_default() += 1;
+                                any = true;
+                            }
+                        }
+                        c.chained += 1;
+                        c.edited += u64::from(any);
+                        chained = true;
+                    } else {
+                        // The first command of a player: the edict starts from the recorded input, the only time.
+                        use csrs_game::Record as _;
+                        let mut rec = csrs_game::NativeRecord::default();
+                        let mut st = finished_state(&p);
+                        st.cmd.buttons = p.oldbuttons as u16;
+                        csrs_engine::pmove::finish_to_record(&mut rec, &st);
+                        rec.set_gravity(p.gravity);
+                        rec.set_health(if p.dead != 0 { 0.0 } else { 100.0 });
+                        rec.set_maxspeed(p.clientmaxspeed);
+                        c.players.insert(call.player_index, (rec, p.onground));
+                    }
                 }
                 // The library's hidden stuck state must have evolved like the recording; then resync (as pm-replay).
                 if let Some((_, rec)) = call.game_state.iter().find(|g| g.0 == "rgStuckLast") {
@@ -273,6 +368,17 @@ mod imp {
                         problems.push("touch list differs".into());
                     }
                 }
+                if let Some(c) = chain.as_mut() {
+                    if call.entry == 1 {
+                        // Rust's result goes into the edict with `SV_FinishPMove`'s rules: the next command starts there.
+                        let st = finished_state(&p);
+                        if let Some((rec, last_onground)) = c.players.get_mut(&call.player_index) {
+                            csrs_engine::pmove::finish_to_record(rec, &st);
+                            *last_onground = p.onground;
+                        }
+                        c.exact += u64::from(chained && problems.is_empty());
+                    }
+                }
                 if problems.is_empty() {
                     t.exact += 1;
                 } else if t.failures.len() < examples {
@@ -286,6 +392,14 @@ mod imp {
         println!("map {map_name}: {} calls, {} exact, {} different; {} callbacks made", t.calls, t.exact, t.calls - t.exact, t.callbacks);
         for (k, v) in &t.by_cb {
             println!("  {k}: {v}");
+        }
+        if let Some(c) = &chain {
+            println!("chain: {} commands with their input rebuilt from the edict, {} of them exact; {} needed an edit from outside the movement code", c.chained, c.exact, c.edited);
+            let mut by: Vec<_> = c.edits.iter().collect();
+            by.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+            for (k, v) in by {
+                println!("  edited between commands: {k} {v}");
+            }
         }
         for f in &t.failures {
             println!("DIFF {f}");
