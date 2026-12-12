@@ -127,6 +127,8 @@ pub struct SvWorld {
     pub area: AreaTree,
     /// Studio models and the engine's studio hull state (shared with the movement queries).
     pub studio: crate::studio::Studio,
+    /// The world's PVS, and its PAS once [`SvWorld::build_pas`] ran (task 5c).
+    pub vis: crate::vis::Vis,
 }
 
 /// The hull chosen for an entity, with its `clip_mins` (box and studio hulls have none: zero).
@@ -269,6 +271,7 @@ impl SvWorld {
     /// `SV_ClearWorld` for a new map: no entities, an empty area tree over the world model's bounds.
     pub fn new(map: Map) -> SvWorld {
         let (mins, maxs) = map.bsp.models.first().map_or(([0.0; 3], [0.0; 3]), |m| (m.mins, m.maxs));
+        let vis = crate::vis::Vis::new(&map.bsp, false);
         SvWorld {
             area: AreaTree::new(mins, maxs),
             map,
@@ -278,7 +281,40 @@ impl SvWorld {
             groupop: 0,
             groupmask: 0,
             studio: crate::studio::Studio::default(),
+            vis,
         }
+    }
+
+    /// `Mod_CalcPHS`: the engine builds the PAS only for a server with more than one client slot
+    /// (`mod_bmodel.c:4257-4258`); without it, every PAS is full.
+    pub fn build_pas(&mut self) {
+        self.vis = crate::vis::Vis::new(&self.map.bsp, true);
+    }
+
+    /// The leaf part of `SV_LinkEdict` (`sv_world.c:638-659`) for an edict's slot state: see
+    /// [`Vis::link_leafs`](crate::vis::Vis::link_leafs). The engine calls it after the abs box and before
+    /// [`SvWorld::link`], for every link except the world's and a free edict's; `follow` is the aiment's leaf state
+    /// for a `MOVETYPE_FOLLOW` entity with a valid aiment.
+    pub fn link_leafs(&self, state: &mut crate::vis::Leafs, absmin: Vec3, absmax: Vec3, has_model: bool, follow: Option<&crate::vis::Leafs>) -> Result<(), Error> {
+        self.vis.link_leafs(&self.map.bsp, state, absmin, absmax, has_model, follow)
+    }
+
+    /// `pfnSetFatPVS`/`pfnSetFatPAS` (`sv_game.c:4223-4260`) without the portal merge: the set around `org`.
+    /// `fullvis` is `sv_novis` (a dedicated server never disables visibility otherwise).
+    pub fn fat_set(&self, org: Vec3, kind: crate::vis::SetKind, fullvis: bool) -> Result<crate::vis::VisSet, Error> {
+        let mut out = vec![0u8; self.vis.visbytes()];
+        self.vis.fat_set(&self.map.bsp, org, crate::vis::FAT_RADIUS, &mut out, false, fullvis, kind)?;
+        Ok(crate::vis::VisSet(out))
+    }
+
+    /// `pfnCheckVisibility` on a slot's leaf state (after the engine's validity check and beam upcast).
+    pub fn check_visibility(&self, state: &mut crate::vis::Leafs, set: Option<&crate::vis::VisSet>) -> Result<crate::vis::Visibility, Error> {
+        let r = self.vis.check_visibility(&self.map.bsp, state, set.map(|s| s.0.as_slice()))?;
+        Ok(match r {
+            0 => crate::vis::Visibility::Hidden,
+            1 => crate::vis::Visibility::Leaf,
+            _ => crate::vis::Visibility::Headnode,
+        })
     }
 
     /// The area-tree part of `SV_LinkEdict` (`sv_world.c:627-693`), after the game set the absolute box. `b` is

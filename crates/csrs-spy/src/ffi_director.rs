@@ -375,6 +375,10 @@ unsafe fn finish(d: &mut Director, now: f32, why: &str) {
     if let Some(msg) = crate::ffi_wqrandom::run(&out) {
         server_print(&msg);
     }
+    // Visibility oracle (S4 task 5c): fat sets, CheckVisibility and probe links; run alone, not with WQRANDOM.
+    if let Some(msg) = crate::ffi_visrandom::run(&out) {
+        server_print(&msg);
+    }
     server_print(&format!("director: end ({why})"));
     crate::ffi::flush_all();
     d.phase = Phase::Done;

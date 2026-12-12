@@ -20,6 +20,8 @@ Rust `&mut` aliasing memory C writes?
   the adapter between it and the engine: a fixed-capacity C-layout store, the engine context published as a scoped raw
   pointer during C calls, trampolines, and hooks that run with the context withdrawn. All of the spike's `unsafe`.
 - `tests/spike.rs`: 6 tests. `tests/boundary.rs` (task 5b): 4 tests of the C boundary, written to run under Miri.
+  `tests/miri_regression.rs` (task 5c): the 5a aliasing bug, kept; ignored natively, and Miri must report it
+  (`experiments/miri/run.sh`).
 
 **Commands** (repo root; offline containers):
 ```sh

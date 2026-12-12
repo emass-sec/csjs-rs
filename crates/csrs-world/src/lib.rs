@@ -28,6 +28,7 @@ pub mod pm;
 pub mod studio;
 pub mod sv;
 pub mod trace;
+pub mod vis;
 
 pub use hull::{BoxHull, Hull};
 pub use map::{BrushModel, Map, ModelRef};

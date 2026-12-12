@@ -9,6 +9,7 @@
 use std::fmt::Write;
 
 use csrs_bsp::{LoadOptions, PlayerHulls};
+use csrs_world::vis::{Leafs, SetKind};
 use csrs_world::consts::{flags, movetype, solid, Features};
 use csrs_world::math::matrix_from_entity;
 use csrs_world::pm::{PhysEnt, PlayerHulls as PmHulls, PmWorld};
@@ -47,6 +48,8 @@ const HULLS: PlayerHulls = PlayerHulls {
     maxs: [[16.0, 16.0, 36.0], [16.0, 16.0, 32.0], [0.0; 3], [32.0, 32.0, 32.0]],
 };
 pub const QUERIES: u32 = 20_000;
+/// Fat sets at random points, and random boxes linked and tested (S4 task 5c).
+const VIS_QUERIES: u32 = 2_000;
 
 /// FNV-1a state, text length, error answers, answers with a hitgroup (a studio hitbox hit), and where the
 /// `Debug` writer is in `hitgroup`, `": "`, value (written in separate pieces).
@@ -190,6 +193,37 @@ pub fn digest(file: &[u8]) -> (u64, u64, u64, u64) {
                 }
             }
         };
+    }
+    // Visibility (S4 task 5c): the PAS built, fat sets at every cluster's leaf centre and at random points, random
+    // boxes linked for their leafs (some past 48 leafs, so through the headnode), and visibility tests against sets.
+    w.build_pas();
+    let centres: Vec<[f32; 3]> = w.map.bsp.leafs.iter().filter(|l| l.cluster >= 0).map(|l| [(l.mins[0] + l.maxs[0]) * 0.5, (l.mins[1] + l.maxs[1]) * 0.5, (l.mins[2] + l.maxs[2]) * 0.5]).collect();
+    let mut sets = Vec::new();
+    for (i, &c) in centres.iter().enumerate() {
+        let kind = if i % 2 == 0 { SetKind::Pvs } else { SetKind::Pas };
+        let s = w.fat_set(c, kind, false);
+        let _ = write!(h, "v{i} {s:?}");
+        if let Ok(s) = s {
+            if i % 16 == 0 {
+                sets.push(s);
+            }
+        }
+    }
+    for i in 0..VIS_QUERIES {
+        let p = r.point(lo, hi);
+        let kind = if i % 2 == 0 { SetKind::Pvs } else { SetKind::Pas };
+        let _ = write!(h, "f{i} {:?}", w.fat_set(p, kind, false));
+    }
+    let mut state = Leafs::default();
+    for i in 0..VIS_QUERIES {
+        let c = r.point(lo, hi);
+        let half = if i % 4 == 0 { r.range(256.0, 4096.0) } else { r.range(0.0, 256.0) };
+        let (amin, amax) = ([c[0] - half, c[1] - half, c[2] - half], [c[0] + half, c[1] + half, c[2] + half]);
+        let _ = write!(h, "l{i} {:?} {state:?}", w.link_leafs(&mut state, amin, amax, true, None));
+        if !sets.is_empty() {
+            let s = &sets[r.below(sets.len() as u32) as usize];
+            let _ = write!(h, "c{i} {:?} {state:?}", w.check_visibility(&mut state, Some(s)));
+        }
     }
     (h.0, h.1, h.2, h.3)
 }

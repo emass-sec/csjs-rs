@@ -26,6 +26,7 @@ pub mod mdump;
 pub mod pmq;
 pub mod record;
 pub mod stream;
+pub mod vqr;
 pub mod wqr;
 
 #[cfg(all(target_arch = "x86", target_os = "linux"))]
@@ -44,3 +45,5 @@ mod ffi_mdump;
 mod ffi_reask;
 #[cfg(all(target_arch = "x86", target_os = "linux"))]
 mod ffi_wqrandom;
+#[cfg(all(target_arch = "x86", target_os = "linux"))]
+mod ffi_visrandom;

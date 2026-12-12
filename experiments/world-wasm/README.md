@@ -12,15 +12,24 @@ JavaScript engine, as it does natively? `scripts/wasm-check.sh csrs-world` shows
 - asks **20,000 queries** from a fixed SplitMix64 list (seed 1), one of every eight a zero-length move: `pfnTraceLine`
   (both `no_monsters`), `pfnTraceHull` (hulls 0-3), `pfnPointContents`, `pfnTraceModel`, `pfnTraceTexture`, and for movement
   `PM_PlayerTrace`, `PM_TestPlayerPosition`, `PM_TraceModel` with `usehull` 0-3 (2 takes the hitboxes);
+- then (S4 task 5c) visibility: the PAS built, a fat PVS or PAS at the centre of every leaf in a cluster and at 2,000
+  random points, and 2,000 random boxes linked for their PVS leafs (a quarter of them big enough to pass 48 leafs and go
+  through the headnode), each tested with `check_visibility` against a sample of the sets;
 - hashes the `Debug` text of every answer, errors included, with FNV-1a 64 (floats in shortest round-trip form, so equal
   text means equal bits except NaN payloads).
+
+The native binary is also built for **i686** (the server's target, `csrs-rust-i686`) since task 5c, and its output must
+equal the x86_64 one.
 
 **Command.**
 ```sh
 GAME_DATA=~/path/to/game-data experiments/world-wasm/run.sh    # out/native.tsv and out/wasm.tsv (gitignored)
 ```
 
-**Result (2026-12-11) [verified, ran].** **All 150 maps: equal digests**, 150 distinct values, 3,000,000 answers, 588 MB of
+**Result with visibility, three targets (2026-12-11, task 5c) [verified, ran].** All 150 maps: x86_64, i686 and wasm32
+give equal digests, collision and visibility answers included.
+
+**Result (2026-12-11, task 4) [verified, ran].** **All 150 maps: equal digests**, 150 distinct values, 3,000,000 answers, 588 MB of
 `Debug` text hashed; the module is 189,239 bytes and needs no imports. **21,453 answers carry a hitgroup** (a studio hitbox
 hit; the native binary counts them in its fifth column). Of the answers, 35,822 (1.2 %) are errors, all of one kind
 (tallied by a scratch copy that records each error's text), made by this experiment on purpose: `PM_TraceModel` asked about

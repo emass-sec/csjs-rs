@@ -17,12 +17,12 @@ crate-type = ["cdylib", "rlib"]
 # Only the report binary (src/bin) parses JSON; the engine-loaded library does not use it.
 serde_json = "1"
 csrs-abi = { path = "../csrs-abi" }
+# vis-random mode (S4 task 5c) places its points with the map as csrs-bsp reads it (pure Rust, no I/O of its own).
+csrs-bsp = { path = "../csrs-bsp" }
 # pm-replay for Emscripten links the Rust movement library statically (scripts/pm-replay-wasm.sh).
 csrs-pmove-dll = { path = "../csrs-pmove-dll", optional = true }
 
 [dev-dependencies]
-# examples/bsp_parity.rs and map_facts.rs (S4 task 3d): the map as csrs-bsp reads it.
-csrs-bsp = { path = "../csrs-bsp" }
 # examples/world_parity.rs (S4 task 4): the world queries as csrs-world answers them.
 csrs-world = { path = "../csrs-world" }
 # examples/pm_adapter_replay.rs (S4 task 5b): the movement corpus through csrs-pmove and the native world.

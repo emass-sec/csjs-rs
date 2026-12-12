@@ -5,7 +5,7 @@
 //! own physics, where the engine holds the game.
 
 use csrs_game::context::Rec;
-use csrs_game::{ClientId, Context, EngineError, EntityId, EntityStore, HullKind, ModelIndex, MoveWorld, Record, SoundIndex, StrId, TraceOptions, TraceResult, Vec3};
+use csrs_game::{ClientId, Context, EngineError, EntFlags, EntityId, EntityStore, HullKind, ModelIndex, MoveWorld, Record, SetKind, SoundIndex, StrId, TraceOptions, TraceResult, Vec3, VisSet, Visibility};
 use csrs_world::ModelRef;
 
 use crate::view::StoreView;
@@ -182,6 +182,33 @@ impl<S: EntityStore> Context for Cx<'_, S> {
             Some(w) => w.point_contents(&StoreView { engine: &*self.e }, p).map_or(csrs_world::consts::contents::EMPTY, |c| c.0),
             None => csrs_world::consts::contents::EMPTY,
         }
+    }
+
+    fn fat_set(&self, org: Vec3, kind: SetKind) -> VisSet {
+        let Some(w) = self.e.world.as_ref() else { return VisSet(Vec::new()) };
+        match w.fat_set(org, kind, self.e.settings.novis) {
+            Ok(s) => s,
+            // A map whose node walk does not end (refused by csrs-world): everything is visible.
+            Err(_) => VisSet(vec![0xFF; w.vis.visbytes()]),
+        }
+    }
+
+    fn check_visibility(&mut self, e: EntityId, set: Option<&VisSet>) -> Visibility {
+        // `SV_IsValidEdict`, then the beam upcast (`sv_game.c:4310-4319`).
+        let Some(mut i) = self.e.resolve(e) else { return Visibility::Hidden };
+        let r = self.e.rec(i);
+        if r.flags().contains(EntFlags::CUSTOMENTITY) {
+            if let Some(o) = r.owner().and_then(|o| self.e.resolve(o)) {
+                if self.e.rec(o).flags().contains(EntFlags::CLIENT) {
+                    i = o;
+                }
+            }
+        }
+        let Some(w) = self.e.world.as_ref() else { return Visibility::Leaf };
+        let mut leafs = self.e.slots[i].leafs;
+        let v = w.check_visibility(&mut leafs, set).unwrap_or(Visibility::Leaf);
+        self.e.slots[i].leafs = leafs;
+        v
     }
 
     fn precache_model(&mut self, path: &str) -> Result<ModelIndex, EngineError> {

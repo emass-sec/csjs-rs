@@ -26,6 +26,13 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" experiments/miri/run.sh
 own target directory (`experiments/game-interface-spike/target/miri`, gitignored). `MIRIFLAGS` is passed through
 (checked: an unknown `-Zmiri-…` flag is rejected, so the flags do reach Miri).
 
+**The kept regression case** (task 5c): `tests/miri_regression.rs` in the spike reproduces the 5a aliasing bug in a
+few lines (a store pointer published from `&Store`, then `&mut Store`, then a read through the published pointer).
+It is `#[ignore]`d natively, being undefined behaviour on purpose; `run.sh` runs it under Miri with `--ignored` after the
+normal tests and **requires** Miri to report undefined behaviour, so the check fails if the pattern ever stops being
+caught. Result (2026-12-11): reported ("Undefined Behavior: attempting a read access using <tag> … but that tag does
+not exist in the borrow stack").
+
 **Result (2026-12-11)** [verified, ran]:
 - The spike's 6 tests and the 4 boundary tests (`tests/boundary.rs`: bad pointers, a pointer kept across reuse,
   calls after shutdown, nested callbacks) pass under all three modes, with no undefined behaviour reported.

@@ -55,6 +55,8 @@ pub struct Settings {
     pub movevars: MoveVars,
     /// `host.features` bits the physics reads.
     pub features: csrs_world::consts::Features,
+    /// `sv_novis` (`sv_main.c`): every fat set is full.
+    pub novis: bool,
 }
 
 impl Default for Settings {
@@ -89,6 +91,7 @@ impl Default for Settings {
                 rollspeed: 0.0,
             },
             features: csrs_world::consts::Features::default(),
+            novis: false,
         }
     }
 }
@@ -108,6 +111,9 @@ pub struct Slot {
     pub serial: u32,
     /// `edict_t::freetime`, a float in C.
     pub freetime: f32,
+    /// `edict_t::headnode`, `num_leafs`, `leafnums`: set at each link, kept across frees and map changes (the engine
+    /// allocates its edicts once and clears only `v` when it reuses one), read and cached into by visibility tests.
+    pub leafs: csrs_world::vis::Leafs,
 }
 
 /// A connected client (5b: what the command path needs).
@@ -434,7 +440,7 @@ impl<S: EntityStore> Engine<S> {
             self.store.grow_to(n);
         }
         if self.slots.len() < n {
-            self.slots.resize(n, Slot { free: true, serial: 0, freetime: 0.0 });
+            self.slots.resize(n, Slot { free: true, ..Slot::default() });
         }
     }
 
@@ -495,6 +501,21 @@ impl<S: EntityStore> Engine<S> {
         let (lo, hi) = r.abs_box_rule().compute(r.solid(), r.origin(), r.angles(), r.mins(), r.maxs());
         r.set_absmin(lo);
         r.set_absmax(hi);
+        // PVS leafs (`sv_world.c:638-659`): a FOLLOW entity with a valid aiment takes the aiment's state whole.
+        let r = self.rec(i);
+        let has_model = r.modelindex() != csrs_game::ModelIndex::NONE;
+        let follow = if r.movetype() == csrs_game::MoveType::FOLLOW {
+            r.aiment().and_then(|a| self.resolve(a)).map(|a| self.slots[a].leafs)
+        } else {
+            None
+        };
+        let mut leafs = self.slots[i].leafs;
+        if let Some(w) = self.world.as_ref() {
+            if let Err(e) = w.link_leafs(&mut leafs, lo, hi, has_model, follow.as_ref()) {
+                self.world_errors.push(format!("link leafs of entity {i}: {e}"));
+            }
+        }
+        self.slots[i].leafs = leafs;
         let body = view::body_of(self, i);
         if let Some(w) = self.world.as_mut() {
             w.link(i as u32, body.as_ref());
@@ -544,6 +565,9 @@ impl<S: EntityStore> Engine<S> {
         let nsub = loaded.models.len();
         let mut world = SvWorld::new(Map::new(loaded));
         world.features = self.settings.features;
+        if self.settings.max_clients > 1 {
+            world.build_pas();
+        }
         self.world = Some(world);
         self.map_name = name.to_owned();
         self.time = 1.0;
