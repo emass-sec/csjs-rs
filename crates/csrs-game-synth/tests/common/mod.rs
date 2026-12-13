@@ -34,6 +34,7 @@ pub fn engine(max_clients: u8) -> Engine<NativeStore> {
 pub struct ChunkedStore {
     chunks: Vec<Box<[NativeRecord]>>,
     len: usize,
+    strings: csrs_game::StringPool,
 }
 
 const CHUNK: usize = 64;
@@ -53,7 +54,7 @@ impl ChunkedStore {
                     .into_boxed_slice()
             })
             .collect();
-        ChunkedStore { chunks, len: 0 }
+        ChunkedStore { chunks, len: 0, strings: csrs_game::StringPool::default() }
     }
 }
 
@@ -76,6 +77,15 @@ impl EntityStore for ChunkedStore {
     }
     fn get_mut(&mut self, i: usize) -> Option<&mut NativeRecord> {
         (i < self.len).then(|| &mut self.chunks[i / CHUNK][i % CHUNK])
+    }
+    fn alloc_string(&mut self, s: &str) -> csrs_game::StrId {
+        self.strings.alloc(s)
+    }
+    fn string(&self, s: csrs_game::StrId) -> &str {
+        self.strings.get(s)
+    }
+    fn clear_strings(&mut self) {
+        self.strings.clear();
     }
 }
 

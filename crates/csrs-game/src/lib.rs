@@ -9,6 +9,7 @@
 //! - [`movement`]: one command's movement state and the world lent for it.
 //! - [`net`]: what clients are shown (entity, client and weapon state), messages, and the default mapping (5c).
 //! - [`rng`]: Xash3D's random generator with an explicit seed (G7).
+//! - [`strings`]: the string pool a native store keeps, and the engine's escape rule (D24).
 //!
 //! The crate depends on `csrs-world` for trace, contents and model types (G6) and on nothing else: no C ABI, no OS,
 //! no transport, no `unsafe` (principle P5). `csrs-engine` implements [`Context`]; games implement [`Game`].
@@ -21,13 +22,15 @@ pub mod movement;
 pub mod net;
 pub mod record;
 pub mod rng;
+pub mod strings;
 pub mod types;
 
-pub use context::{Context, EngineError, Query, Rec, SetKind, TraceOptions, TraceResult, VisSet, Visibility};
+pub use context::{Context, CvarView, EngineError, Query, Rec, SetKind, TraceOptions, TraceResult, VisSet, Visibility};
 pub use game::{Game, Spawned};
 pub use id::{ClientId, EntityId};
 pub use movement::{MoveEnt, MoveSound, MoveTouch, MoveVars, MoveWorld, PlayerMoveState, UserCmd};
 pub use net::{ClientData, Dest, EntityState, ForceType, MsgArg, MsgSize, PackCandidate, UserMsgId, ViewSets, WeaponData};
 pub use record::{EntityStore, FieldValue, FieldVisitor, NativeRecord, NativeStore, Record};
 pub use rng::XashRng;
+pub use strings::StringPool;
 pub use types::{AbsBoxRule, EntFlags, HullKind, IgnoreMonsters, ModelIndex, MoveType, Solid, SoundIndex, StrId, Vec3};

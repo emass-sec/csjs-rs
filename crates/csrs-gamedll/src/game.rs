@@ -1,0 +1,465 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! [`CGame`]: the native `Game` events as calls through ReGameDLL's `DLL_FUNCTIONS` and `NEW_DLL_FUNCTIONS`.
+//!
+//! Each top-level call follows the C engine's preparation (`globalvars_t::time` and `frametime` written, the
+//! game's `cvar_t`s brought in step), publishes the engine context for exactly that call (rule 4), and logs it under
+//! the reference name (`dll.<name>`), with what it causes nested one level deeper. The class functions are called
+//! unlogged, as the reference log does not see them.
+//!
+//! Scope of S4 task 6b: loading the library, `init`, the map load (`map_start`, the class step, `KeyValue`, `Spawn`,
+//! `ServerActivate`), the frames without clients (`StartFrame`, `Think`, `Touch`, `Blocked`) and `ServerDeactivate`.
+//! Player movement, the client events and the network events go through C in task 6c; until then `player_move`
+//! reports itself and the client and network events keep the native defaults.
+
+use core::ffi::{c_char, c_int};
+use core::ptr;
+use std::rc::Rc;
+
+use csrs_abi::tables::{DllFunctions, NewDllFunctions};
+use csrs_abi::types::KeyValueData;
+use csrs_game::{ClientId, Context, EntityId, EntityStore, Game, PlayerMoveState, Record, Spawned, TraceResult, Vec3};
+
+use crate::active;
+use crate::adapter::{self, Adapter, CText, Config};
+use crate::engfuncs::{self, guard, pm_free_file, pm_load_file, pm_memfgets, sync_cvar};
+use crate::library::{c_str_lossy, GameLibrary, OpenError, SharedObject};
+use crate::region;
+use crate::report;
+use crate::store::{CEdictStore, GameHooks};
+
+/// Why the game library could not be hosted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoadError {
+    /// This thread already hosts a game library (rule 6).
+    InUse,
+    /// The library could not be opened.
+    Open(OpenError),
+    /// A required export or table is missing.
+    Missing(&'static str),
+}
+
+impl core::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            LoadError::InUse => write!(f, "this thread already hosts a game library"),
+            LoadError::Open(e) => write!(f, "{e}"),
+            LoadError::Missing(s) => write!(f, "the library gave no {s}"),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+/// ReGameDLL hosted behind the native game interface.
+pub struct CGame {
+    lib: Rc<dyn GameLibrary>,
+    dll: DllFunctions,
+    new_dll: NewDllFunctions,
+    hooks: Rc<core::cell::Cell<GameHooks>>,
+    hulls: [Option<(Vec3, Vec3)>; 4],
+    max_clients: u8,
+}
+
+impl core::fmt::Debug for CGame {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CGame").field("library", &self.lib.describe()).finish_non_exhaustive()
+    }
+}
+
+impl CGame {
+    /// Opens the shared object at `path` and hosts it ([`CGame::new`]).
+    pub fn open(path: &std::path::Path, store: &mut CEdictStore, config: Config) -> Result<CGame, LoadError> {
+        let lib = SharedObject::open(path).map_err(LoadError::Open)?;
+        CGame::new(Rc::new(lib), store, config)
+    }
+
+    /// Hosts `lib` with `store` as its edicts: the engine table and globals made, then `GiveFnptrsToDll`,
+    /// `GetNewDLLFunctions` and `GetEntityAPI2`, in the C engine's order (`SV_LoadProgs`, `sv_game.c:5232-5310`).
+    /// The store's slot hooks start calling the game's `SetAbsBox` and `OnFreeEntPrivateData`.
+    pub fn new(lib: Rc<dyn GameLibrary>, store: &mut CEdictStore, config: Config) -> Result<CGame, LoadError> {
+        if adapter::installed() {
+            return Err(LoadError::InUse);
+        }
+        let (engfuncs, _) = engfuncs::build();
+        let mem = store.memory();
+        for (p, n) in lib.readable_spans() {
+            mem.add_readable(p, n);
+        }
+        report::set_log(config.call_log);
+        report::set_trace(config.trace);
+        report::trace(&format!("hosting {}", lib.describe()));
+        let mut a = Adapter::new(Rc::clone(&lib), mem, store.string_base(), engfuncs, config);
+        a.hooks = store.hooks();
+        let globals = a.globals();
+        let eng = a.engfuncs.as_ptr();
+        let pm = a.pmove.as_ptr();
+        // SAFETY: the adapter's own zeroed structs, from their raw allocations; C has not seen them yet.
+        unsafe {
+            (*globals).pStringBase = store.string_base();
+            (*globals).maxEntities = store.capacity() as c_int;
+            (*pm).server = 1;
+            (*pm).COM_LoadFile = Some(pm_load_file);
+            (*pm).COM_FreeFile = Some(pm_free_file);
+            (*pm).memfgets = Some(pm_memfgets);
+        }
+        adapter::install(a);
+        let fail = |e| {
+            adapter::uninstall();
+            Err(e)
+        };
+        // SAFETY: zeroed tables are valid (every slot `None`).
+        let mut dll: DllFunctions = unsafe { core::mem::zeroed() };
+        let mut new_dll: NewDllFunctions = unsafe { core::mem::zeroed() };
+        // SAFETY: the table and globals live in the adapter for as long as the library may run; the library's own
+        // loading calls do not call the engine.
+        report::trace("GiveFnptrsToDll");
+        if !unsafe { lib.give_fnptrs(eng, globals) } {
+            return fail(LoadError::Missing("GiveFnptrsToDll"));
+        }
+        report::trace("GetNewDLLFunctions");
+        // SAFETY: writable tables of the C layout, copied into by the library.
+        unsafe { lib.new_dll_functions(ptr::addr_of_mut!(new_dll)) };
+        report::trace("GetEntityAPI2");
+        if !unsafe { lib.entity_api(ptr::addr_of_mut!(dll)) } {
+            return fail(LoadError::Missing("DLL_FUNCTIONS (GetEntityAPI2)"));
+        }
+        let hooks = store.hooks();
+        hooks.set(GameHooks { set_abs_box: dll.pfnSetAbsBox, on_free: new_dll.pfnOnFreeEntPrivateData });
+        Ok(CGame { lib, dll, new_dll, hooks, hulls: [None; 4], max_clients: 0 })
+    }
+
+    /// What `GetHullBounds` answered for a hull at `init` (`None`: the engine's default stays).
+    pub fn hull(&self, hull: usize) -> Option<(Vec3, Vec3)> {
+        self.hulls.get(hull).copied().flatten()
+    }
+
+    /// The library's name.
+    pub fn describe(&self) -> String {
+        self.lib.describe()
+    }
+
+    /// The slot coverage table (`report::Report::coverage`) of this thread's report so far.
+    pub fn coverage(&self) -> String {
+        report::snapshot().coverage(&engfuncs::implemented())
+    }
+
+    /// The texts the game gave `ServerCommand` (the engine has no command buffer yet).
+    pub fn server_commands(&self) -> Vec<String> {
+        adapter::with(|a| a.server_commands.clone()).unwrap_or_default()
+    }
+
+    /// The server info string the game wrote (`SetKeyValue` on the world's buffer).
+    pub fn serverinfo(&self) -> String {
+        adapter::with(|a| a.serverinfo.text()).unwrap_or_default()
+    }
+
+    /// `GetNewDLLFunctions`' table, for the tests.
+    pub fn has_new_dll_functions(&self) -> bool {
+        self.new_dll.pfnOnFreeEntPrivateData.is_some()
+    }
+
+    /// `NEW_DLL_FUNCTIONS::pfnGameShutdown`, which C calls when it unloads the library (`SV_UnloadProgs`). Called at
+    /// most once, after the last map was deactivated, with no engine context published: an engine call from it is
+    /// refused and counted (ReGameDLL's only shuts its file system down, `cbase.cpp:1612-1615`). Not called by
+    /// `Drop`: the library is never unloaded, and a drop during a panic should not run more C.
+    pub fn shutdown(&mut self) {
+        if let Some(f) = self.new_dll.pfnGameShutdown.take() {
+            report::enter("new.GameShutdown", None, None);
+            // SAFETY: the game's own no-argument function; nothing of the engine is lent while it runs.
+            active::withdrawn(|| unsafe { f() });
+            report::exit();
+        }
+    }
+}
+
+impl Drop for CGame {
+    fn drop(&mut self) {
+        // The store may outlive the game: it must not call into it any more.
+        self.hooks.set(GameHooks::default());
+        adapter::uninstall();
+    }
+}
+
+/// The edict pointer of a live handle (null for a stale one).
+fn ed(e: EntityId) -> *mut csrs_abi::types::Edict {
+    region::current().ptr_for(Some(e))
+}
+
+fn tag(e: EntityId) -> Option<(u16, u32)> {
+    Some((e.index(), e.serial()))
+}
+
+/// The C engine's preparation before a call into the game: the time globals, and the `cvar_t`s the game holds
+/// brought in step with the engine (in C they are the engine's own variables).
+fn prepare<C: Context<Store = CEdictStore>>(cx: &C) {
+    let (time, frametime) = (cx.time() as f32, cx.frame_time() as f32);
+    adapter::with(|a| {
+        let g = a.globals();
+        // SAFETY: the adapter's own globals, from its raw allocation; C does not run.
+        unsafe {
+            (*g).time = time;
+            (*g).frametime = frametime;
+        }
+        for l in &mut a.cvars {
+            if let Some(v) = cx.cvar(&l.name) {
+                sync_cvar(l, &v.string, v.value);
+            }
+        }
+    });
+}
+
+/// A logged top-level call into the game.
+fn call<C: Context<Store = CEdictStore>, R>(cx: &mut C, name: &str, ent: Option<(u16, u32)>, f: impl FnOnce() -> R) -> R {
+    call_arg(cx, name, ent, None, f)
+}
+
+/// [`call`] with the main argument in the log.
+fn call_arg<C: Context<Store = CEdictStore>, R>(cx: &mut C, name: &str, ent: Option<(u16, u32)>, arg: Option<&str>, f: impl FnOnce() -> R) -> R {
+    prepare(cx);
+    report::enter(name, ent, arg);
+    let r = active::with_active(cx, f);
+    report::exit();
+    r
+}
+
+/// An unlogged call into the game with the context published (a class function).
+fn quiet<C: Context<Store = CEdictStore>, R>(cx: &mut C, f: impl FnOnce() -> R) -> R {
+    prepare(cx);
+    active::with_active(cx, f)
+}
+
+impl CGame {
+    /// `pfnKeyValue` with a `KeyValueData` on the stack, as `SV_ParseEdict` passes it; `true` when handled.
+    fn key_value_c<C: Context<Store = CEdictStore>>(&mut self, cx: &mut C, e: EntityId, class: Option<&str>, key: &str, value: &str) -> bool {
+        let (Some(f), p) = (self.dll.pfnKeyValue, ed(e)) else { return false };
+        if p.is_null() {
+            return false;
+        }
+        let class = class.map(CText::new);
+        let (k, v) = (CText::new(key), CText::new(value));
+        let mut kvd = KeyValueData {
+            szClassName: class.as_ref().map_or(ptr::null_mut(), |c| c.as_ptr() as *mut c_char),
+            szKeyName: k.as_ptr() as *mut c_char,
+            szValue: v.as_ptr() as *mut c_char,
+            fHandled: 0,
+        };
+        let kp = ptr::addr_of_mut!(kvd);
+        // SAFETY: the game's KeyValue on a live record and a `KeyValueData` that outlives the call.
+        call_arg(cx, "dll.KeyValue", tag(e), Some(&format!("{key}={value}")), || unsafe { f(p, kp) });
+        kvd.fHandled != 0
+    }
+
+    fn simple<C: Context<Store = CEdictStore>>(&self, cx: &mut C, name: &str, f: Option<unsafe extern "C" fn()>) {
+        if let Some(f) = f {
+            // SAFETY: a no-argument function of the game's table.
+            call(cx, name, None, || unsafe { f() });
+        }
+    }
+
+    fn on_edict<C: Context<Store = CEdictStore>>(&self, cx: &mut C, name: &str, e: EntityId, f: Option<unsafe extern "C" fn(*mut csrs_abi::types::Edict)>) {
+        let p = ed(e);
+        if let (Some(f), false) = (f, p.is_null()) {
+            // SAFETY: the game's function on a live record of the block.
+            call(cx, name, tag(e), || unsafe { f(p) });
+        }
+    }
+
+    fn pair<C: Context<Store = CEdictStore>>(&self, cx: &mut C, name: &str, e: EntityId, other: EntityId, f: Option<unsafe extern "C" fn(*mut csrs_abi::types::Edict, *mut csrs_abi::types::Edict)>) {
+        let (p, q) = (ed(e), ed(other));
+        if let (Some(f), false, false) = (f, p.is_null(), q.is_null()) {
+            // SAFETY: the game's function on two live records of the block.
+            call(cx, name, tag(e), || unsafe { f(p, q) });
+        }
+    }
+
+    fn description<C: Context<Store = CEdictStore>>(&self, cx: &mut C) {
+        if let Some(f) = self.dll.pfnGetGameDescription {
+            // SAFETY: returns the game's static string.
+            let d = call(cx, "dll.GetGameDescription", None, || unsafe { c_str_lossy(f()) });
+            report::note(format!("GetGameDescription: {}", d.unwrap_or_default()));
+        }
+    }
+}
+
+impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
+    /// `SV_LoadProgs` onwards (`sv_game.c:5320-5338`): `GetGameDescription`, `GameInit`, `GetHullBounds` for the
+    /// four hulls and `PM_Init` (`SV_InitClientMove`, `sv_pmove.c:440-491`), then `RegisterEncoders`.
+    fn init(&mut self, cx: &mut C) {
+        self.max_clients = cx.max_clients();
+        let mc = self.max_clients;
+        adapter::with(|a| {
+            a.max_clients = usize::from(mc);
+            // SAFETY: the adapter's own globals; C does not run.
+            unsafe { (*a.globals()).maxClients = c_int::from(mc) };
+        });
+        self.description(cx);
+        self.simple(cx, "dll.GameInit", self.dll.pfnGameInit);
+        if let Some(f) = self.dll.pfnGetHullBounds {
+            for (h, hull) in self.hulls.iter_mut().enumerate() {
+                let (mut mins, mut maxs) = ([0f32; 3], [0f32; 3]);
+                let (pmin, pmax) = (mins.as_mut_ptr(), maxs.as_mut_ptr());
+                // SAFETY: two writable `vec3_t`s for the call. C passes its defaults in the arrays and keeps whatever
+                // the game writes; here they start at zero and a hull the game does not answer (0) keeps the
+                // engine's default (`None`). ReGameDLL writes only the hulls it answers.
+                let r = call(cx, "dll.GetHullBounds", None, || unsafe { f(h as c_int, pmin, pmax) });
+                *hull = (r != 0).then_some((mins, maxs));
+            }
+        }
+        if let Some(f) = self.dll.pfnPM_Init {
+            let hulls = self.hulls;
+            let pm = adapter::with(|a| {
+                let pm = a.pmove.as_ptr();
+                // SAFETY: the adapter's own `playermove_t`; C does not run.
+                unsafe {
+                    for (h, b) in hulls.iter().enumerate() {
+                        if let Some((mins, maxs)) = b {
+                            (*pm).player_mins[h] = *mins;
+                            (*pm).player_maxs[h] = *maxs;
+                        }
+                    }
+                }
+                pm
+            });
+            if let Some(pm) = pm {
+                // SAFETY: the game keeps the pointer (`pmove`); the struct lives as long as the adapter, and the game
+                // is not called after the adapter is gone.
+                call(cx, "dll.PM_Init", None, || unsafe { f(pm) });
+            }
+        }
+        self.simple(cx, "dll.RegisterEncoders", self.dll.pfnRegisterEncoders);
+    }
+
+    fn hull_bounds(&self, hull: usize) -> Option<(Vec3, Vec3)> {
+        self.hulls.get(hull).copied().flatten()
+    }
+
+    /// `SV_ClearGameState`'s `ResetGlobalState` (`sv_save.c:2023-2029`), then `SV_SpawnServer`'s globals
+    /// (`sv_init.c:1006-1008`: `deathmatch` is 1 with more than one client and no `coop`) and
+    /// `GetGameDescription` (`sv_init.c:966`), and `SV_SpawnEntities`' `mapname` (`sv_game.c:5138-5140`).
+    ///
+    /// The reference run calls `ResetGlobalState` twice here; why is not determined (S4 task 6b), and the call is a
+    /// no-op on an empty game state.
+    fn map_start(&mut self, cx: &mut C) {
+        let name = cx.map_name().to_owned();
+        let mc = cx.max_clients();
+        adapter::with(|a| {
+            let mapname = a.set_map_name(&name);
+            let g = a.globals();
+            // SAFETY: the adapter's own globals; C does not run.
+            unsafe {
+                (*g).mapname = mapname;
+                (*g).startspot = 0;
+                (*g).deathmatch = if mc > 1 { 1.0 } else { 0.0 };
+                (*g).coop = 0.0;
+                (*g).maxClients = c_int::from(mc);
+            }
+        });
+        self.simple(cx, "dll.ResetGlobalState", self.dll.pfnResetGlobalState);
+        self.description(cx);
+    }
+
+    /// The class step of `SV_ParseEdict` (`sv_game.c:4897-4960`): `KeyValue("classname")` with no class name first
+    /// (the game must handle it, else C stops with `Host_Error`), the class name read back from the record (the
+    /// game may change it), then `SV_AllocPrivateData`: the class function, else the `custom` export followed by
+    /// `KeyValue("customclass")`, else the slot is freed.
+    fn create(&mut self, cx: &mut C, e: EntityId, classname: &str) -> bool {
+        if !self.key_value_c(cx, e, None, "classname", classname) {
+            report::note(format!("the game did not handle the classname \"{classname}\" (Host_Error in C)"));
+            return false;
+        }
+        let cls = cx.ent(e).map(|r| cx.string(r.classname()).to_owned()).unwrap_or_default();
+        let i = usize::from(e.index());
+        if quiet(cx, || guard("class", false, || engfuncs::run_class(i, &cls))) {
+            return true;
+        }
+        if quiet(cx, || guard("class", false, || engfuncs::run_class(i, "custom"))) {
+            self.key_value_c(cx, e, Some("custom"), "customclass", &cls);
+            return true;
+        }
+        report::note(format!("no spawn function for \"{cls}\""));
+        false
+    }
+
+    /// `pfnKeyValue` for one map key, with the class name the record has now.
+    fn key_value(&mut self, cx: &mut C, e: EntityId, key: &str, value: &str) -> bool {
+        let cls = cx.ent(e).map(|r| cx.string(r.classname()).to_owned()).unwrap_or_default();
+        self.key_value_c(cx, e, Some(&cls), key, value)
+    }
+
+    /// `pfnSpawn`: -1 asks the engine to free the entity.
+    fn spawn(&mut self, cx: &mut C, e: EntityId) -> Spawned {
+        let p = ed(e);
+        let Some(f) = self.dll.pfnSpawn else { return Spawned::Keep };
+        if p.is_null() {
+            return Spawned::Keep;
+        }
+        // SAFETY: the game's Spawn on a live record.
+        let r = call(cx, "dll.Spawn", tag(e), || unsafe { f(p) });
+        if r == -1 {
+            Spawned::Reject
+        } else {
+            Spawned::Keep
+        }
+    }
+
+    /// `pfnServerActivate(edicts, numEntities, maxclients)` (`sv_init.c:578-600`).
+    fn activate(&mut self, cx: &mut C, max_clients: u8) {
+        let Some(f) = self.dll.pfnServerActivate else { return };
+        let mut last = usize::from(max_clients);
+        let mut it = cx.next_entity(None);
+        while let Some(id) = it {
+            last = last.max(usize::from(id.index()));
+            it = cx.next_entity(Some(id));
+        }
+        let base = region::current().base();
+        let count = (last + 1) as c_int;
+        // SAFETY: the block's base and the number of slots in play, as C passes them.
+        call(cx, "dll.ServerActivate", None, || unsafe { f(base, count, c_int::from(max_clients)) });
+    }
+
+    fn deactivate(&mut self, cx: &mut C) {
+        self.simple(cx, "dll.ServerDeactivate", self.dll.pfnServerDeactivate);
+    }
+
+    fn start_frame(&mut self, cx: &mut C) {
+        self.simple(cx, "dll.StartFrame", self.dll.pfnStartFrame);
+    }
+
+    fn think(&mut self, cx: &mut C, e: EntityId) {
+        self.on_edict(cx, "dll.Think", e, self.dll.pfnThink);
+    }
+
+    /// `SV_Impact`: the contact copied to the trace globals (`SV_CopyTraceToGlobal`; no entity reads as the world),
+    /// then `pfnTouch`.
+    fn touch(&mut self, cx: &mut C, e: EntityId, other: EntityId, contact: &TraceResult) {
+        let r = region::current();
+        let hit = contact.hit.map_or(r.ptr(0), |h| r.ptr_for(Some(h)));
+        let c = *contact;
+        adapter::with(|a| {
+            let g = a.globals();
+            // SAFETY: the adapter's own globals; C does not run.
+            unsafe {
+                (*g).trace_allsolid = f32::from(u8::from(c.all_solid));
+                (*g).trace_startsolid = f32::from(u8::from(c.start_solid));
+                (*g).trace_fraction = c.fraction;
+                (*g).trace_endpos = c.end;
+                (*g).trace_plane_normal = c.plane_normal;
+                (*g).trace_plane_dist = c.plane_dist;
+                (*g).trace_ent = hit;
+                (*g).trace_inopen = f32::from(u8::from(c.in_open));
+                (*g).trace_inwater = f32::from(u8::from(c.in_water));
+                (*g).trace_hitgroup = c.hitgroup;
+            }
+        });
+        self.pair(cx, "dll.Touch", e, other, self.dll.pfnTouch);
+    }
+
+    fn blocked(&mut self, cx: &mut C, e: EntityId, other: EntityId) {
+        self.pair(cx, "dll.Blocked", e, other, self.dll.pfnBlocked);
+    }
+
+    /// Not routed through `PM_Move` yet (S4 task 6c): reported, and the move left as it was.
+    fn player_move(&mut self, _cx: &mut C, _c: ClientId, _mv: &mut PlayerMoveState) {
+        report::note("player_move is not routed through the game library yet (S4 task 6c)".into());
+    }
+}

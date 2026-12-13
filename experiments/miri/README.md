@@ -23,7 +23,9 @@ MIRIFLAGS=-Zmiri-strict-provenance experiments/miri/run.sh
 MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" experiments/miri/run.sh
 ```
 `run.sh` builds the image if missing, then runs `cargo miri test` on the spike offline, as the host user, with its
-own target directory (`experiments/game-interface-spike/target/miri`, gitignored). `MIRIFLAGS` is passed through
+own target directory (`experiments/game-interface-spike/target/miri`, gitignored), and since task 6b on
+`crates/csrs-gamedll` (its unit tests and `tests/boundary.rs`, target directory `target/miri-gamedll`; the test
+against the real library is i686-only and compiles to nothing here). `MIRIFLAGS` is passed through
 (checked: an unknown `-Zmiri-…` flag is rejected, so the flags do reach Miri).
 
 **The kept regression case** (task 5c): `tests/miri_regression.rs` in the spike reproduces the 5a aliasing bug in a
@@ -40,6 +42,20 @@ not exist in the borrow stack").
   as a pointer derived from a shared reference, and a later `&mut` borrow of the store invalidated it. The fix
   (publish only the allocation's raw base pointer and capacity) and the lesson for `csrs-gamedll` are in the spike's
   README.
+
+**Result for `csrs-gamedll` (2026-12-13, S4 task 6b)** [verified, ran]: its 10 unit tests and the boundary test
+(a C-shaped stand-in library loading a testkit map through the real engine: nested `CreateNamedEntity` →
+`PvAllocEntPrivateData`, `RemoveEntity` → `OnFreeEntPrivateData`, `SetOrigin` → `SetAbsBox`, a call from a hook
+refused, foreign `string_t`, cvar links, teardown) pass in all four modes: default, `-Zmiri-strict-provenance`,
+`-Zmiri-tree-borrows`, and both. The stand-in derives each `STRING()` pointer from the allocation it names (the
+engine's arena or its own block), as C's address arithmetic would reach it, so strict provenance checks the adapter
+rather than failing on the stand-in's own casts.
+
+**The 5a case under Tree Borrows** (found 2026-12-13): not reported. The case breaks Stacked Borrows, where the
+`&mut` retag invalidates the pointer derived from `&Store`; under Tree Borrows that pointer only reads the store
+struct, which nothing writes, so the program is accepted [inferred from the two models]. `run.sh` now requires the
+report only under Stacked Borrows and shows the Tree Borrows outcome without failing; before, a Tree Borrows run of
+`run.sh` ended in "Miri did NOT report the 5a aliasing bug".
 
 **Limits.** Miri runs the Rust model of a C game, not ReGameDLL; it says nothing about the real library's pointer
 use, its i386 layout or its threads (none). Single-threaded, as the adapter is by design.

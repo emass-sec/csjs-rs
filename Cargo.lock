@@ -140,6 +140,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "csrs-gamedll"
+version = "0.1.0"
+dependencies = [
+ "csrs-abi",
+ "csrs-bsp",
+ "csrs-engine",
+ "csrs-game",
+ "csrs-host",
+ "serde_json",
+]
+
+[[package]]
 name = "csrs-host"
 version = "0.1.0"
 dependencies = [

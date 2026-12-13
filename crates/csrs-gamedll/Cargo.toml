@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-gamedll"
+version = "0.1.0"
+description = "Stage S4 task 6: hosts the C ABI game library (ReGameDLL's cs_server.so) behind the native game interface"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# The i386 mirrors of edict_t, entvars_t, globalvars_t, cvar_t, playermove_t and the three function tables.
+csrs-abi = { path = "../csrs-abi" }
+# The native interface the adapter implements towards the engine (EntityStore, Record, Game) and calls (Context).
+csrs-game = { path = "../csrs-game" }
+
+[dev-dependencies]
+# tests/boundary.rs (a C-shaped stand-in library, checked under Miri) and tests/map_load.rs (the real library on a
+# real map): the real engine, the host's game-data reader, and the testkit map.
+csrs-engine = { path = "../csrs-engine" }
+csrs-host = { path = "../csrs-host" }
+csrs-bsp = { path = "../csrs-bsp", features = ["testkit"] }
+# tests/map_load.rs reads the C reference call log (JSON lines written by csrs-spy).
+serde_json = "1"

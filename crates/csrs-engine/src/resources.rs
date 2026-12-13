@@ -22,6 +22,57 @@ pub trait Resources {
     fn describe(&self) -> String {
         "resources".into()
     }
+    /// Every copy of a file along the search path, first match first (`FS_Search` walks all of them: the decal list
+    /// takes `decals.wad` from both `cstrike` and `valve`). The default has one search path.
+    fn load_all(&self, path: &str) -> Vec<Vec<u8>> {
+        self.load(path).into_iter().collect()
+    }
+}
+
+/// `Host_InitDecals` (`common/host.c:545-595`): every lump of every `decals.wad`, listed as `FS_Search` names them
+/// (`decals/<lump>.<type>`, `filesystem/wad.c:475-540`), sorted bytewise (`stringlistsort`, `filesystem/sys.c:121`),
+/// then registered from index 1 without case-insensitive duplicates. Checked against the reference: `{shot1` is
+/// 181 and `{shot2` 182, as the C engine answered ReGameDLL (S4 task 6b).
+pub(crate) fn decal_list(r: &dyn Resources) -> Vec<String> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    for data in r.load_all("decals.wad") {
+        for (name, kind) in wad_lumps(&data) {
+            let ext = match kind {
+                0x40 | 0x42 => "lmp",
+                0x43 | 0x44 => "mip",
+                0x45 | 0x46 => "fnt",
+                _ => continue,
+            };
+            found.push((format!("decals/{name}.{ext}"), name));
+        }
+    }
+    found.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    let mut list: Vec<String> = Vec::new();
+    for (_, name) in found {
+        if name.is_empty() || list.iter().any(|d| d.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        if list.len() + 1 >= MAX_DECALS {
+            break;
+        }
+        list.push(name);
+    }
+    list
+}
+
+/// `MAX_DECALS` (`engine/common/common.h:123`): index 0 stays empty.
+const MAX_DECALS: usize = 512;
+
+/// A WAD's lump names (lowercased, as `W_Open` keeps them, `filesystem/wad.c:372`) with their type bytes.
+fn wad_lumps(data: &[u8]) -> Vec<(String, u8)> {
+    let u32_at = |o: usize| data.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let Some(magic) = data.get(0..4) else { return Vec::new() };
+    if magic != b"WAD3" && magic != b"WAD2" {
+        return Vec::new();
+    }
+    let (Some(count), Some(dir)) = (u32_at(4), u32_at(8)) else { return Vec::new() };
+    let Some(table) = count.checked_mul(32).and_then(|n| n.checked_add(dir)).and_then(|end| data.get(dir..end)) else { return Vec::new() };
+    table.chunks_exact(32).map(|e| (String::from_utf8_lossy(csrs_text::cstr(&e[16..32])).to_ascii_lowercase(), e[12])).collect()
 }
 
 /// Why a game data root was refused (S4 task 5c: a wrong root once cost 50 unexplained texture-type differences,
@@ -67,14 +118,7 @@ pub fn validate_game_data(r: &dyn Resources) -> Result<Vec<u8>, GameDataError> {
 /// The lump names of a WAD2/WAD3 directory, lowercased (empty for anything else). The header is the magic, the
 /// lump count and the directory offset; each 32-byte entry ends with a 16-byte name.
 pub(crate) fn wad_lump_names(data: &[u8]) -> Vec<String> {
-    let u32_at = |o: usize| data.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
-    let Some(magic) = data.get(0..4) else { return Vec::new() };
-    if magic != b"WAD3" && magic != b"WAD2" {
-        return Vec::new();
-    }
-    let (Some(count), Some(dir)) = (u32_at(4), u32_at(8)) else { return Vec::new() };
-    let Some(table) = count.checked_mul(32).and_then(|n| n.checked_add(dir)).and_then(|end| data.get(dir..end)) else { return Vec::new() };
-    table.chunks_exact(32).map(|e| String::from_utf8_lossy(csrs_text::cstr(&e[16..32])).to_ascii_lowercase()).collect()
+    wad_lumps(data).into_iter().map(|(n, _)| n).collect()
 }
 
 /// No files at all.

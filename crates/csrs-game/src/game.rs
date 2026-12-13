@@ -27,6 +27,9 @@ pub trait Game<C: Context> {
     fn hull_bounds(&self, _hull: usize) -> Option<(Vec3, Vec3)> {
         None
     }
+    /// The start of a map load, before its entities (`SV_ClearGameState`'s `ResetGlobalState` and `SV_SpawnServer`'s
+    /// `GetGameDescription`, `sv_save.c:2023-2029`, `sv_init.c:966`). The previous map is already deactivated.
+    fn map_start(&mut self, _cx: &mut C) {}
     /// The class step of map load (the C engine's `dlsym` of the class name). The slot exists, cleared, with
     /// `classname` set by the engine; the game creates its object. `false`: unknown class, the engine frees the slot.
     fn create(&mut self, cx: &mut C, e: EntityId, classname: &str) -> bool;
