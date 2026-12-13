@@ -78,6 +78,8 @@ pub struct Report {
     pub movement_differing: u64,
     /// Model files `GetModelPtr` read: once per studio model and process (the blocks of `CGame::studio_usage`).
     pub studio_reads: u64,
+    /// Bone setups the engine asked of the game's blending interface (hitbox traces, `crate::blend`).
+    pub bone_setups: u64,
     /// Times the game's `cvar_t` mirrors were brought in step before a call: only after a variable changed or one
     /// was linked (`prepare`), never once per call.
     pub cvar_syncs: u64,
@@ -113,6 +115,7 @@ impl Default for Report {
             movement_differences: Vec::new(),
             movement_differing: 0,
             studio_reads: 0,
+            bone_setups: 0,
             cvar_syncs: 0,
             cvars_linked: 0,
             game_calls: std::collections::BTreeMap::new(),
@@ -162,6 +165,11 @@ impl Report {
 
 thread_local! {
     static REPORT: RefCell<Report> = RefCell::new(Report::default());
+}
+
+/// A bone setup through the game's blending interface.
+pub(crate) fn bone_setup() {
+    with(|r| r.bone_setups += 1);
 }
 
 /// A model file read for `GetModelPtr`.

@@ -241,6 +241,11 @@ pub trait Context: Query {
     fn trace_line(&mut self, from: Vec3, to: Vec3, o: TraceOptions) -> TraceResult;
     /// `TraceHull`.
     fn trace_hull(&mut self, from: Vec3, to: Vec3, hull: HullKind, o: TraceOptions) -> TraceResult;
+    /// `TraceTexture` (`pfnTraceTexture` -> `SV_TraceSurface`, `sv_game.c:2219-2225`, `sv_world.c:1393-1437`): the
+    /// name of the texture on the face a line from `from` to `to` hits on the brush entity `e` (its hull 0 offset,
+    /// rotated into its frame when it has angles). `None` for a stale handle, an entity that is not a brush model, or
+    /// no face. The game uses it for impact sounds and decals.
+    fn trace_texture(&mut self, e: EntityId, from: Vec3, to: Vec3) -> Option<Vec<u8>>;
     /// `DropToFloor` (`sv_game.c:1847-1873`): the entity's box moved 256 units down (`MOVE_NORMAL`, itself skipped,
     /// `FL_MONSTERCLIP` honoured, `simple_box` as `globals->trace_flags` says). On a floor: placed there, relinked
     /// without touching triggers, `FL_ONGROUND` set and `groundentity` the floor; returns 1. `-1` when the box starts

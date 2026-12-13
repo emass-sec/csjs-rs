@@ -49,6 +49,7 @@
 
 mod active;
 mod adapter;
+mod blend;
 mod cmem;
 mod engfuncs;
 mod foreign;
@@ -63,6 +64,7 @@ mod store;
 
 /// The library seam: [`GameLibrary`] (an `unsafe trait`), the shared object, class functions, load errors.
 pub mod library;
+pub use blend::GameBones;
 
 pub use adapter::{Config, OnUnsupported};
 pub use game::{CGame, LoadError};

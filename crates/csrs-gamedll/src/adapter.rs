@@ -256,6 +256,13 @@ pub(crate) struct Adapter {
     pub net_weapons: CBox<[csrs_abi::types::WeaponData; csrs_game::net::MAX_WEAPONS]>,
     /// `host.player_mins[0]` and `host.player_maxs[0]`, which `pfnCreateBaseline` gets as pointers.
     pub baseline_hull: CBox<[Vec3; 2]>,
+    /// `pfnTraceTexture`'s answer: the texture's 16-byte name, then zeros. C answers a pointer into the map's
+    /// texture; the game copies it before its next engine call (`util.cpp:1585-1598`, `sound.cpp:1633-1648`,
+    /// `player.cpp:6958-6961`), so one buffer, rewritten per call, gives the same text. The zeros keep the game's
+    /// `pTextureName += 2` (after a leading `-` or `+`) inside the buffer for any name.
+    pub texture_name: CBox<[u8; 20]>,
+    /// The game's bone setup and the memory it was given (`crate::blend`).
+    pub blend: crate::blend::Blend,
     pub config: Config,
     /// `svs.maxclients`, from the first top-level call.
     pub max_clients: usize,
@@ -343,6 +350,8 @@ impl Adapter {
             net_client: CBox::zeroed(),
             net_weapons: CBox::zeroed(),
             baseline_hull: CBox::zeroed(),
+            texture_name: CBox::zeroed(),
+            blend: crate::blend::Blend::new(),
             config,
             max_clients: 0,
             argv,

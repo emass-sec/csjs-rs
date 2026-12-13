@@ -150,6 +150,10 @@ impl CGame {
             return fail(LoadError::Missing("DLL_FUNCTIONS (GetEntityAPI2)"));
         }
         adapter::with(|a| a.on_free = new_dll.pfnOnFreeEntPrivateData);
+        // `Mod_InitStudioAPI` comes next in `SV_LoadProgs` (`sv_game.c:5300-5301`).
+        if let Some(get) = lib.blending_interface() {
+            crate::blend::init(get);
+        }
         let legacy = Rc::new(CLegacy { set_abs_box: dll.pfnSetAbsBox, on_free: new_dll.pfnOnFreeEntPrivateData, live: Cell::new(true), attached: Cell::new(false) });
         Ok(CGame { lib, dll, new_dll, heap, legacy, process_global, shut_down: Cell::new(false), hulls: [None; 4], max_clients: 0, mover: None })
     }
@@ -158,6 +162,12 @@ impl CGame {
     /// must run nested where the C engine does. Install them with `Engine::set_legacy_hooks` before the first event.
     pub fn legacy_hooks(&self) -> Rc<dyn LegacyHooks<CEdictStore>> {
         self.legacy.clone()
+    }
+
+    /// The engine's bone source for hitbox traces: the game's own bone setup (`Server_GetBlendingInterface`), when
+    /// the library gave one. Install it with `Engine::set_bones`; without it the engine refuses hitbox traces.
+    pub fn bones(&self) -> Option<Box<dyn csrs_world::studio::Bones>> {
+        adapter::with(|a| a.blend.active()).unwrap_or(false).then(|| Box::new(crate::blend::GameBones) as Box<dyn csrs_world::studio::Bones>)
     }
 
     /// What `GetHullBounds` answered for a hull at `init` (`None`: the engine's default stays).

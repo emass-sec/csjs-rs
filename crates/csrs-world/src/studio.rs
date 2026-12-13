@@ -164,6 +164,11 @@ pub trait Bones {
     /// Takes `&self`: the engine may ask during any query, while the game is borrowed elsewhere. A source that
     /// keeps state (a recording, a log) uses interior mutability.
     fn setup_bones(&self, req: &BoneRequest) -> Result<Vec<BoneMatrix>, Error>;
+    /// The engine registered a studio model as `id` (`Mod_ForName` at a precache), with the file it read it from
+    /// (`None` for a model built in memory). A source that needs the model itself keeps it: the game library's takes
+    /// a `model_t` and reads the file's bytes through `Mod_Extradata`. Ids restart at each map; a later registration
+    /// of the same id replaces the earlier one.
+    fn model_registered(&self, _id: u32, _path: &str, _file: Option<&[u8]>) {}
 }
 
 /// The bone source of a world without a game: every hitbox trace is refused.
@@ -355,6 +360,8 @@ fn hull_plane(planenum: usize, bone: &BoneMatrix, axis: usize, offset: f32, size
 #[derive(Default)]
 pub struct Studio {
     pub models: Vec<StudioModel>,
+    /// Each model's precache path, by the same index (empty for a model a test built without one).
+    pub names: Vec<String>,
     pub hulls: RefCell<StudioHulls>,
 }
 

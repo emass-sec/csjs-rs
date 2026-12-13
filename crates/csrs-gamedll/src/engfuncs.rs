@@ -2251,6 +2251,36 @@ unsafe extern "C" fn TraceModel(_v1: *const f32, _v2: *const f32, _hull: c_int, 
     // SAFETY: as above.
     unsupported_then::<35, ()>(|| unsafe { zero_n(ptr, 1) })
 }
+/// `pfnTraceTexture` (`sv_game.c:2219-2225`): NULL for an entity that is not a valid edict (`SV_IsValidEdict`), else
+/// `SV_TraceTexture`'s texture name, in the adapter's answer buffer ([`adapter::Adapter::texture_name`]).
+unsafe extern "C" fn TraceTexture(pTextureEntity: *mut Edict, v1: *const f32, v2: *const f32) -> *const c_char {
+    // SAFETY: vectors from the game (null is refused by `vec3`).
+    let (a, b) = unsafe { (vec3(v1), vec3(v2)) };
+    typed(36, tag(pTextureEntity), None, ptr::null(), || {
+        let Some(e) = entity(36, pTextureEntity) else { return ptr::null() };
+        let (Some(a), Some(b)) = (a, b) else {
+            report::bad_arg(36, "a null vector");
+            return ptr::null();
+        };
+        let name = active::with_cx(36, None, |cx| cx.trace_texture(e, a, b));
+        if report::logging() {
+            report::fact("a.v1", report::vec3(a));
+            report::fact("a.v2", report::vec3(b));
+            report::fact("r.tex", name.as_deref().map_or_else(|| "null".into(), |n| String::from_utf8_lossy(n).into_owned()));
+        }
+        let Some(name) = name else { return ptr::null() };
+        adapter::with(|ad| {
+            // SAFETY: the adapter's own C memory, alive for the process (rule 7); written only here, between calls
+            // into the game.
+            let buf = unsafe { &mut *ad.texture_name.as_ptr() };
+            buf.fill(0);
+            let n = name.len().min(16);
+            buf[..n].copy_from_slice(&name[..n]);
+            buf.as_ptr() as *const c_char
+        })
+        .unwrap_or(ptr::null())
+    })
+}
 unsafe extern "C" fn TraceSphere(_v1: *const f32, _v2: *const f32, _no: c_int, _r: f32, _skip: *mut Edict, ptr: *mut CTrace) {
     // SAFETY: as above.
     unsupported_then::<37, ()>(|| unsafe { zero_n(ptr, 1) })
@@ -2395,7 +2425,7 @@ table! {
     21 pfnCreateEntity = CreateEntity, 22 pfnRemoveEntity = RemoveEntity, 23 pfnCreateNamedEntity = CreateNamedEntity,
     24 pfnMakeStatic, 25 pfnEntIsOnFloor, 26 pfnDropToFloor = DropToFloor, 27 pfnWalkMove, 28 pfnSetOrigin = SetOrigin,
     29 pfnEmitSound = EmitSound, 30 pfnEmitAmbientSound = EmitAmbientSound, 31 pfnTraceLine = TraceLine, 32 pfnTraceToss = TraceToss, 33 pfnTraceMonsterHull = TraceMonsterHull,
-    34 pfnTraceHull = TraceHull, 35 pfnTraceModel = TraceModel, 36 pfnTraceTexture, 37 pfnTraceSphere = TraceSphere,
+    34 pfnTraceHull = TraceHull, 35 pfnTraceModel = TraceModel, 36 pfnTraceTexture = TraceTexture, 37 pfnTraceSphere = TraceSphere,
     38 pfnGetAimVector = GetAimVector,
     39 pfnServerCommand = ServerCommand, 40 pfnServerExecute = ServerExecute, 41 pfnClientCommand,
     42 pfnParticleEffect, 43 pfnLightStyle = LightStyle, 44 pfnDecalIndex = DecalIndex, 45 pfnPointContents,

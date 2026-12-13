@@ -402,6 +402,19 @@ impl<S: EntityStore> Context for Cx<'_, S> {
         self.trace("TraceHull", r, to)
     }
 
+    fn trace_texture(&mut self, e: EntityId, from: Vec3, to: Vec3) -> Option<Vec<u8>> {
+        // `SV_IsValidEdict` first: a free slot or a stale handle answers NULL.
+        let i = self.e.resolve(e)?;
+        let w = self.e.world.as_ref()?;
+        match w.trace_texture(&StoreView { engine: &*self.e }, i as u32, from, to) {
+            Ok(sid) => sid.and_then(|s| w.map.surface_texture(s)).map(<[u8]>::to_vec),
+            Err(err) => {
+                self.e.note_world_error("TraceTexture", &err);
+                None
+            }
+        }
+    }
+
     fn drop_to_floor(&mut self, e: EntityId, simple_box: bool) -> Option<(i32, TraceResult)> {
         let i = self.e.resolve(e)?;
         let r = self.e.rec(i);

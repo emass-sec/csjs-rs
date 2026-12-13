@@ -26,6 +26,8 @@ csrs-pmove = { path = "../csrs-pmove" }
 csrs-pmove-world = { path = "../csrs-pmove-world" }
 # Cmd_TokenizeString for ClientCommand's Cmd_Argc/Argv/Args (task 6c).
 csrs-signon = { path = "../csrs-signon" }
+# The bone source the engine calls for hitbox traces (`crate::blend`, S4 M3).
+csrs-world = { path = "../csrs-world" }
 
 [dev-dependencies]
 # The crate itself with `testkit`, for its integration tests (panic injection into a nested trampoline).

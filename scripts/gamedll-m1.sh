@@ -18,7 +18,9 @@
 #   5. a client moving through the library's PM_Move against the Rust port (tests/client_move.rs, task 6c): strict
 #      with the SSE2 build, then counted (diagnostic) with the x87 build;
 #   6. S3's headless client joining over the engine's network layer, every frame from the library's snapshot
-#      callbacks (tests/client_net.rs, task 6c), with the SSE2 build under the same two fills.
+#      callbacks (tests/client_net.rs, task 6c), with the SSE2 build under the same two fills;
+#   7. two headless clients: one buys a rifle and shoots the other dead through the game's bone setup, and the round
+#      ends (tests/combat.rs, S4 M3), with the SSE2 build under the same two fills.
 # Writes target/gamedll-m1/ (the logs, the coverage, field and fact tables).
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -61,5 +63,7 @@ MOVE_REF=diagnostic run 255 --test client_move
 for p in 255 1; do
   echo "== the headless client joins over the engine's network layer and walks (snapshot callbacks), MALLOC_PERTURB_=$p"
   RUN_LIB="$SSE2" run "$p" --test client_net
+  echo "== two headless clients: a buy, a kill through the game's bones, the round end (S4 M3), MALLOC_PERTURB_=$p"
+  RUN_LIB="$SSE2" run "$p" --test combat
 done
 echo "gamedll-m1: all passed"

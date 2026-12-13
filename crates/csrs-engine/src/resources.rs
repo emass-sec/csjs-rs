@@ -162,9 +162,12 @@ pub(crate) fn load_model<S: EntityStore>(e: &mut Engine<S>, path: &str) -> (Opti
         };
     }
     if lower.ends_with(".mdl") {
-        let model = match e.preloaded.iter().position(|(k, _)| k.eq_ignore_ascii_case(path)) {
-            Some(k) => Some(e.preloaded[k].1.clone()),
-            None => e.resources.load(path).and_then(|b| StudioModel::parse(&b).ok()),
+        let (model, file) = match e.preloaded.iter().position(|(k, _)| k.eq_ignore_ascii_case(path)) {
+            Some(k) => (Some(e.preloaded[k].1.clone()), None),
+            None => {
+                let file = e.resources.load(path);
+                (file.as_deref().and_then(|b| StudioModel::parse(b).ok()), file)
+            }
         };
         let Some(m) = model else {
             e.messages.push(format!("model {path} could not be loaded"));
@@ -173,7 +176,11 @@ pub(crate) fn load_model<S: EntityStore>(e: &mut Engine<S>, path: &str) -> (Opti
         let Some(w) = e.world.as_mut() else { return (None, None) };
         let (flags, frames) = (m.flags, m.body_variations);
         w.studio.models.push(m);
-        return (Some(ModelRef::Studio(StudioRef { id: (w.studio.models.len() - 1) as u32, flags })), Some((ModelKind::Studio, frames, None)));
+        w.studio.names.push(path.to_owned());
+        let id = (w.studio.models.len() - 1) as u32;
+        // The bone source sees the model as the C game sees its `model_t` (G3): by path, with the file's bytes.
+        e.bones.model_registered(id, path, file.as_deref());
+        return (Some(ModelRef::Studio(StudioRef { id, flags })), Some((ModelKind::Studio, frames, None)));
     }
     if lower.ends_with(".spr") {
         let header = e.resources.load(path).and_then(|b| sprite_header(&b));
