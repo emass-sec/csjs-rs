@@ -385,6 +385,25 @@ impl Probe {
             .collect()
     }
 
+    /// The player's own entity number: `svc_serverdata`'s `playernum` plus one (`cl.playernum + 1`), from the last one
+    /// read.
+    pub fn player_number(&self) -> Option<i32> {
+        self.log.iter().rev().find_map(|r| match &r.msg {
+            Svc::ServerData(d) => Some(i32::from(d.playernum) + 1),
+            _ => None,
+        })
+    }
+
+    /// The client data's `view_ofs` in the last frame decoded (the eye above the origin).
+    pub fn clientdata_view_ofs(&self) -> Option<[f32; 3]> {
+        let f = self.cl.frames.as_ref()?;
+        let frame = &f.frames[f.validsequence as usize & (f.frames.len() - 1)];
+        let l = layout(StructId::ClientData);
+        let off = |name: &str| l.members.iter().find(|m| m.name == name).map(|m| m.offset).expect("clientdata member");
+        let f32_at = |o: usize| f32::from_le_bytes(frame.clientdata[o..o + 4].try_into().unwrap());
+        Some([f32_at(off("view_ofs[0]")), f32_at(off("view_ofs[1]")), f32_at(off("view_ofs[2]"))])
+    }
+
     /// The client data of the last frame decoded: `origin` and `velocity`.
     pub fn clientdata_origin(&self) -> Option<[f32; 3]> {
         let f = self.cl.frames.as_ref()?;

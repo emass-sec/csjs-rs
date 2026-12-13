@@ -3,7 +3,8 @@
 //! listener (the C engine's or `csrs-server`).
 //!
 //! Usage: `csrs-probe --connect host:port --delta <delta.lst> [--seconds 20] [--out run.jsonl] [--name probe]
-//! [--walk] [--root <game-data root>] [--cmd <text>]... [--cmd-at <s>:<text>]... [--attack <s0>:<s1>]...`
+//! [--walk] [--root <game-data root>] [--cmd <text>]... [--cmd-at <s>:<text>]... [--attack <s0>:<s1>]...
+//! [--aim body|head[:<s0>]...]`
 //!
 //! Writes one JSON line per server message (`seq`, `frag`, `name`, `debug`), then a summary line. With `--walk`
 //! the probe walks once it is in the game: forward, then turning, then backward, then standing, in 2-second steps.
@@ -13,6 +14,9 @@
 //! `--cmd-at 80:kill` sends a command that many seconds after the probe is in the game; `--attack 5:7` holds the
 //! attack button over that window (S4 6c part 5: rounds that end by a death, and weapon events). Each line of
 //! `--out` then also carries `t`, seconds since the probe was in the game (negative before).
+//! `--aim body` (S4 M3; instead of `--walk`) stands still and aims from its eye (client data `origin + view_ofs`) at
+//! the nearest other player in its packet entities: at its origin, or with `head` 24 units above it (the head bone
+//! is 20 units up on a standing player). `--aim head:120` switches to that target height from that second on.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
@@ -36,6 +40,8 @@ fn main() {
     let mut timed: Vec<(f64, String)> = Vec::new();
     let mut attack: Vec<(f64, f64)> = Vec::new();
     let mut times: Vec<f64> = Vec::new();
+    // (from second, height above the target's origin), in order.
+    let mut aim: Vec<(f64, f32)> = Vec::new();
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| die(&format!("{a} needs a value")));
         match a.as_str() {
@@ -46,6 +52,16 @@ fn main() {
             "--name" => pname = val(),
             "--walk" => walk = true,
             "--root" => root = Some(val()),
+            "--aim" => {
+                let v = val();
+                let (what, from) = v.split_once(':').map_or((v.as_str(), 0.0), |(w, t)| (w, t.parse().unwrap_or_else(|_| die("bad --aim time"))));
+                let dz = match what {
+                    "body" => 0.0,
+                    "head" => 24.0,
+                    _ => die("--aim wants body or head"),
+                };
+                aim.push((from, dz));
+            }
             "--cmd" => cmds.push(val()),
             "--cmd-at" => {
                 let v = val();
@@ -195,6 +211,11 @@ fn main() {
                 let firing = attack.iter().any(|&(a, b)| (a..b).contains(&(now - t0)));
                 let buttons = if firing { buttons | IN_ATTACK } else { buttons };
                 p.set_command(Command { msec: (dt * 1000.0).round().clamp(1.0, 255.0) as u8, viewangles: [0.0, yaw, 0.0], forwardmove: fwd, buttons, ..Command::default() });
+            } else if let (false, Some(t0)) = (aim.is_empty(), active_at) {
+                let firing = attack.iter().any(|&(a, b)| (a..b).contains(&(now - t0)));
+                let dz = aim.iter().rev().find(|(from, _)| now - t0 >= *from).map_or(aim[0].1, |a| a.1);
+                let viewangles = aim_at(&p, dz).unwrap_or_default();
+                p.set_command(Command { msec: (dt * 1000.0).round().clamp(1.0, 255.0) as u8, viewangles, buttons: if firing { IN_ATTACK } else { 0 }, ..Command::default() });
             } else {
                 p.set_command(Command { msec: (dt * 1000.0).round().clamp(1.0, 255.0) as u8, ..Command::default() });
             }
@@ -239,6 +260,25 @@ fn main() {
     for e in p.read_errors.iter().take(5) {
         eprintln!("read error: {e}");
     }
+}
+
+/// The view angles from the probe's eye to `dz` units above the nearest other player's origin (`--aim`), as the
+/// engine reads them (pitch positive down).
+fn aim_at(p: &Probe, dz: f32) -> Option<[f32; 3]> {
+    let me = p.player_number()?;
+    let (o, v) = (p.clientdata_origin()?, p.clientdata_view_ofs()?);
+    let eye = [o[0] + v[0], o[1] + v[1], o[2] + v[2]];
+    let target = p
+        .entities()
+        .into_iter()
+        .filter(|e| (1..=32).contains(&e.number) && e.number != me && e.modelindex != 0)
+        .min_by(|a, b| dist2(a.origin, eye).total_cmp(&dist2(b.origin, eye)))?;
+    let (dx, dy, dz) = (target.origin[0] - eye[0], target.origin[1] - eye[1], target.origin[2] + dz - eye[2]);
+    Some([-dz.atan2((dx * dx + dy * dy).sqrt()).to_degrees(), dy.atan2(dx).to_degrees(), 0.0])
+}
+
+fn dist2(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (0..3).map(|k| (a[k] - b[k]) * (a[k] - b[k])).sum()
 }
 
 fn die(msg: &str) -> ! {
