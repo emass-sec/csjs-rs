@@ -94,6 +94,9 @@ pub trait Query {
     fn world(&self) -> EntityId;
     /// A client's player entity.
     fn client_entity(&self, c: ClientId) -> Option<EntityId>;
+    /// The client's network address as the C engine writes it (`NET_AdrToString`: `a.b.c.d:port`, `loopback`), for
+    /// the game's `ClientConnect`; `loopback` for a client with no transport (a direct or fake join).
+    fn client_address(&self, c: ClientId) -> String;
     /// The live entity at a slot, if any (for indices that come from the protocol or the game's own tables).
     fn entity_at(&self, index: u16) -> Option<EntityId>;
     /// The next live entity after `after` in slot order (`None`: from the start).
@@ -103,6 +106,10 @@ pub trait Query {
     /// slot counts only while its client is spawned (`SV_ClientFromEdict(…, true)`, with more than one slot). An
     /// empty value finds nothing. `None` where C returns the world.
     fn find_by_string(&self, after: Option<EntityId>, field: StrField, value: &[u8]) -> Option<EntityId>;
+    /// `FindEntityInSphere(after, org, radius)` (`sv_game.c:1551-1590`): the first entity in use after `after`'s slot
+    /// (clients only while spawned, as for [`Query::find_by_string`]) whose absolute box is closer to `org` than
+    /// `radius`, distances squared in float as C. `None` where C returns the world.
+    fn find_in_sphere(&self, after: Option<EntityId>, org: Vec3, radius: f32) -> Option<EntityId>;
     /// `FindEntityByString(…, "targetname", name)`.
     fn find_by_targetname(&self, after: Option<EntityId>, name: &str) -> Option<EntityId> {
         self.find_by_string(after, StrField::Targetname, name.as_bytes())
@@ -160,6 +167,17 @@ pub trait Query {
     fn cvar_string(&self, name: &str) -> String;
     /// `InfoKeyValue(GetInfoKeyBuffer(client), key)`: empty when the client or the key is missing.
     fn userinfo(&self, c: ClientId, key: &str) -> String;
+    /// `cl->userid` (`GetPlayerUserId`): unique per connection, from 1; `None` for a slot that is not a client.
+    fn user_id(&self, c: ClientId) -> Option<i32>;
+    /// `SV_GetClientIDString` (`sv_client.c:796-814`, the game's `GetPlayerAuthId`): `ID_BOT` for a fake client,
+    /// `ID_LOOPBACK` for a local one, `ID_LAN` with `sv_lan`, else `ID_` and the client's hashed key.
+    fn auth_id(&self, c: ClientId) -> String;
+    /// `CanSkipPlayer` (`sv_game.c:4367-4375`): the client predicts its weapons (`cl_lw`, `FCL_LOCAL_WEAPONS`).
+    fn local_weapons(&self, c: ClientId) -> bool;
+    /// `Voice_GetClientListening` (`sv_game.c`): whether `receiver` hears `sender`'s voice.
+    fn voice_listening(&self, receiver: ClientId, sender: ClientId) -> bool;
+    /// `cl->physinfo`: the physics info string the movement code reads (`GetPhysicsInfoString`).
+    fn physinfo(&self, c: ClientId) -> String;
 
     // ---- services the C game library needs (S4 task 6b) ----
     /// `CVarGetPointer`: the whole variable, or `None` when it does not exist (C returns `NULL`).
@@ -268,6 +286,10 @@ pub trait Context: Query {
     /// `SetClientKeyValue(client, GetInfoKeyBuffer(client), key, value)`: the userinfo is sent again to every
     /// client at the next frame.
     fn set_client_key_value(&mut self, c: ClientId, key: &str, value: &str);
+    /// `Voice_SetClientListening` (`sv_game.c`): `false` for a slot out of range, else the bit set or cleared.
+    fn set_voice_listening(&mut self, receiver: ClientId, sender: ClientId, listen: bool) -> bool;
+    /// `SetPhysicsKeyValue`: `Info_SetValueForKey` on `cl->physinfo` (`sv_game.c:3946-3957`).
+    fn set_physics_key_value(&mut self, c: ClientId, key: &str, value: &str);
     /// `SetClientMaxspeed`: bounded by `sv_maxspeed`, written to `physinfo` and to the record's `maxspeed`.
     fn set_client_maxspeed(&mut self, c: ClientId, speed: f32);
     /// `SetView`: the entity the client's view follows (`None`, or the client's own entity, resets it to the

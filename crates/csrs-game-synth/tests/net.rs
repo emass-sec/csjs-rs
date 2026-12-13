@@ -42,7 +42,7 @@ fn a_scripted_client_connects_signs_on_and_its_moves_run() {
     e.load_map(&mut g, "synth", &map(r#"{ "classname" "worldspawn" }"#)).unwrap();
     let mut net = NetServer::new(tables.clone(), 2);
     let mut tr = MemoryTransport::default();
-    let peer = Peer { id: 1, addr: [10, 0, 0, 7] };
+    let peer = Peer { id: 1, addr: [10, 0, 0, 7], port: 27005 };
     let mut clock = ManualClock(100.0);
     let mut timer = HostTimer::new(clock.now(), 100.0);
     let mut c = Scripted_ {
@@ -194,7 +194,7 @@ fn the_handshake_answers_info_and_runs_the_bandwidth_test_as_c_does() {
     use csrs_engine::MemResources;
     use csrs_signon::oob::ClientOob;
     let tables = Tables::from_delta_lst(DELTA_LST).expect("fixture tables");
-    let peer = Peer { id: 1, addr: [10, 0, 0, 7] };
+    let peer = Peer { id: 1, addr: [10, 0, 0, 7], port: 27005 };
     let run = |wad_len: Option<usize>, asks: &[ClientOob]| {
         let mut e = engine(4);
         let mut g = FnGame::new();

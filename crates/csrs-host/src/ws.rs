@@ -128,7 +128,7 @@ impl WsTransport {
             return;
         }
         let _ = stream.set_nodelay(true);
-        let peer = Peer { id: self.next_id, addr: v4.ip().octets() };
+        let peer = Peer { id: self.next_id, addr: v4.ip().octets(), port: v4.port() };
         self.next_id += 1;
         self.conns.push(Conn { stream, peer, phase: Phase::Head(Vec::new()), out: VecDeque::new(), out_packets: 0, last_rx: self.now, upgraded: false });
     }

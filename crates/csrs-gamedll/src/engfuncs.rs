@@ -14,7 +14,7 @@
 //! of C's work (no command buffer behind `ServerCommand`), [`report::bad_arg`] for an argument C would have failed
 //! on, [`report::unsupported`] for a stub. A stub **stops the process** by default (review M1, [`OnUnsupported`]).
 
-use core::ffi::{c_char, c_int, c_long, c_ushort, c_void, CStr};
+use core::ffi::{c_char, c_int, c_long, c_uint, c_ushort, c_void, CStr};
 use core::panic::AssertUnwindSafe;
 use core::ptr;
 use std::sync::LazyLock;
@@ -25,7 +25,7 @@ use csrs_abi::types::{Cvar, Edict, EntVars, TraceResult as CTrace};
 use csrs_game::{ClientId, Dest, EntityId, ForceType, MsgArg, MsgSize, StrId, UserMsgId, Vec3};
 
 use crate::active::{self, with_cx};
-use crate::adapter::{self, CBox, CText, CvarLink, MsgBuild, OnUnsupported};
+use crate::adapter::{self, CBox, CText, CvarLink, InfoBuf, MsgBuild, OnUnsupported};
 use crate::legacy::free_private;
 use crate::library::c_str_lossy;
 use crate::region;
@@ -1173,10 +1173,7 @@ unsafe extern "C" fn GetInfoKeyBuffer(e: *mut Edict) -> *mut c_char {
         let p = adapter::with(|a| match slot {
             None => a.localinfo.ptr(),
             Some(0) => a.serverinfo.ptr(),
-            Some(i) if i <= mc => {
-                report::partial(106, "client userinfo buffers are not mirrored yet (S4 task 6c); an empty buffer is given");
-                a.empty.ptr()
-            }
+            Some(i) if i <= mc => a.client_info.get(i - 1).map_or(a.empty.ptr(), InfoBuf::ptr),
             Some(_) => a.empty.ptr(),
         })
         .unwrap_or(ptr::null_mut());
@@ -1202,6 +1199,8 @@ unsafe extern "C" fn InfoKeyValue(infobuffer: *const c_char, key: *const c_char)
                 &a.serverinfo
             } else if p == a.empty.ptr() {
                 &a.empty
+            } else if let Some(b) = a.client_info.iter().find(|b| b.ptr() == p) {
+                b
             } else {
                 report::bad_arg(107, "an info buffer the engine did not give out");
                 return c"".as_ptr();
@@ -1213,6 +1212,204 @@ unsafe extern "C" fn InfoKeyValue(infobuffer: *const c_char, key: *const c_char)
             slot.as_ptr()
         })
         .unwrap_or(c"".as_ptr())
+    })
+}
+
+/// `SV_ClientFromEdict(pEdict, false)` (`sv_game.c:1229-1248`): a valid record of a client slot.
+fn client_of_edict(e: *const Edict) -> Option<ClientId> {
+    let r = region::current();
+    let i = r.index_of(e as *mut Edict).filter(|&i| r.is_valid(i))?;
+    (1..=max_clients()).contains(&i).then(|| ClientId((i - 1) as u8))
+}
+
+/// `pfnGetPhysicsKeyValue` (`sv_game.c:3926-3937`): `Info_ValueForKey` of the client's physics info, in the rotating
+/// result buffers (as C's `Info_ValueForKey`); `""` for a non-client.
+unsafe extern "C" fn GetPhysicsKeyValue(pClient: *const Edict, key: *const c_char) -> *const c_char {
+    // SAFETY: a C string from the game.
+    let key = unsafe { text(119, key) };
+    typed(119, tag(pClient as *mut Edict), key.clone(), c"".as_ptr(), || {
+        let (Some(c), Some(key)) = (client_of_edict(pClient), key) else { return c"".as_ptr() };
+        let Some(info) = active::with_cx(119, None, |cx| Some(cx.physinfo(c))) else { return c"".as_ptr() };
+        let value = adapter::info_get(&info, &key);
+        if report::logging() {
+            report::fact("r.r", value.clone());
+        }
+        adapter::with(|a| {
+            a.info_values_next = (a.info_values_next + 1) % a.info_values.len();
+            let slot = &mut a.info_values[a.info_values_next];
+            *slot = CText::new(&value);
+            slot.as_ptr()
+        })
+        .unwrap_or(c"".as_ptr())
+    })
+}
+
+/// `pfnSetPhysicsKeyValue` (`sv_game.c:3946-3957`): `Info_SetValueForKey` on the client's physics info.
+unsafe extern "C" fn SetPhysicsKeyValue(pClient: *const Edict, key: *const c_char, value: *const c_char) {
+    // SAFETY: C strings from the game.
+    let (key, value) = unsafe { (text(120, key), text(120, value)) };
+    typed(120, tag(pClient as *mut Edict), key.clone(), (), || {
+        if report::logging() {
+            report::fact("a.v", value.clone().unwrap_or_default());
+        }
+        let (Some(c), Some(key), Some(value)) = (client_of_edict(pClient), key, value) else {
+            report::bad_arg(120, "not a client, or a null key or value");
+            return;
+        };
+        active::with_cx(120, (), |cx| cx.set_physics_key_value(c, &key, &value));
+    })
+}
+
+/// `pfnGetPhysicsInfoString` (`sv_game.c:3966-3977`): C returns `cl->physinfo` itself; here a per-client copy, valid
+/// until the next call for that client (ReGameDLL reads it at once).
+unsafe extern "C" fn GetPhysicsInfoString(pClient: *const Edict) -> *const c_char {
+    typed(121, tag(pClient as *mut Edict), None, c"".as_ptr(), || {
+        let Some(c) = client_of_edict(pClient) else { return c"".as_ptr() };
+        let Some(info) = active::with_cx(121, None, |cx| Some(cx.physinfo(c))) else { return c"".as_ptr() };
+        if report::logging() {
+            report::fact("r.r", info.clone());
+        }
+        adapter::with(|a| {
+            let i = usize::from(c.0);
+            if a.physinfo_strings.len() <= i {
+                a.physinfo_strings.resize_with(i + 1, || CText::new(""));
+            }
+            a.physinfo_strings[i] = CText::new(&info);
+            a.physinfo_strings[i].as_ptr()
+        })
+        .unwrap_or(c"".as_ptr())
+    })
+}
+
+/// `pfnSetView` (`sv_game.c:3649-3677`): the engine's `set_view`; a null or invalid view entity resets the view.
+unsafe extern "C" fn SetView(pClient: *const Edict, pViewent: *const Edict) {
+    typed(92, tag(pClient), None, (), || {
+        let Some(c) = client_of_edict(pClient) else { return };
+        let view = if pViewent.is_null() { None } else { entity(92, pViewent) };
+        active::with_cx(92, (), |cx| cx.set_view(c, view));
+    })
+}
+
+/// `pfnSetClientMaxspeed` (`sv_game.c`): the engine's `set_client_maxspeed` (bounded, into `maxspd` and the record).
+unsafe extern "C" fn SetClientMaxspeed(pEdict: *const Edict, fNewMaxspeed: f32) {
+    typed(102, tag(pEdict), Some(report::num(fNewMaxspeed)), (), || {
+        let Some(c) = client_of_edict(pEdict) else { return };
+        active::with_cx(102, (), |cx| cx.set_client_maxspeed(c, fNewMaxspeed));
+    })
+}
+
+/// `pfnGetPlayerUserId` (`sv_game.c`): the client's `userid`, -1 for a non-client.
+unsafe extern "C" fn GetPlayerUserId(e: *mut Edict) -> c_int {
+    typed_r(113, tag(e), None, -1, |r| r.to_string(), || {
+        let Some(c) = client_of_edict(e) else { return -1 };
+        active::with_cx(113, -1, |cx| cx.user_id(c).unwrap_or(-1))
+    })
+}
+
+/// `pfnGetPlayerAuthId` = `SV_GetClientIDString` (`sv_client.c:796-814`): `""` for a non-client. C returns a static
+/// buffer; here the adapter's rotating result buffers.
+unsafe extern "C" fn GetPlayerAuthId(e: *mut Edict) -> *const c_char {
+    typed(143, tag(e), None, c"".as_ptr(), || {
+        let Some(c) = client_of_edict(e) else { return c"".as_ptr() };
+        let id = active::with_cx(143, String::new(), |cx| cx.auth_id(c));
+        if report::logging() {
+            report::fact("r.r", id.clone());
+        }
+        adapter::with(|a| {
+            a.info_values_next = (a.info_values_next + 1) % a.info_values.len();
+            let slot = &mut a.info_values[a.info_values_next];
+            *slot = CText::new(&id);
+            slot.as_ptr()
+        })
+        .unwrap_or(c"".as_ptr())
+    })
+}
+
+/// `pfnGetPlayerWONId`: always `(uint)-1` in Xash3D.
+unsafe extern "C" fn GetPlayerWONId(e: *mut Edict) -> c_uint {
+    counted(117, c_uint::MAX, || {
+        let _ = e;
+        c_uint::MAX
+    })
+}
+
+/// `pfnCanSkipPlayer` (`sv_game.c:4367-4375`): false for a non-client, else whether it predicts its weapons.
+unsafe extern "C" fn CanSkipPlayer(player: *const Edict) -> c_int {
+    typed_r(131, tag(player), None, 0, |r| r.to_string(), || {
+        let Some(c) = client_of_edict(player) else { return 0 };
+        with_cx(131, false, |cx| cx.local_weapons(c)).into()
+    })
+}
+
+/// A 1-based player number as a client slot (`iReceiver - 1` in C), if in range.
+fn player_number(n: c_int) -> Option<ClientId> {
+    let i = usize::try_from(n).ok()?.checked_sub(1)?;
+    (i < max_clients()).then_some(ClientId(i as u8))
+}
+
+/// `pfnVoice_GetClientListening` (`sv_game.c`): false for numbers out of range.
+unsafe extern "C" fn Voice_GetClientListening(iReceiver: c_int, iSender: c_int) -> c_int {
+    counted(141, 0, || {
+        let (Some(r), Some(s)) = (player_number(iReceiver), player_number(iSender)) else { return 0 };
+        active::with_cx(141, false, |cx| cx.voice_listening(r, s)).into()
+    })
+}
+
+/// `pfnVoice_SetClientListening` (`sv_game.c`): false for numbers out of range, else the bit set or cleared.
+unsafe extern "C" fn Voice_SetClientListening(iReceiver: c_int, iSender: c_int, bListen: c_int) -> c_int {
+    counted(142, 0, || {
+        let (Some(r), Some(s)) = (player_number(iReceiver), player_number(iSender)) else { return 0 };
+        active::with_cx(142, false, |cx| cx.set_voice_listening(r, s, bListen != 0)).into()
+    })
+}
+
+/// `pfnCmd_Args` (`common.h:439-444`): the text from the second token on; C's `NULL` when nothing was tokenized is
+/// given as `""` (the game would read through it).
+unsafe extern "C" fn Cmd_Args() -> *const c_char {
+    counted(82, c"".as_ptr(), || adapter::with(|a| a.cmd_args.as_ref().map(CText::as_ptr)).flatten().unwrap_or(c"".as_ptr()))
+}
+
+/// `pfnCmd_Argv` (`common.h:429-437`): `""` out of range.
+unsafe extern "C" fn Cmd_Argv(argc: c_int) -> *const c_char {
+    counted(83, c"".as_ptr(), || {
+        let Ok(i) = usize::try_from(argc) else { return c"".as_ptr() };
+        adapter::with(|a| a.cmd_argv.get(i).map(CText::as_ptr)).flatten().unwrap_or(c"".as_ptr())
+    })
+}
+
+/// `pfnCmd_Argc` (`common.h:423-427`).
+unsafe extern "C" fn Cmd_Argc() -> c_int {
+    counted(84, 0, || adapter::with(|a| a.cmd_argv.len() as c_int).unwrap_or(0))
+}
+
+/// `pfnSetClientKeyValue` (`sv_game.c:3897-3918`): nothing for `localinfo`/`serverinfo` or a number out of range;
+/// otherwise the engine's `set_client_key_value` (only a real change, then the userinfo is sent again), and the
+/// adapter's copy of the client's buffer, which is what C writes (the game passes `GetInfoKeyBuffer`'s pointer).
+unsafe extern "C" fn SetClientKeyValue(clientIndex: c_int, infobuffer: *mut c_char, key: *mut c_char, value: *mut c_char) {
+    // SAFETY: C strings from the game.
+    let (key, value) = unsafe { (text(109, key), text(109, value)) };
+    typed(109, None, key.clone(), (), || {
+        if report::logging() {
+            report::fact("a.v", value.clone().unwrap_or_default());
+        }
+        let p = infobuffer as *const c_char;
+        if adapter::with(|a| p == a.localinfo.ptr() || p == a.serverinfo.ptr()).unwrap_or(true) {
+            return;
+        }
+        let (Some(c), Some(key), Some(value)) = (player_number(clientIndex), key, value) else { return };
+        let own = adapter::with(|a| a.client_info.get(usize::from(c.0)).is_some_and(|b| ptr::eq(b.ptr() as *const c_char, p))).unwrap_or(false);
+        if !own {
+            report::partial(109, "an info buffer that is not this client's own: only the engine's copy is changed");
+        }
+        active::with_cx(109, (), |cx| cx.set_client_key_value(c, &key, &value));
+        if own {
+            adapter::with(|a| {
+                let b = &a.client_info[usize::from(c.0)];
+                if adapter::info_get(&b.text(), &key) != value {
+                    b.set(&key, &value);
+                }
+            });
+        }
     })
 }
 
@@ -1539,6 +1736,31 @@ unsafe extern "C" fn ModelFrames(modelIndex: c_int) -> c_int {
 /// (never null): for an empty value, an unknown field, and no match. The fields the shared record lacks
 /// (`globalname`, `noise`..`noise3`) are C fields this adapter cannot search: reported as unsupported, so the
 /// server stops (review M1) rather than answer "none" where C might find one.
+/// `pfnFindEntityInSphere` (`sv_game.c:1551-1590`): the engine's `find_in_sphere`; an invalid start searches from
+/// the beginning (C's `SV_IsValidEdict` check), a null origin is reported (C reads through it). The world for none.
+unsafe extern "C" fn FindEntityInSphere(pStartEdict: *mut Edict, org: *const f32, rad: f32) -> *mut Edict {
+    // SAFETY: a vector from the game.
+    let o = unsafe { vec3(org) };
+    let world = region::current().ptr(0);
+    typed(16, None, Some(num(rad)), world, || {
+        let Some(o) = o else {
+            report::bad_arg(16, "a null origin");
+            return world;
+        };
+        let r = region::current();
+        let after = if pStartEdict.is_null() { None } else { r.index_of(pStartEdict).filter(|&i| r.is_valid(i)).and_then(|_| r.id_of(pStartEdict)) };
+        let found = with_cx(16, None, |cx| {
+            if report::logging() {
+                report::fact("a.start", edict_text(cx, pStartEdict));
+                report::fact("a.org", report::vec3(o));
+            }
+            cx.find_in_sphere(after, o, rad)
+        });
+        let p = region::current().ptr_for(found);
+        if p.is_null() { world } else { p }
+    })
+}
+
 unsafe extern "C" fn FindEntityByString(pEdictStartSearchAfter: *mut Edict, pszField: *const c_char, pszValue: *const c_char) -> *mut Edict {
     // SAFETY: C strings from the game.
     let (field, value) = unsafe {
@@ -1749,6 +1971,27 @@ unsafe extern "C" fn VecToYaw(rgflVector: *const f32) -> f32 {
 }
 
 /// `SV_VecToYaw`, the arithmetic.
+/// `VectorAngles` (`public/xash3d_mathlib.c:174-203`) on the values; `None` (a null vector) gives zeros.
+pub fn vector_angles(v: Option<Vec3>) -> Vec3 {
+    let Some(f) = v else { return [0.0; 3] };
+    let deg = |r: f64| (r * 180.0 / f64::from(core::f32::consts::PI)) as f32;
+    let (pitch, yaw) = if f[1] == 0.0 && f[0] == 0.0 {
+        (if f[2] > 0.0 { 90.0 } else { 270.0 }, 0.0)
+    } else {
+        let mut yaw = deg(f64::from(f[1]).atan2(f64::from(f[0])));
+        if yaw < 0.0 {
+            yaw += 360.0;
+        }
+        let tmp = (f64::from(f[0] * f[0] + f[1] * f[1])).sqrt() as f32;
+        let mut pitch = deg(f64::from(f[2]).atan2(f64::from(tmp)));
+        if pitch < 0.0 {
+            pitch += 360.0;
+        }
+        (pitch, yaw)
+    };
+    [pitch, yaw, 0.0]
+}
+
 pub fn vec_to_yaw(v: Option<Vec3>) -> f32 {
     let Some(v) = v else { return 0.0 };
     if v[1] == 0.0 && v[0] == 0.0 {
@@ -1781,6 +2024,25 @@ unsafe extern "C" fn EmitAmbientSound(ent: *mut Edict, pos: *mut f32, samp: *con
         };
         let e = if ent.is_null() { None } else { region::current().index_of(ent).and_then(|i| region::current().is_valid(i).then(|| region::current().id_of(ent)).flatten()) };
         with_cx(30, (), |cx| cx.emit_ambient_sound(e, p, sample.as_deref().unwrap_or(""), vol, attn, fFlags, pitch));
+    })
+}
+
+/// `pfnEmitSound` = `SV_StartSound` (`sv_game.c:2035-2064`): nothing for an invalid edict or a null sample
+/// (`SV_BuildSoundMsg`'s check); otherwise the engine's `emit_sound`, which takes the destination from the flags and
+/// the channel, and skips the current client for `SND_FILTER_CLIENT`.
+unsafe extern "C" fn EmitSound(entity: *mut Edict, channel: c_int, sample: *const c_char, volume: f32, attenuation: f32, fFlags: c_int, pitch: c_int) {
+    // SAFETY: a C string from the game.
+    let s = unsafe { text(29, sample) };
+    typed(29, tag(entity), s.clone(), (), || {
+        if report::logging() {
+            report::fact("a.chan", channel.to_string());
+            report::fact("a.vol", num(volume));
+            report::fact("a.attn", num(attenuation));
+            report::fact("a.flags", fFlags.to_string());
+            report::fact("a.pitch", pitch.to_string());
+        }
+        let (Some(e), Some(s)) = (if entity.is_null() { None } else { self::entity(29, entity) }, s) else { return };
+        with_cx(29, (), |cx| cx.emit_sound(e, channel, &s, volume, attenuation, fFlags, pitch));
     })
 }
 
@@ -1850,9 +2112,24 @@ unsafe extern "C" fn GetAimVector(_e: *mut Edict, _speed: f32, rgflReturn: *mut 
     // SAFETY: the game's three floats.
     unsupported_then::<38, ()>(|| unsafe { zero_n(rgflReturn, 3) })
 }
-unsafe extern "C" fn VecToAngles(_v: *const f32, rgflVectorOut: *mut f32) {
-    // SAFETY: as above.
-    unsupported_then::<10, ()>(|| unsafe { zero_n(rgflVectorOut, 3) })
+/// `pfnVecToAngles` = `VectorAngles` (`public/xash3d_mathlib.c:174-203`): pitch and yaw in degrees, made positive,
+/// roll 0; straight up or down is pitch 90 or 270. As C: the `atan2`s in double, the products and the square root's
+/// argument in float, each result stored as float. A null vector clears the output; a null output does nothing.
+unsafe extern "C" fn VecToAngles(rgflVectorIn: *const f32, rgflVectorOut: *mut f32) {
+    // SAFETY: a vector from the game.
+    let v = unsafe { vec3(rgflVectorIn) };
+    typed(10, None, None, (), || {
+        if rgflVectorOut.is_null() {
+            return;
+        }
+        let a = vector_angles(v);
+        if report::logging() {
+            report::fact("a.v", v.map_or_else(|| "null".into(), report::vec3));
+            report::fact("r.out", report::vec3(a));
+        }
+        // SAFETY: the game's three floats.
+        unsafe { rgflVectorOut.cast::<[f32; 3]>().write_unaligned(a) };
+    })
 }
 unsafe extern "C" fn GetBonePosition(_e: *const Edict, _bone: c_int, origin: *mut f32, angles: *mut f32) {
     // SAFETY: the game's two vectors.
@@ -1966,11 +2243,11 @@ table! {
     0 pfnPrecacheModel = PrecacheModel, 1 pfnPrecacheSound = PrecacheSound, 2 pfnSetModel = SetModel,
     3 pfnModelIndex, 4 pfnModelFrames = ModelFrames, 5 pfnSetSize = SetSize, 6 pfnChangeLevel, 7 pfnGetSpawnParms,
     8 pfnSaveSpawnParms, 9 pfnVecToYaw = VecToYaw, 10 pfnVecToAngles = VecToAngles, 11 pfnMoveToOrigin, 12 pfnChangeYaw, 13 pfnChangePitch,
-    14 pfnFindEntityByString = FindEntityByString, 15 pfnGetEntityIllum, 16 pfnFindEntityInSphere, 17 pfnFindClientInPVS = FindClientInPVS,
+    14 pfnFindEntityByString = FindEntityByString, 15 pfnGetEntityIllum, 16 pfnFindEntityInSphere = FindEntityInSphere, 17 pfnFindClientInPVS = FindClientInPVS,
     18 pfnEntitiesInPVS, 19 pfnMakeVectors = MakeVectors, 20 pfnAngleVectors = AngleVectors,
     21 pfnCreateEntity = CreateEntity, 22 pfnRemoveEntity = RemoveEntity, 23 pfnCreateNamedEntity = CreateNamedEntity,
     24 pfnMakeStatic, 25 pfnEntIsOnFloor, 26 pfnDropToFloor = DropToFloor, 27 pfnWalkMove, 28 pfnSetOrigin = SetOrigin,
-    29 pfnEmitSound, 30 pfnEmitAmbientSound = EmitAmbientSound, 31 pfnTraceLine = TraceLine, 32 pfnTraceToss = TraceToss, 33 pfnTraceMonsterHull = TraceMonsterHull,
+    29 pfnEmitSound = EmitSound, 30 pfnEmitAmbientSound = EmitAmbientSound, 31 pfnTraceLine = TraceLine, 32 pfnTraceToss = TraceToss, 33 pfnTraceMonsterHull = TraceMonsterHull,
     34 pfnTraceHull = TraceHull, 35 pfnTraceModel = TraceModel, 36 pfnTraceTexture, 37 pfnTraceSphere = TraceSphere,
     38 pfnGetAimVector = GetAimVector,
     39 pfnServerCommand = ServerCommand, 40 pfnServerExecute = ServerExecute, 41 pfnClientCommand,
@@ -1987,23 +2264,24 @@ table! {
     70 pfnEntOffsetOfPEntity = EntOffsetOfPEntity, 71 pfnIndexOfEdict = IndexOfEdict,
     72 pfnPEntityOfEntIndex = PEntityOfEntIndex, 73 pfnFindEntityByVars = FindEntityByVars, 74 pfnGetModelPtr = GetModelPtr,
     75 pfnRegUserMsg = RegUserMsg, 76 pfnAnimationAutomove, 77 pfnGetBonePosition = GetBonePosition, 78 pfnFunctionFromName,
-    79 pfnNameForFunction, 80 pfnClientPrintf, 81 pfnServerPrint = ServerPrint, 82 pfnCmd_Args, 83 pfnCmd_Argv,
-    84 pfnCmd_Argc, 85 pfnGetAttachment = GetAttachment, 86 pfnCRC32_Init = CRC32_Init, 87 pfnCRC32_ProcessBuffer, 88 pfnCRC32_ProcessByte,
-    89 pfnCRC32_Final, 90 pfnRandomLong = RandomLong, 91 pfnRandomFloat = RandomFloat, 92 pfnSetView,
+    79 pfnNameForFunction, 80 pfnClientPrintf, 81 pfnServerPrint = ServerPrint, 82 pfnCmd_Args = Cmd_Args, 83 pfnCmd_Argv = Cmd_Argv,
+    84 pfnCmd_Argc = Cmd_Argc, 85 pfnGetAttachment = GetAttachment, 86 pfnCRC32_Init = CRC32_Init, 87 pfnCRC32_ProcessBuffer, 88 pfnCRC32_ProcessByte,
+    89 pfnCRC32_Final, 90 pfnRandomLong = RandomLong, 91 pfnRandomFloat = RandomFloat, 92 pfnSetView = SetView,
     93 pfnTime = Time, 94 pfnCrosshairAngle, 95 pfnLoadFileForMe = LoadFileForMe, 96 pfnFreeFile = FreeFile,
     97 pfnEndSection, 98 pfnCompareFileTime, 99 pfnGetGameDir = GetGameDir, 100 pfnCvar_RegisterVariable,
-    101 pfnFadeClientVolume, 102 pfnSetClientMaxspeed, 103 pfnCreateFakeClient, 104 pfnRunPlayerMove,
+    101 pfnFadeClientVolume, 102 pfnSetClientMaxspeed = SetClientMaxspeed, 103 pfnCreateFakeClient, 104 pfnRunPlayerMove,
     105 pfnNumberOfEntities, 106 pfnGetInfoKeyBuffer = GetInfoKeyBuffer, 107 pfnInfoKeyValue = InfoKeyValue,
-    108 pfnSetKeyValue = SetKeyValue, 109 pfnSetClientKeyValue, 110 pfnIsMapValid, 111 pfnStaticDecal = StaticDecal,
-    112 pfnPrecacheGeneric = PrecacheGeneric, 113 pfnGetPlayerUserId, 114 pfnBuildSoundMsg,
-    115 pfnIsDedicatedServer = IsDedicatedServer, 116 pfnCVarGetPointer = CVarGetPointer, 117 pfnGetPlayerWONId,
-    118 pfnInfo_RemoveKey, 119 pfnGetPhysicsKeyValue, 120 pfnSetPhysicsKeyValue, 121 pfnGetPhysicsInfoString,
+    108 pfnSetKeyValue = SetKeyValue, 109 pfnSetClientKeyValue = SetClientKeyValue, 110 pfnIsMapValid, 111 pfnStaticDecal = StaticDecal,
+    112 pfnPrecacheGeneric = PrecacheGeneric, 113 pfnGetPlayerUserId = GetPlayerUserId, 114 pfnBuildSoundMsg,
+    115 pfnIsDedicatedServer = IsDedicatedServer, 116 pfnCVarGetPointer = CVarGetPointer, 117 pfnGetPlayerWONId = GetPlayerWONId,
+    118 pfnInfo_RemoveKey, 119 pfnGetPhysicsKeyValue = GetPhysicsKeyValue, 120 pfnSetPhysicsKeyValue = SetPhysicsKeyValue,
+    121 pfnGetPhysicsInfoString = GetPhysicsInfoString,
     122 pfnPrecacheEvent = PrecacheEvent, 123 pfnPlaybackEvent, 124 pfnSetFatPVS, 125 pfnSetFatPAS,
     126 pfnCheckVisibility, 127 pfnDeltaSetField, 128 pfnDeltaUnsetField, 129 pfnDeltaAddEncoder = DeltaAddEncoder,
-    130 pfnGetCurrentPlayer, 131 pfnCanSkipPlayer, 132 pfnDeltaFindField, 133 pfnDeltaSetFieldByIndex,
+    130 pfnGetCurrentPlayer, 131 pfnCanSkipPlayer = CanSkipPlayer, 132 pfnDeltaFindField, 133 pfnDeltaSetFieldByIndex,
     134 pfnDeltaUnsetFieldByIndex, 135 pfnSetGroupMask, 136 pfnCreateInstancedBaseline, 137 pfnCvar_DirectSet,
     138 pfnForceUnmodified = ForceUnmodified, 139 pfnGetPlayerStats = GetPlayerStats, 140 pfnAddServerCommand = AddServerCommand,
-    141 pfnVoice_GetClientListening, 142 pfnVoice_SetClientListening, 143 pfnGetPlayerAuthId, 144 pfnSequenceGet,
+    141 pfnVoice_GetClientListening = Voice_GetClientListening, 142 pfnVoice_SetClientListening = Voice_SetClientListening, 143 pfnGetPlayerAuthId = GetPlayerAuthId, 144 pfnSequenceGet,
     145 pfnSequencePickSentence, 146 pfnGetFileSize, 147 pfnGetApproxWavePlayLen, 148 pfnIsCareerMatch = IsCareerMatch,
     149 pfnGetLocalizedStringLength, 150 pfnRegisterTutorMessageShown, 151 pfnGetTimesTutorMessageShown,
     152 pfnProcessTutorMessageDecayBuffer, 153 pfnConstructTutorMessageDecayBuffer, 154 pfnResetTutorMessageDecayData,
@@ -2012,7 +2290,7 @@ table! {
 }
 
 /// The slots whose entry is an out-parameter stub (reports and stops, or zero-fills), not an implementation.
-const OUT_PARAM_STUBS: [usize; 11] = [10, 32, 33, 34, 35, 37, 38, 77, 85, 86, 139];
+const OUT_PARAM_STUBS: [usize; 10] = [32, 33, 34, 35, 37, 38, 77, 85, 86, 139];
 
 /// Which slots have a trampoline, for the coverage table.
 pub(crate) fn implemented() -> [bool; SLOTS] {
@@ -2056,7 +2334,7 @@ mod tests {
         unsafe { t.pfnTraceHull.unwrap()(ptr::null(), ptr::null(), 0, 0, ptr::null_mut(), buf.0.as_mut_ptr().cast::<CTrace>()) };
         assert!(buf.0.iter().all(|&b| b == 0), "out-parameters zero-filled");
         // SAFETY: the generic stub ignores its arguments.
-        let r = unsafe { t.pfnGetPlayerWONId.unwrap()(ptr::null_mut()) };
+        let r = unsafe { t.pfnGetEntityIllum.unwrap()(ptr::null_mut()) };
         assert_eq!(r, 0);
         assert_eq!(report::snapshot().unsupported[34], before + 1);
     }
@@ -2073,7 +2351,7 @@ mod tests {
             let _a = crate::adapter::test_install(heap, crate::Config::default());
             let (t, _) = build();
             // SAFETY: our own table; the stub stops before it reads anything.
-            unsafe { (*t.as_ptr()).pfnGetPlayerWONId.unwrap()(ptr::null_mut()) };
+            unsafe { (*t.as_ptr()).pfnGetEntityIllum.unwrap()(ptr::null_mut()) };
             unreachable!("the stub returned");
         }
         let out = std::process::Command::new(std::env::current_exe().unwrap())
@@ -2088,7 +2366,7 @@ mod tests {
             use std::os::unix::process::ExitStatusExt;
             assert_eq!(out.status.signal(), Some(6), "SIGABRT: {err}");
         }
-        assert!(err.contains("pfnGetPlayerWONId (engine slot 117)"), "{err}");
+        assert!(err.contains("pfnGetEntityIllum (engine slot 15)"), "{err}");
     }
 
     #[test]

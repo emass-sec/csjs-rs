@@ -257,6 +257,9 @@ pub struct Engine<S: EntityStore> {
     pub(crate) rng: XashRng,
     pub(crate) freed: Vec<EntityId>,
     pub(crate) sound_out: Vec<SoundEvent>,
+    /// `sv.current_client`: the client whose packet is being read, or the bot whose move runs
+    /// (`sv_main.c:402-473`, `sv_game.c:3806-3827`); `SND_FILTER_CLIENT` sounds skip it when it predicts movement.
+    pub(crate) current_client: Option<ClientId>,
     pub(crate) move_sounds: Vec<MoveSound>,
     pub(crate) messages: Vec<String>,
     pub(crate) calllog: log::CallLog,
@@ -395,6 +398,7 @@ impl<S: EntityStore> Engine<S> {
             rng: XashRng::new(seed),
             freed: Vec::new(),
             sound_out: Vec::new(),
+            current_client: None,
             move_sounds: Vec::new(),
             messages: Vec::new(),
             calllog: log::CallLog::default(),
@@ -1238,6 +1242,15 @@ impl<S: EntityStore> Engine<S> {
     where
         G: for<'a> Game<Cx<'a, S>>,
     {
+        let old = self.current_client.replace(c);
+        self.client_move_as_current(game, c, mv, net_drop, incoming_sequence);
+        self.current_client = old;
+    }
+
+    fn client_move_as_current<G>(&mut self, game: &mut G, c: ClientId, mv: &client::ClientMove, net_drop: i32, incoming_sequence: u32)
+    where
+        G: for<'a> Game<Cx<'a, S>>,
+    {
         let ci = usize::from(c.0);
         let i = c.entity_index() as usize;
         let Some(cl) = self.clients.get(ci) else { return };
@@ -1427,7 +1440,9 @@ impl<S: EntityStore> Engine<S> {
     {
         let i = c.entity_index() as usize;
         if self.in_use(i) {
+            let old = self.current_client.replace(c);
             self.event(game, "dll.ClientCommand", Some(i), |g, cx| g.client_command(cx, c, text));
+            self.current_client = old;
             self.deliver_freed(game);
         }
     }

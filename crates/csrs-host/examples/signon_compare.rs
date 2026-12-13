@@ -332,7 +332,7 @@ fn main() {
     let mut g = Mimic(load);
     let mut net = NetServer::new(tables.clone(), sd.maxclients);
     let mut tr = MemoryTransport::default();
-    let peer = Peer { id: 1, addr: [10, 0, 0, 1] };
+    let peer = Peer { id: 1, addr: [10, 0, 0, 1], port: 27005 };
     let mut clock = ManualClock(10.0);
     let mut timer = HostTimer::new(clock.now(), 100.0);
     let mut p = Probe::new("\\name\\probe\\rate\\25000\\cl_updaterate\\60\\cl_lw\\1\\cl_lc\\1", tables.clone(), 5);

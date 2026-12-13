@@ -75,6 +75,10 @@ macro_rules! query_impl {
             fn client_entity(&self, c: ClientId) -> Option<EntityId> {
                 self.e.entity_at(c.entity_index())
             }
+            fn client_address(&self, c: ClientId) -> String {
+                let a = self.e.clients.get(usize::from(c.0)).map(|cl| cl.net.address.clone()).unwrap_or_default();
+                if a.is_empty() { "loopback".into() } else { a }
+            }
             fn entity_at(&self, index: u16) -> Option<EntityId> {
                 self.e.entity_at(index)
             }
@@ -84,6 +88,9 @@ macro_rules! query_impl {
             }
             fn find_by_string(&self, after: Option<EntityId>, field: StrField, value: &[u8]) -> Option<EntityId> {
                 find(self.e, after, field, value)
+            }
+            fn find_in_sphere(&self, after: Option<EntityId>, org: Vec3, radius: f32) -> Option<EntityId> {
+                find_in_sphere(self.e, after, org, radius)
             }
             fn max_clients(&self) -> u8 {
                 self.e.settings.max_clients
@@ -134,6 +141,35 @@ macro_rules! query_impl {
             fn cvar_string(&self, name: &str) -> String {
                 self.e.cvars.string(name)
             }
+            fn user_id(&self, c: ClientId) -> Option<i32> {
+                self.e.clients.get(usize::from(c.0)).map(|cl| cl.net.userid)
+            }
+            fn auth_id(&self, c: ClientId) -> String {
+                let Some(cl) = self.e.clients.get(usize::from(c.0)) else { return String::new() };
+                if cl.fake {
+                    return "ID_BOT".into();
+                }
+                if cl.net.address.is_empty() || cl.net.address == "loopback" {
+                    return "ID_LOOPBACK".into();
+                }
+                if self.e.cvars.float("sv_lan") != 0.0 {
+                    return "ID_LAN".into();
+                }
+                let key = &cl.net.hashedcdkey;
+                let n = key.iter().position(|&b| b == 0).unwrap_or(key.len());
+                // `result[MAX_QPATH]`: at most 63 bytes, which a 33-byte key never reaches.
+                format!("ID_{}", String::from_utf8_lossy(&key[..n]))
+            }
+            fn local_weapons(&self, c: ClientId) -> bool {
+                self.e.clients.get(usize::from(c.0)).is_some_and(|cl| cl.net.local_weapons)
+            }
+            fn voice_listening(&self, receiver: ClientId, sender: ClientId) -> bool {
+                let r = usize::from(receiver.0);
+                r < self.e.clients.len() && self.e.clients.get(usize::from(sender.0)).is_some_and(|cl| cl.net.listeners & (1 << r) != 0)
+            }
+            fn physinfo(&self, c: ClientId) -> String {
+                self.e.clients.get(usize::from(c.0)).map(|cl| cl.physinfo.clone()).unwrap_or_default()
+            }
             fn userinfo(&self, c: ClientId, key: &str) -> String {
                 self.e.clients.get(usize::from(c.0)).map(|cl| crate::info::value_for_key(&cl.net.userinfo, key).to_owned()).unwrap_or_default()
             }
@@ -177,12 +213,41 @@ fn find<S: EntityStore>(e: &Engine<S>, after: Option<EntityId>, field: StrField,
     if value.is_empty() {
         return None;
     }
+    searchable(e, after).find(|&i| *e.store.string_bytes(field.get(e.rec(i))) == *value).map(|i| e.id_of(i))
+}
+
+/// The slots the find services walk: in use, after `after`'s slot, a client slot only while its client is spawned
+/// (`SV_ClientFromEdict(ent, true)`, which with one slot takes any).
+fn searchable<S: EntityStore>(e: &Engine<S>, after: Option<EntityId>) -> impl Iterator<Item = usize> + '_ {
     let start = after.map_or(0, |a| usize::from(a.index()) + 1);
     let max_clients = usize::from(e.settings.max_clients);
-    let client_ok = |i: usize| i == 0 || i > max_clients || max_clients == 1 || e.clients.get(i - 1).is_some_and(Client::spawned);
-    (start..e.num_entities)
-        .filter(|&i| e.in_use(i) && client_ok(i))
-        .find(|&i| *e.store.string_bytes(field.get(e.rec(i))) == *value)
+    let client_ok = move |i: usize| i == 0 || i > max_clients || max_clients == 1 || e.clients.get(i - 1).is_some_and(Client::spawned);
+    (start..e.num_entities).filter(move |&i| e.in_use(i) && client_ok(i))
+}
+
+/// `pfnFindEntityInSphere` (`sv_game.c:1551-1590`): the box-to-point distance squared, summed in float per axis
+/// while it is not over the radius squared, must be under it.
+fn find_in_sphere<S: EntityStore>(e: &Engine<S>, after: Option<EntityId>, org: Vec3, radius: f32) -> Option<EntityId> {
+    let r2 = radius * radius;
+    searchable(e, after)
+        .find(|&i| {
+            let (lo, hi) = (e.rec(i).absmin(), e.rec(i).absmax());
+            let mut d = 0.0f32;
+            for j in 0..3 {
+                if d > r2 {
+                    break;
+                }
+                let o = if org[j] < lo[j] {
+                    org[j] - lo[j]
+                } else if org[j] > hi[j] {
+                    org[j] - hi[j]
+                } else {
+                    0.0
+                };
+                d += o * o;
+            }
+            d < r2
+        })
         .map(|i| e.id_of(i))
 }
 
@@ -461,7 +526,9 @@ impl<S: EntityStore> Context for Cx<'_, S> {
             return;
         }
         self.log("eng.EmitSound", self.e.resolve(e));
-        self.e.start_sound(SoundEvent { ent: e, channel, sample: sample.to_owned(), volume, attenuation, flags, pitch }, None);
+        // Only a sound the game marked `SND_FILTER_CLIENT` skips the current client (`sv_game.c:2059-2063`, `:435`).
+        let current = self.e.current_client.filter(|_| flags as u32 & crate::msg::snd::FILTER_CLIENT != 0);
+        self.e.start_sound(SoundEvent { ent: e, channel, sample: sample.to_owned(), volume, attenuation, flags, pitch }, current);
     }
 
     fn emit_ambient_sound(&mut self, e: Option<EntityId>, pos: Vec3, sample: &str, volume: f32, attenuation: f32, flags: i32, pitch: i32) {
@@ -500,7 +567,7 @@ impl<S: EntityStore> Context for Cx<'_, S> {
     }
 
     fn set_client_key_value(&mut self, c: ClientId, key: &str, value: &str) {
-        // `pfnSetClientKeyValue` (`sv_game.c:3880-3910`): only a connected client, only a real change; the
+        // `pfnSetClientKeyValue` (`sv_game.c:3897-3918`): only a connected client, only a real change; the
         // userinfo then goes to everyone at the next frame.
         let Some(cl) = self.e.clients.get_mut(usize::from(c.0)) else { return };
         if matches!(cl.net.state, crate::msg::NetState::Free | crate::msg::NetState::Zombie) && !cl.active {
@@ -533,6 +600,31 @@ impl<S: EntityStore> Context for Cx<'_, S> {
         let n = v.unwrap_or(own) as u16;
         if let Some(t) = self.e.tables.as_ref() {
             csrs_msg::svc::write(&mut self.e.clients[ci].net.reliable, t, &csrs_msg::svc::Svc::SetView(n));
+        }
+    }
+
+    fn set_voice_listening(&mut self, receiver: ClientId, sender: ClientId, listen: bool) -> bool {
+        let (r, n) = (usize::from(receiver.0), self.e.clients.len());
+        if r >= n || usize::from(sender.0) >= n {
+            return false;
+        }
+        let l = &mut self.e.clients[usize::from(sender.0)].net.listeners;
+        if listen {
+            *l |= 1 << r;
+        } else {
+            *l &= !(1 << r);
+        }
+        true
+    }
+
+    fn set_physics_key_value(&mut self, c: ClientId, key: &str, value: &str) {
+        // `Info_SetValueForKey` refuses `*` keys (`infostring.c:487-494`).
+        if key.starts_with('*') {
+            return;
+        }
+        let Some(cl) = self.e.clients.get_mut(usize::from(c.0)) else { return };
+        if let Some(p) = crate::info::set_value_for_key(&cl.physinfo, key, value, crate::info::MAX_INFO_STRING) {
+            cl.physinfo = p;
         }
     }
 

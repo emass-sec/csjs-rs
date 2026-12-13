@@ -412,7 +412,7 @@ impl<S: EntityStore> Engine<S> {
 }
 
 /// The sound flags and channels (`common/const.h`).
-mod snd {
+pub(crate) mod snd {
     pub const VOLUME: u32 = 1 << 0;
     pub const ATTENUATION: u32 = 1 << 1;
     pub const SEQUENCE: u32 = 1 << 2;

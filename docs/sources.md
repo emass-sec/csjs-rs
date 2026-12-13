@@ -770,9 +770,9 @@ Xash3D, for the handshake answers (6c-6): `engine/server/sv_client.c:149-159` (`
 (`Info_SetValueForStarKey`, `Info_SetValueForKey`); `engine/common/protocol.h:175`, `:354`.
 
 ReGameDLL (`target/license-review/regamedll-upstream`, read-only): `dlls/world.cpp:292` (`InstallGameRules` at every
-`worldspawn`). For the next part (the movement path), read but not yet used in committed code: the fork's copy
+`worldspawn`). For the movement path: the fork's copy
 `game/cs16-client/3rdparty/ReGameDLL_CS/regamedll/pm_shared/pm_shared.cpp:355`, `:2229-2246`, `:2356-2365`, `:2755`,
-`:3510-3540` (`PM_Move`), and `dlls/util.cpp:420-431` (`UTIL_PlayerByIndex`).
+`:3510-3540` (`PM_Move`), and `dlls/util.cpp:420-431` (`UTIL_PlayerByIndex`); used in the second part.
 
 Repo inputs: `e2e/s05/out/calllog-levels-v1/` (recorded this session with `e2e/s05/scenarios/calllog-levels.scn`
 on the SSE2 reference engine and the spy), `seed.txt` beside it and beside `calllog-dust2-v3` (recovered with
@@ -781,3 +781,41 @@ on the SSE2 reference engine and the spy), `seed.txt` beside it and beside `call
 Run: `scripts/gamedll-m1.sh` (M1, two maps, level changes; both fills), the workspace tests, Clippy,
 `scripts/wasm-check.sh`, `experiments/synth-run` (and the same run on `e1786bf` in a scratch worktree, since removed),
 Miri (x86-64 and i686, Stacked and Tree Borrows), `experiments/valgrind/run.sh`, hygiene. No web sources were used.
+
+## S4 task 6c, second part (read 2026-12-13)
+
+Xash3D (the fork's `game/engine`, read-only), for the client path and the slots of 6c-8:
+- `engine/server/sv_game.c`:
+  - `:351-440` (`SV_Multicast`, the `SND_FILTER_CLIENT` skip at `:435`);
+  - `:1551-1590` (`pfnFindEntityInSphere`);
+  - `:2035-2064` (`SV_StartSound`);
+  - `:3649-3677` (`pfnSetView`);
+  - `:3800-3830` (`pfnRunPlayerMove`'s `sv.current_client`);
+  - `:3897-3918` (`pfnSetClientKeyValue`);
+  - `:3708` (`pfnGetPlayerWONId`), `:3772` (`pfnSetClientMaxspeed`);
+  - `:3926-3978` (the physics info trio);
+  - `:4427` (`pfnGetPlayerUserId`), `:4511-4540` (the two `pfnVoice_*ClientListening`), `:4551`
+    (`pfnGetPlayerAuthId`);
+  - `:4367-4375` (`pfnCanSkipPlayer`);
+  - the table at `:4690-4820`.
+- `engine/server/sv_client.c`: `:796-814` (`SV_GetClientIDString`), `:3153` (`pfnClientCommand`).
+- `engine/server/sv_main.c`: `:22` (`sv_lan`), `:395-473` (`sv.current_client` while packets are read).
+- `engine/server/sv_frame.c:818-895`.
+- `engine/common/cmd.c:574-625` (`Cmd_TokenizeString`, `cmd_args` at `:607-608`).
+- `engine/common/common.h:423-444` (`Cmd_Argc`, `Cmd_Argv`, `Cmd_Args`).
+- `engine/common/infostring.c:410-484` (`Info_SetValueForStarKey`, the copy rules at `:469-479`).
+- `public/xash3d_mathlib.c:174-203` (`VectorAngles`).
+
+ReGameDLL (the fork's copy, `game/cs16-client/3rdparty/ReGameDLL_CS/regamedll/`, read-only):
+`dlls/client.cpp:3395-3443` (`jointeam`, `joinclass`).
+
+Repo inputs: `target/refs/regamedll-sse2/cs_server.so` and `regamedll-x87/cs_server.so` (`scripts/build-ref.sh`), the
+game data as in the first part.
+
+Run:
+- `scripts/gamedll-m1.sh`, which now includes `client_move`, strict on SSE2 and diagnostic on x87;
+- the workspace tests, Clippy, `scripts/wasm-check.sh`, hygiene;
+- Miri (x86-64 and i686, Stacked and Tree Borrows);
+- `experiments/valgrind/run.sh client_move`.
+
+No web sources were used.

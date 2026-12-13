@@ -78,6 +78,8 @@ const ENGINE_CVARS: &[(&str, &str, i32)] = &[
     ("sv_downloadurl", "", FCVAR_PROTECTED),
     ("sv_cheats", "0", FCVAR_SERVER),
     ("sv_password", "", FCVAR_SERVER | FCVAR_PROTECTED),
+    // `sv_main.c:22`: read by `SV_GetClientIDString` (the game's `GetPlayerAuthId`).
+    ("sv_lan", "0", 0),
     // `sv_main.c:155`: the bandwidth test at the handshake.
     ("sv_allow_testpacket", "1", FCVAR_ARCHIVE),
     // Read by a hosted game library through `CVarGetPointer` at `GameInit` (ReGameDLL `game.cpp:266-275`), which

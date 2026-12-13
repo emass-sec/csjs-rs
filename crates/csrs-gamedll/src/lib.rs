@@ -55,6 +55,7 @@ mod foreign;
 mod game;
 mod heap;
 mod legacy;
+mod pmove;
 mod region;
 pub mod report;
 mod store;

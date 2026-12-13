@@ -52,6 +52,16 @@ use crate::{Cx, Engine};
 pub struct Peer {
     pub id: u64,
     pub addr: [u8; 4],
+    /// The remote port (the WebSocket's TCP port), for the address the game sees.
+    pub port: u16,
+}
+
+impl Peer {
+    /// `NET_AdrToString` (`net_ws.c:662-683`) for an IPv4 or IPv4 WebSocket peer: `a.b.c.d:port`.
+    pub fn address(&self) -> String {
+        let [a, b, c, d] = self.addr;
+        format!("{a}.{b}.{c}.{d}:{}", self.port)
+    }
 }
 
 /// A datagram transport: the only way packets reach the engine.
@@ -395,7 +405,7 @@ impl NetServer {
                     cleartime: 0.0,
                 });
                 // The game's `ClientConnect` waits for `new` (`SV_New_f`); here only the slot and the userinfo.
-                e.net_connect(game, c, &k.userinfo, &k.protinfo);
+                e.net_connect(game, c, &k.userinfo, &k.protinfo, &peer.address());
                 if let Ok(b) = acc.reply.encode() {
                     t.send(peer, b);
                 }
@@ -754,8 +764,11 @@ fn info_reply<S: EntityStore>(e: &Engine<S>, protocol: i32, connected: impl Fn(u
     let players = (0..usize::from(e.settings.max_clients)).filter(|&ci| connected(ci) && !e.clients.get(ci).is_some_and(|c| c.fake)).count();
     let password = { let p = e.cvars.string("sv_password"); !p.is_empty() && !p.eq_ignore_ascii_case("none") };
     let mut s = String::new();
+    // `Info_SetValueForKey` (`sv_client.c`, `SV_Info`): none of these keys is there yet or starts with `*`.
     let set = |s: &mut String, k: &str, v: &str| {
-        csrs_netchan::info::append_value_for_key(s, k, v, SIZE);
+        if let Some(n) = crate::info::set_value_for_key(s, k, v, SIZE) {
+            *s = n;
+        }
     };
     set(&mut s, "p", &csrs_signon::oob::PROTOCOL_VERSION.to_string());
     set(&mut s, "map", &e.map_name);

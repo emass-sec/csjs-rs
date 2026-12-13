@@ -122,7 +122,7 @@ fn the_engines_own_draws_follow_the_c_order_and_nothing_else() {
     // A real client joins over the transport: one draw, its channel's first outgoing sequence.
     let mut net = NetServer::new(tables.clone(), 4);
     let mut tr = MemoryTransport::default();
-    let peer = Peer { id: 1, addr: [10, 0, 0, 1] };
+    let peer = Peer { id: 1, addr: [10, 0, 0, 1], port: 27005 };
     let mut clock = ManualClock(1.0);
     let mut timer = HostTimer::new(clock.now(), 100.0);
     let mut p = Probe::new("\\name\\probe\\rate\\100000\\cl_updaterate\\60", tables, 3);

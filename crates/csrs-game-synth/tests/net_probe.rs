@@ -28,7 +28,7 @@ fn the_probe_joins_the_synthetic_game_and_follows_moving_entities_by_delta() {
     e.load_map(&mut g, "synth", &map(lump)).unwrap();
     let mut net = NetServer::new(tables.clone(), 4);
     let mut tr = MemoryTransport::default();
-    let peer = Peer { id: 9, addr: [10, 0, 0, 9] };
+    let peer = Peer { id: 9, addr: [10, 0, 0, 9], port: 27005 };
     let mut clock = ManualClock(50.0);
     let mut timer = HostTimer::new(clock.now(), 100.0);
     let mut p = Probe::new("\\name\\probe\\rate\\100000\\cl_updaterate\\60\\cl_lw\\1\\cl_lc\\1", tables, 77);
