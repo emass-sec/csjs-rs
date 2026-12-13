@@ -10,6 +10,9 @@
 #   victim   joins the counter-terrorists and stands;
 #   t        joins the terrorists and stands (the game commences once both teams have a player).
 # With mp_roundtime 1 the first round ends when its time runs out, the second likewise; each respawns everyone.
+# DUEL=1 (Rust only; the browser duel's arrangement, csrs-server --duel): the server places the victim before the
+# shooter in the first round and turns the shooter to it, the other way round in the second; both stand, keep the view
+# the server set, and fire in both windows (the shooter buys at BUY, the victim a round later).
 # Every message each probe decodes is in probe-<name>.jsonl with its time.
 #
 # Usage: GAME_DATA=<game-data root> [SERVER=rust|c] [SECONDS_RUN=110] [BUY=8] [FIRE1=12] [FIRE2=80] e2e/s4/combat.sh <run>
@@ -70,7 +73,7 @@ else
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$SERVER_BIN,dst=/csrs-server,readonly" \
     --mount "type=bind,src=$GAMELIB,dst=/lib/cs_server.so,readonly" --entrypoint /csrs-server csrs-rust-i686 \
     --root /data --game library --library /lib/cs_server.so --map de_dust2 --maxplayers 4 --max-edicts 2048 \
-    --cvar hostname=s6d --cvar mp_freezetime=0 --cvar mp_roundtime=1 --cvar mp_friendlyfire=1 --cvar mp_startmoney=16000 --seconds "$((SECONDS_RUN + 15))" ${SERVER_ARGS:-} > /dev/null
+    $([ "${DUEL:-0}" = 1 ] && echo --duel 3,2) --cvar hostname=s6d --cvar mp_freezetime=0 --cvar mp_roundtime=1 --cvar mp_friendlyfire=1 --cvar mp_startmoney=16000 --seconds "$((SECONDS_RUN + 15))" ${SERVER_ARGS:-} > /dev/null
 fi
 docker run -d --name csrs-6d-proxy --network "$NET" -u "$(id -u):$(id -g)" -v "$OUT:/out" \
   --mount "type=bind,src=$ROOT/target/release/csrs-capture,dst=/csrs-capture,readonly" \
@@ -90,8 +93,13 @@ probe() { # name seconds args...
 # The shooter presses attack for 0.2 s every 0.5 s, ten times per window.
 ATT=$(awk -v a="$FIRE1" -v b="$FIRE2" 'BEGIN { for (w = 0; w < 2; w++) for (k = 0; k < 10; k++) { t = (w == 0 ? a : b) + k * 0.5; printf " --attack %.1f:%.1f", t, t + 0.2 } }')
 probe t "$SECONDS_RUN" --cmd "jointeam 1" --cmd "joinclass 1"
-probe victim "$SECONDS_RUN" --cmd "jointeam 2" --cmd "joinclass 1"
-probe shooter "$SECONDS_RUN" --cmd "jointeam 2" --cmd "joinclass 1" --cmd-at "$BUY:m4a1" --aim body --aim "head:$((FIRE2 - 5))" $ATT
+if [ "${DUEL:-0}" = 1 ]; then
+  probe victim "$SECONDS_RUN" --cmd "jointeam 2" --cmd "joinclass 1" --cmd-at "$((FIRE2 - 8)):m4a1" $ATT
+  probe shooter "$SECONDS_RUN" --cmd "jointeam 2" --cmd "joinclass 1" --cmd-at "$BUY:m4a1" $ATT
+else
+  probe victim "$SECONDS_RUN" --cmd "jointeam 2" --cmd "joinclass 1"
+  probe shooter "$SECONDS_RUN" --cmd "jointeam 2" --cmd "joinclass 1" --cmd-at "$BUY:m4a1" --aim body --aim "head:$((FIRE2 - 5))" $ATT
+fi
 for n in shooter victim t; do timeout $((SECONDS_RUN + 60)) docker wait "csrs-6d-$n" > "$OUT/exit-$n.txt" 2>&1 || { echo "probe $n did not end: stopping it" >&2; stop_containers "csrs-6d-$n"; }; done
 guard_stop_samplers
 sleep 1

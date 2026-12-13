@@ -17,6 +17,8 @@
 //! `--aim body` (S4 M3; instead of `--walk`) stands still and aims from its eye (client data `origin + view_ofs`) at
 //! the nearest other player in its packet entities: at its origin, or with `head` 24 units above it (the head bone
 //! is 20 units up on a standing player). `--aim head:120` switches to that target height from that second on.
+//! Without `--walk` or `--aim` the probe stands and keeps the view the server last set (`svc_setangle`), firing
+//! during the `--attack` windows.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
@@ -217,7 +219,11 @@ fn main() {
                 let viewangles = aim_at(&p, dz).unwrap_or_default();
                 p.set_command(Command { msec: (dt * 1000.0).round().clamp(1.0, 255.0) as u8, viewangles, buttons: if firing { IN_ATTACK } else { 0 }, ..Command::default() });
             } else {
-                p.set_command(Command { msec: (dt * 1000.0).round().clamp(1.0, 255.0) as u8, ..Command::default() });
+                // Standing: the view the server last set (`svc_setangle`, as the client's `CL_ParseSetAngle` does), with
+                // the attack windows.
+                let firing = active_at.is_some_and(|t0| attack.iter().any(|&(a, b)| (a..b).contains(&(now - t0))));
+                let viewangles = set_angle(&p).unwrap_or_default();
+                p.set_command(Command { msec: (dt * 1000.0).round().clamp(1.0, 255.0) as u8, viewangles, buttons: if firing { IN_ATTACK } else { 0 }, ..Command::default() });
             }
             if let Some(d) = p.tick() {
                 send(&mut s, d);
@@ -275,6 +281,14 @@ fn aim_at(p: &Probe, dz: f32) -> Option<[f32; 3]> {
         .min_by(|a, b| dist2(a.origin, eye).total_cmp(&dist2(b.origin, eye)))?;
     let (dx, dy, dz) = (target.origin[0] - eye[0], target.origin[1] - eye[1], target.origin[2] + dz - eye[2]);
     Some([-dz.atan2((dx * dx + dy * dy).sqrt()).to_degrees(), dy.atan2(dx).to_degrees(), 0.0])
+}
+
+/// The angles of the last `svc_setangle` read (16-bit angles, `MSG_ReadBitAngle`).
+fn set_angle(p: &Probe) -> Option<[f32; 3]> {
+    p.log.iter().rev().find_map(|r| match &r.msg {
+        csrs_msg::svc::Svc::SetAngle(a) => Some(a.map(|x| f32::from(x) * (360.0 / 65536.0))),
+        _ => None,
+    })
 }
 
 fn dist2(a: [f32; 3], b: [f32; 3]) -> f32 {

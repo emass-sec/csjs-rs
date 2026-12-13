@@ -3,10 +3,18 @@
 //!
 //! Usage: `csrs-server --root <game-data root> [--map de_dust2] [--listen 0.0.0.0:27016] [--maxplayers 4]
 //! [--game synth | --game library --library <cs_server.so>] [--seed N] [--seconds N] [--max-edicts N]
-//! [--cvar name=value]... [--frame-dump <path>] [--nudge t:dz[,t:dz]...]`
+//! [--cvar name=value]... [--frame-dump <path>] [--nudge t:dz[,t:dz]...] [--duel a,b]`
 //!
 //! `--nudge` (diagnostics, pairs in time order) moves player 1 up by `dz` units `t` seconds after start ([`csrs_engine::Engine::nudge_entity`]):
 //! the positive control of a prediction measurement, as S1's `ent_fire 1 moveup` was on the C server.
+//!
+//! `--duel a,b` (diagnostics, S4 M3) arranges a duel between players `a` and `b` (entity numbers) for automated
+//! browser sessions, as an operator's `setpos` and a turn of the head would: each time both are alive again (once a
+//! round, and again after a restart respawns both), one of them is placed at the spawn point nearest the other (96 to
+//! 400 units away), and the other's view is turned to its body, its origin ([`csrs_engine::Engine::place_entity`],
+//! [`csrs_engine::Engine::face_entity`]); `a` shoots first, and the roles swap after a death. `--duel a,b,head` aims
+//! 24 units higher, at the head, which a standing player's pose can leave just outside the line (the head hitbox is
+//! 8 x 9 x 5 units, seen in run s6d-duel5). The game is not told: what follows is the game's own combat.
 //!
 //! `--frame-dump` (diagnostics) writes every client frame's entity states as the engine stored them, before the
 //! wire's quantization ([`csrs_engine::FrameRecord`]), for `verify_capture --server-frames`. Layout (little-endian):
@@ -39,6 +47,7 @@ fn main() {
     let mut library: Option<PathBuf> = None;
     let mut dump: Option<PathBuf> = None;
     let mut nudges: Vec<(f64, f32)> = Vec::new();
+    let mut duel: Option<(usize, usize, f32)> = None;
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| die(&format!("{a} needs a value")));
         match a.as_str() {
@@ -63,6 +72,16 @@ fn main() {
                     nudges.push((t.parse().unwrap_or_else(|_| die("bad --nudge time")), dz.parse().unwrap_or_else(|_| die("bad --nudge dz"))));
                 }
             }
+            "--duel" => {
+                let v = val();
+                let f: Vec<&str> = v.split(',').collect();
+                let n = |s: &str| s.parse().unwrap_or_else(|_| die("bad --duel"));
+                duel = match f[..] {
+                    [a, b] => Some((n(a), n(b), 0.0)),
+                    [a, b, "head"] => Some((n(a), n(b), 24.0)),
+                    _ => die("--duel needs a,b or a,b,head"),
+                };
+            }
             _ => die(&format!("unknown argument {a}")),
         }
     }
@@ -71,12 +90,12 @@ fn main() {
     let mut clock = MonotonicClock::default();
     let mut t = WsTransport::bind(listen).unwrap_or_else(|e| die(&format!("listen {listen}: {e}")));
     match game.as_str() {
-        "synth" => serve(Server::load(files, &cfg, Synth::default(), no_encoder(), clock.now()), &mut t, &mut clock, seconds, dump, nudges),
+        "synth" => serve(Server::load(files, &cfg, Synth::default(), no_encoder(), clock.now()), &mut t, &mut clock, seconds, dump, nudges, duel),
         #[cfg(all(target_os = "linux", target_arch = "x86"))]
         "library" => {
             let lib = library.unwrap_or_else(|| die("--game library needs --library <cs_server.so>"));
             let now = clock.now();
-            serve(library_server(&lib, files, &cfg, now), &mut t, &mut clock, seconds, dump, nudges)
+            serve(library_server(&lib, files, &cfg, now), &mut t, &mut clock, seconds, dump, nudges, duel)
         }
         _ => die(if cfg!(all(target_os = "linux", target_arch = "x86")) { "--game: synth or library" } else { "--game: synth (library needs an i686 Linux build)" }),
     }
@@ -103,7 +122,7 @@ fn library_server(lib: &std::path::Path, files: DirResources, cfg: &Config, now:
     Server::start(engine, files, cfg, game, Box::new(csrs_delta::encoders::ReGame::new(-1)), now)
 }
 
-fn serve<G, S>(server: Result<Server<G, S>, String>, t: &mut WsTransport, clock: &mut MonotonicClock, seconds: Option<f64>, dump: Option<PathBuf>, mut nudges: Vec<(f64, f32)>)
+fn serve<G, S>(server: Result<Server<G, S>, String>, t: &mut WsTransport, clock: &mut MonotonicClock, seconds: Option<f64>, dump: Option<PathBuf>, mut nudges: Vec<(f64, f32)>, duel: Option<(usize, usize, f32)>)
 where
     S: csrs_game::EntityStore,
     G: for<'a> csrs_game::Game<csrs_engine::Cx<'a, S>>,
@@ -122,6 +141,14 @@ where
     let mut clock2 = *clock;
     // Frame timing for the status line (S4 6c part 5): frames since the last line, and the longest gap between two.
     let (mut frames, mut last_frame, mut max_gap) = (0u32, start, 0.0f64);
+    // `--duel`: whether the pair was arranged since both were last alive, and how many arrangements so far.
+    let (mut arranged, mut duels) = (false, 0u32);
+    // The roles swap after a death (a round fought), not after a restart.
+    let (mut b_shoots, mut died) = (false, false);
+    // Their origins after the last frame: a jump of more than 64 units is a respawn (a restart respawns both while they
+    // stay alive), which arranges the pair again.
+    let mut last_at: [Option<[f32; 3]>; 2] = [None, None];
+    let spawns = spawn_points(&s.engine);
     s.run(t, clock, |s| {
         let at = clock2.now();
         frames += 1;
@@ -136,6 +163,28 @@ where
             let (t, dz) = nudges.remove(0);
             let done = s.engine.nudge_entity(1, dz);
             println!("nudge at {t:.1} s: player 1 up {dz} units ({})", if done { "moved" } else { "slot not in use" });
+        }
+        if let Some((a, b, aim_dz)) = duel {
+            let both = alive(&s.engine, a) && alive(&s.engine, b);
+            let at = [a, b].map(|i| csrs_game::EntityStore::get(s.engine.store(), i).map(csrs_game::Record::origin));
+            let respawned = at.iter().zip(&last_at).any(|(n, l)| matches!((n, l), (Some(n), Some(l)) if (0..3).map(|k| (n[k] - l[k]).powi(2)).sum::<f32>() > 64.0 * 64.0));
+            if both && (!arranged || respawned) {
+                if died {
+                    b_shoots = !b_shoots;
+                    died = false;
+                }
+                let (shooter, target) = if b_shoots { (b, a) } else { (a, b) };
+                if let Some(line) = arrange_duel(&mut s.engine, &spawns, shooter, target, aim_dz) {
+                    println!("duel {duels} at {since:.1} s: {line}");
+                    duels += 1;
+                }
+            }
+            if arranged && !both {
+                died = true;
+            }
+            arranged = both;
+            // After an arrangement the placed player has jumped too; read the origins again.
+            last_at = [a, b].map(|i| csrs_game::EntityStore::get(s.engine.store(), i).map(csrs_game::Record::origin));
         }
         if let Some(f) = dump.as_mut() {
             // Flushed every frame: the server is usually stopped by a signal.
@@ -186,6 +235,38 @@ where
         }
         seconds.is_some_and(|d| now - start >= d)
     });
+}
+
+/// A player in the game and alive (walking, not dead).
+fn alive<S: csrs_game::EntityStore>(e: &csrs_engine::Engine<S>, i: usize) -> bool {
+    use csrs_game::Record as R;
+    csrs_game::EntityStore::get(e.store(), i).is_some_and(|r| R::movetype(r).0 == 3 && R::deadflag(r) == 0 && R::health(r) > 0.0)
+}
+
+/// The origins of the map's spawn points (`info_player_start`, `info_player_deathmatch`) as the game spawned them.
+fn spawn_points<S: csrs_game::EntityStore>(e: &csrs_engine::Engine<S>) -> Vec<[f32; 3]> {
+    use csrs_game::Record as R;
+    (1..e.slots().len())
+        .filter_map(|i| csrs_game::EntityStore::get(e.store(), i).map(|r| (e.string(R::classname(r)).into_owned(), R::origin(r))))
+        .filter(|(c, _)| c == "info_player_start" || c == "info_player_deathmatch")
+        .map(|(_, o)| o)
+        .collect()
+}
+
+/// `--duel`: `target` at the spawn point nearest `shooter` (96 to 400 units), `shooter` turned to `aim_dz` units above
+/// its origin. `None` when no spawn point is in range.
+fn arrange_duel<S: csrs_game::EntityStore>(e: &mut csrs_engine::Engine<S>, spawns: &[[f32; 3]], shooter: usize, target: usize, aim_dz: f32) -> Option<String> {
+    use csrs_game::Record as R;
+    let r = csrs_game::EntityStore::get(e.store(), shooter)?;
+    let (at, eye) = (R::origin(r), R::view_ofs(r));
+    let d = |s: &[f32; 3]| ((s[0] - at[0]).powi(2) + (s[1] - at[1]).powi(2)).sqrt();
+    let spot = spawns.iter().filter(|s| (96.0..=400.0).contains(&d(s))).min_by(|x, y| d(x).total_cmp(&d(y)))?;
+    let place = [spot[0], spot[1], spot[2] + 1.0];
+    e.place_entity(target, place);
+    let (dx, dy, dz) = (place[0] - at[0], place[1] - at[1], place[2] + aim_dz - (at[2] + eye[2]));
+    let view = [-dz.atan2((dx * dx + dy * dy).sqrt()).to_degrees(), dy.atan2(dx).to_degrees(), 0.0];
+    e.face_entity(shooter, view);
+    Some(format!("player {target} placed at {:.0} {:.0} {:.0}, player {shooter} at {:.0} {:.0} {:.0} turned to pitch {:.1} yaw {:.1}", place[0], place[1], place[2], at[0], at[1], at[2], view[0], view[1]))
 }
 
 fn die(msg: &str) -> ! {
