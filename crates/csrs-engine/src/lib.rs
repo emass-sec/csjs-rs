@@ -701,6 +701,19 @@ impl<S: EntityStore> Engine<S> {
         self.link_no_touch(index);
         true
     }
+    /// Diagnostics: turns player `index`'s view to `view` (pitch positive down) as the game does at a spawn
+    /// (`player.cpp:4187-4188`: `angles` and `v_angle` set, `fixangle` 1), so its next frame carries `svc_setangle`.
+    /// False when the slot is not in use.
+    pub fn face_entity(&mut self, index: usize, view: Vec3) -> bool {
+        if !self.in_use(index) {
+            return false;
+        }
+        let r = self.rec_mut(index);
+        r.set_angles(view);
+        r.set_v_angle(view);
+        r.set_fixangle(1);
+        true
+    }
     pub fn messages(&self) -> &[String] {
         &self.messages
     }
