@@ -2775,3 +2775,209 @@ saturation. Verbose: `developer 1`, `cl_showerror 1` and the prediction recorder
   blocks (6c-16: 43,607 in 28); possibly lost: 4,817,614 bytes in 544 blocks (6c-16: 4,814,937 in 525). The small
   change was not traced; the session now takes event and engine-message paths that were refused before [inferred].
 - `scripts/hygiene.sh` over the staged files: clean.
+
+## Task 6d: M3, combat
+
+You accepted M2 at `5a50f66` and asked for M3 (D30): `pfnTraceTexture`, weapon firing, combat, damage, hit
+registration, weapon prediction and multiplayer play, with strict C-reference parity, the FFI safety invariants and
+fail-stop on unsupported engine functions, then preparation for interactive playtesting with live diagnostics. M3 in
+`BUILD-PLAN.md`: "two browsers buy, shoot, damage and kill each other, and the round ends". Work on branch
+`s4/task-6d` from `stage/s4` (`5a50f66`, with D30 as `4495d9f`). C sources read at csjs `f648675`; ReGameDLL in that
+tree (`game/cs16-client/3rdparty/ReGameDLL_CS`). Citations in `docs/sources.md`.
+
+### 6d-1. `pfnTraceTexture` [verified, code and tests]
+
+A shot calls it: `FireBullets3` (`dlls/cbase.cpp:1378`) asks `UTIL_TextureHit` (`dlls/util.cpp:1565`) for the hit
+surface's texture, unless the hit entity is a player. C (`sv_game.c:2219-2225`, `SV_TraceTexture` and
+`SV_TraceSurface`, `sv_world.c:1387-1437`) traces the line against the entity's brush model and returns the name of
+the texture of the face it crosses, or null.
+- Native interface: `Context::trace_texture(entity, from, to) -> Option<Vec<u8>>` (`csrs-game`), answered by the
+  world's existing surface trace (`csrs-world`); a world error is a world error (6d-3).
+- Adapter: slot 36 copies at most 16 bytes into a zero-filled 20-byte buffer the adapter owns for the process (the
+  game keeps the pointer only until its next call, as with C's `texture_t` name), null for an invalid entity or no hit.
+- Test (`crates/csrs-game-synth/tests/combat.rs`, de_dust2): from the terrorist spawn read from the entity lump,
+  down hits `-0sand`; straight up and a non-brush entity return none.
+
+### 6d-2. The game's bone setup for hitbox traces [verified, code and tests]
+
+Hit registration needs each player's hitboxes where the game's animation puts them. C asks the game for its bone
+setup once, after the entity API (`Mod_InitStudioAPI`, `mod_studio.c:1250-1265`, called at `sv_game.c:5301`), giving
+it a `server_studio_api_t` (`Mod_Calloc`, `Mod_CacheCheck`, `Mod_LoadCacheFile`, `Mod_StudioExtradata`;
+`model.c:544-598`, `mod_studio.c:239-244`) and its two matrix arrays (`mod_studio.c:47-50`); hitbox traces then call
+the game's `SV_StudioSetupBones` (ReGameDLL `dlls/animation.cpp:527-544`, `:983`) with the entity's own fields
+(`mod_studio.c:400`).
+- `crates/csrs-gamedll/src/blend.rs`: the same handshake (`Server_GetBlendingInterface` by `dlsym`), the four
+  callbacks, and `GameBones`, the engine's `Bones` source when the game gave an interface. A `model_t` block of
+  ReGameDLL's i386 size (396 bytes: name, type 3 at offset 72) per studio model, its extradata from the C heap's studio
+  blocks (the bytes `GetModelPtr` also answers from). The game reads `model_t::submodels` only for sequence groups
+  other than 0; in cstrike only `hostage.mdl` has them, and `Mod_LoadCacheFile` (loading such a group) fails stop with
+  a message, as unsupported functions do.
+- FFI invariants: the game is called with no adapter borrow held (it may call engine slots, and the studio
+  callbacks, during the call); every pointer it keeps is process-lifetime adapter memory (rule 7); the edict passed is
+  a record in use, else the request is refused; `Mem_Calloc` blocks are 16-byte aligned, zeroed, with `data` pointing
+  at the block, and `Cache_Check` accepts only their starts.
+- Engine: studio registration now keeps the file bytes and tells the bone source (`Bones::model_registered`);
+  `Engine::set_bones` replays the models already registered; `csrs-server --game library` installs `GameBones`.
+- Tests: three unit tests in `blend.rs` drive the path without a library (so Miri runs it): a fake interface keeps
+  the table and arrays as ReGameDLL does, and a fake bone setup calls back into the table during its call, then writes
+  the bones; the callbacks' refusals (non-positive and overflowing sizes, unknown blocks, unknown models); no bones
+  without an interface or without the model's file.
+- **Head geometry, measured.** A standing player's head bone is 19.8 units above its origin, its feet 36.7 below
+  (temporary prints, removed). Aimed from the eye (+17) at the target's eye height the bullet hits the chest; at +24,
+  the head (hitgroup 1).
+
+### 6d-3. World errors stop the server [verified, code]
+
+`Settings::stop_on_world_error` (on in `csrs-server --game library`): a failed world query (a trace, a texture
+trace, linking an entity) stops the server with the query and the error, as an unsupported engine function does,
+instead of answering "nothing hit". A wrong "no hit" in combat would be silent.
+
+### 6d-4. A kill in process, through the game's bones [verified, ran]
+
+`crates/csrs-gamedll/tests/combat.rs` (in `scripts/gamedll-m1.sh` step 7, under `MALLOC_PERTURB_` 255 and 1): two
+probes over the memory transport (shooter counter-terrorist, target terrorist), `mp_freezetime 0`, 16000 start
+money, 400 frames after `#Game_Commencing`. The shooter buys an m4a1, fires at the floor (texture traces), then in
+two rounds at the target placed at the nearest spawn 96-400 units away: round 0 at its origin, round 1 at +24.
+- Round 0: health 100, 62, 24, -14 (three body hits, 38 each), DeathMsg headshot 0; round 1: 100 to -24 in one shot
+  (head, 124), DeathMsg headshot 1. 54 bone setups, 11 texture traces; two `#CTs_Win`, CT score 2. Nothing refused,
+  unsupported, malformed or panicked, no world error.
+- The DeathMsg carries ReGameDLL's extended fields (`dlls/gamerules.h:233-257`): flags 4 (kill rarity) and rarity 1
+  (headshot) for the head kill. C's S3 capture had flags 5, rarity 8 (a penetrating kill with the position field): a
+  different kill, not a difference.
+
+### 6d-5. Combat over the network, the Rust server against C [verified, ran]
+
+`e2e/s4/combat.sh` (three probes: a terrorist, a counter-terrorist victim, a counter-terrorist shooter with
+`mp_friendlyfire 1`; the shooter buys at 8 s and fires ten 0.2 s presses from 12 s at the victim's body and from 80
+s at its head, aiming from its eye with `csrs-probe --aim`); `e2e/s4/combat-summary.py` decodes what each probe got.
+`s6d-rust1` against `s6d-c1`:
+
+| | Rust | C |
+|---|---|---|
+| shooter money | 16000, 12900, 9600, 12850, 9550 | the same |
+| victim hits (health taken) | 8 × 13 (body), then 3 × 43 (head) | the same |
+| DeathMsg round 1 | killer 3, victim 2, headshot 0, m4a1 | the same |
+| DeathMsg round 2 | headshot 1, flags 4, rarity 1 | the same |
+| friendly fire | `#Game_teammate_attack`, `#Game_teammate_kills`, `#Killed_Teammate` | the same |
+| round end | `#Target_Saved` at 62.9 s | at 62.9 s |
+| `svc_event` | victim 30, shooter 0 (`FEV_NOTHOST` with `cl_lw 1`), t 0 | the same |
+| verifiers | mismatches: none (frames same bits 16422) | none (16461) |
+
+The 13-point body hits are friendly fire (×0.35 of 38).
+
+### 6d-6. `csrs-server --duel`, and a head the bullets missed [verified, ran]
+
+Headless browsers cannot aim, so the server arranges each duel as an operator would: `--duel a,b[,head]` places one
+player at the spawn point nearest the other (96-400 units) whenever both are alive again (a round or a restart's
+respawn), and turns the other to face it (`Engine::place_entity`, `Engine::face_entity`: angles, `v_angle` and
+`fixangle` as the game sets them at a spawn, `dlls/player.cpp:4187-4188`, so the client gets `svc_setangle`). `a`
+shoots first; the roles swap after a death. The game is not told. A standing probe keeps the view of the last
+`svc_setangle` (`combat.sh DUEL=1`).
+- First version aimed at +24: the probe duel's round 1 (`s6d-duel2`) fired ten shots without a hit. Measured with
+  temporary prints (removed), runs `s6d-duel3` to `s6d-duel5` [verified]: the shooter faced the target exactly, every
+  bullet's line crossed the target's bounding box, and the trace returned the world behind it; the victim stood in its
+  pistol pose (it had not bought yet), the head bones slightly forward and down (bone 8 at 345.5, 2462.6, -73.2 against
+  the origin 352, 2464, -92).
+- Why the line missed the head [inferred]: transformed into bone 8's frame, the line passed 4.7 units off along the
+  axis where the head hitbox (on bone 7, its neighbour 1.4 units away, whose matrix was not printed) is ±2.5 units
+  (box -0.33..8 × ±4.5 × ±2.5). Head hits do register elsewhere: the in-process test (6d-4), the probe combat's round
+  2 (6d-5, three headshots, the victim holding its rifle), and the hitbox trace matches C bit for bit (task 4). The
+  duel now aims at the body by default; `head` is opt-in.
+- `s6d-duel6`: player 3 kills player 2, then player 2 kills player 3; verifiers clean.
+
+### 6d-7. M3: two unmodified browsers [verified, ran]
+
+`e2e/s4/browser-duel.sh`: two headless browsers through the capture proxy to `csrs-server --game library --duel 1,2`
+(`mp_freezetime 0`, 16000 start money, `mp_roundtime 2`). Browser a joins the counter-terrorists, b the terrorists,
+by the menu keys; each buys a rifle by console command and fires bursts (`+attack`, 0.3 s, `-attack`) for the rest of
+the session. Each browser has 4000 MB, its own watchdog, and the host guards (8000 MB start check).
+`e2e/s4/duel-summary.py` reads the purchases, hits, deaths and round ends from `verify_capture --messages`, whose
+user-message lines now carry their bodies in hex.
+- **`s6d-duel-browser1`:** game commencing at 31.7 s, then ten kills, alternately each browser's, and ten round ends
+  (`#CTs_Win` and `#Terrorists_Win` in turn). Browser a bought its m4a1 (16000 to 12900) and killed with it; later
+  duels place each player at the other team's spawn, outside its own buy zone, so b never bought and the fights went
+  on with the usp and the glock18. Hits taken: a 17s and 28s, b mostly 40s. Screenshots: a sees "Enemy: duelb" in its
+  sights; b's death camera shows the kill feed and the score.
+- All three verifiers "mismatches: none" over both connections (12 client commands re-encode differently: the client
+  re-sent `viewangles[1]` unchanged, classified by the inventory as redundant on the wire; the known client
+  behaviour, D29). No page or engine errors in either browser. Least free host commit 13,441 MB.
+- **`s6d-duel-browser3`** (with prediction recording, 6d-9): the same ten kills and round ends; verifiers clean.
+
+### 6d-8. Weapon prediction's input against C [verified, ran]
+
+A client with `cl_lw 1` predicts its own shots from the per-weapon `weapon_data` deltas in `svc_clientdata`.
+`e2e/s4/weapons-compare.py` reduces each probe's to the sequence of values per weapon and field, and compares two
+runs: the discrete fields exactly (clip, reload state, zoom, weapon state, id, iuser1; ReGameDLL stores the
+shots-fired count in `m_fInZoom`, `dlls/client.cpp:5168`), the timers only counted (they count down by the frame
+interval, so the samples depend on where the frames fall).
+- `s6d-rust1` against `s6d-c1`: the shooter's and the victim's discrete weapon data the same (104 changes, the m4a1
+  clip 30 to 0 in both). The terrorist's bomb arrived 3 s apart: the probes joined in a different order (the first
+  terrorist alone on the server spawns with the bomb). `combat.sh` now spaces the probe launches (`JOIN_GAP`, 1 s).
+- With the order fixed: two C runs (`s6d-c-w1`, `s6d-c-w2`) agree on every probe; `s6d-rust-w1` differs in the
+  m4a1's shot count in three presses (three shots, not two).
+- **Traced to the client's commands.** The game fires when the next-shot timer has run out, re-arms it for 0.0875 s
+  (`dlls/wpn_shared/wpn_m4a1.cpp:104-127`, `:203`), and decays it by each command's frametime, msec / 1000
+  (`dlls/player.cpp:5459-5480`), which `SV_RunCmd` sets (`sv_pmove.c:928`, `:993`). The fire-rate creep in
+  `GetNextAttackDelay` (`dlls/weapons.cpp:1755-1795`) is compiled only under `REGAMEDLL_BUILD_6153`, which the hosted
+  library's build does not define (its `compile_commands.json`: `BUILD_LATEST` in all 156 entries, never 6153). So the
+  shots per press follow from the commands' msec values. `e2e/s4/shots-check.py` predicts them from the captured
+  commands and compares with the shooter's clip: **all five runs match press by press** (two Rust, three C). The Rust
+  run's probe held attack for 209-212 msec in the three-shot presses; the C runs' probes held at most 206. The probe's
+  command timing follows the host's timers.
+- The victim's hits differ between the two C runs too: spread is seeded by the command's sequence number
+  (`sv_client.c:3425-3439`; the Rust engine the same, tested), which differs from run to run.
+
+### 6d-9. Prediction corrections in the browser [verified, ran]
+
+`browser-duel.sh PREDICTION=1` sets `developer 1` and `cl_showerror 1` (after Escape, as `browser-memory.sh v1`) and
+runs the recorder of `e2e/a0/drive.mjs` in each browser. `s6d-duel-browser2` lacked the cvars and its zeros measured
+nothing (the recorder never found a line: `slotsFound` false); `s6d-duel-browser3` has them.
+- Browser a: no prediction error in 3,951 frames. Browser b: two (5.5 and 4.9 units), at the moment it was killed
+  (its page clock aligned to the capture by its respawn teleports, whose spacing matches the round starts), nothing
+  else. Teleports at spawns and duel placements (36 and 38).
+- Reference: one browser that dies three times by `kill`, on each server (`browser.sh`, `s6d-death-c`,
+  `s6d-death-library`): C gives a correction at two of three deaths (12.7 and 6.3 units), Rust at two of three (16.7
+  and 11.3). A death corrects the prediction on both servers.
+
+### 6d-10. Manual playtesting with live diagnostics [verified, ran]
+
+- `scripts/play-local.sh` with `SERVER=rust` starts `csrs-server --game library` (i686, fail-stop) in place of the C
+  server; `PLAY_CVARS` adds cvars; the container is kept after a stop for diagnosis. `STAGE` now defaults to the
+  repository's gitignored `csrs-a0-stage`.
+- `scripts/play-monitor.sh` (a second terminal) follows the server log: ALERT for every fail-stop message (each ends
+  in "stopping"), panics and the server's errors; GAP when a status interval's longest frame gap reaches `GAP_MS`
+  (100); KILL (kills and suicides), ROUND, TEAM; a STATUS line every `STATUS_S` seconds with each client's state and
+  origin; on a stop, the exit code and the last lines. Read-only.
+- Smoke test: `play-local.sh local` with the Rust server, the website answering 200, a probe joining, dying and
+  leaving; the monitor showed each event, frame gaps about 10 ms. Playing in a real browser is yours to do.
+
+### 6d-11. Checks [verified, ran]
+
+- Clippy clean (host, i686 and fuzz targets). Workspace tests: 100 binaries, 443 passed, 0 failed (three new: the
+  bone setup's FFI path, 6d-2). Game-data tests run in `scripts/gamedll-m1.sh`: all passed, the combat test included.
+- `experiments/synth-run`: the three targets' tick hashes identical to `2f63129`. `scripts/wasm-check.sh`: ok.
+- Miri on x86-64 (Stacked, Tree Borrows) and i686 (Stacked, Tree Borrows): no undefined behaviour; the three new
+  `blend` tests pass under all four; the kept 5a case still reported under Stacked Borrows, as designed.
+- **Valgrind on `client_net`** (SSE2 library): passes; no invalid reads or writes; the same 5 uninitialised-value
+  contexts, all in the library's `CHalfLifeMultiplay::Think` under `StartFrame`. The leak categories moved: definitely
+  lost 83,579 bytes in 32 blocks (6c-17: 43,543 in 27), indirectly lost 4,771,816 in 373 (2,374 in 82), possibly lost
+  8,356 in 251 (4,817,614 in 544). Their sum is 4,863,751 bytes in 656 blocks against 4,863,531 in 653: 220 bytes
+  and 3 blocks more. Two of the new blocks are 6d's adapter buffers (the 16-byte `server_studio_api_t` table and the
+  20-byte texture name); every definitely-lost record is adapter memory kept for the process by design (rule 7).
+  The rest is the same retained memory classified differently at exit: the C heap, reachable before through interior
+  pointers only, is now reachable through none (the C heap's 148-byte `Rc` block, which carries the 4.77 MB as
+  indirectly lost) [classification change verified; its cause inferred].
+- `scripts/hygiene.sh` over every commit's staged files: clean.
+
+### 6d-12. Decisions for you, open items, commits
+
+- **For your decision:** whether M3 is complete. `csrs-server --duel` arranges positions and views (operator
+  actions, not game logic) so that headless browsers can fight; the buying, shooting, damage, deaths and round ends
+  are the game's. A manual playtest (6d-10) would show the same with aiming by hand.
+- **Open, nonblocking:** the head hitbox miss explanation is inferred (bone 7's matrix was not printed); Valgrind's
+  reclassification cause is inferred; the earlier nonblocking items stay (the spawn command encoding case, D29/D30).
+- **Commits on `s4/task-6d`:** `777c7f5` (part 1: `pfnTraceTexture`, bone setup, in-process kill), `94ff406` (part 2:
+  two rounds, headshot), `5c326b5` (part 3: network combat against C), `b30fa81` (part 4: `--duel`), `820fd6e`
+  (part 5: two browsers, M3), `a36c1b7` (part 6: playtesting and monitor), `7b6c54a` (part 7: weapon data and shot
+  counts), `0181cdd` (part 8: prediction in the duel), and this documentation with the `blend` tests. Nothing pushed;
+  `stage/s4` unchanged at `5a50f66` until you decide.
