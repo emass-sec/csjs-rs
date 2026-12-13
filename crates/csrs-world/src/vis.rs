@@ -298,6 +298,24 @@ impl Vis {
         self.leafs.get(leaf).map_or(-1, |l| l.0)
     }
 
+    /// The cluster of the leaf containing `p` (`Mod_PointInLeaf(p)->cluster`): -1 for the solid leaf 0.
+    pub fn point_cluster(&self, bsp: &Bsp, p: Vec3) -> Result<i32, Error> {
+        Ok(self.cluster(self.point_leaf(bsp, p)?))
+    }
+
+    /// `Mod_GetPVSForPoint` (`mod_bmodel.c:1139-1152`): the plain (not fat) PVS row of the leaf containing `p`, or
+    /// `None` (the engine's null pointer, which a multicast reads as "everyone") when that leaf has no cluster.
+    pub fn pvs_for_point(&self, bsp: &Bsp, p: Vec3) -> Result<Option<VisSet>, Error> {
+        let leaf = self.point_leaf(bsp, p)?;
+        let Some(&(cluster, ofs)) = self.leafs.get(leaf) else { return Ok(None) };
+        if cluster < 0 {
+            return Ok(None);
+        }
+        let mut out = vec![0u8; self.visbytes];
+        decompress(&mut out, &self.data, ofs);
+        Ok(Some(VisSet(out)))
+    }
+
     /// `Mod_FatPVS` with the engine's arguments: the set of every cluster within `radius` of `org` (its PVS rows, or
     /// its PAS rows), OR'ed into `out` (cleared first unless `merge`). `fullvis`, a map without visibility, a point
     /// outside every cluster, or a PAS that was not built: all bits set. Writes `min(visbytes, out.len())` bytes and

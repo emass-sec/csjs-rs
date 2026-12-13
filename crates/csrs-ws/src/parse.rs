@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A passive, incremental WebSocket parser for one direction of a TCP connection.
 //!
-//! The proxy forwards every byte unchanged and feeds a copy here, so parsing can never alter the
+//! Written for `csrs-capture` (S3) and moved here in S4 so the host reads frames with the same code. The proxy forwards every byte unchanged and feeds a copy here, so parsing can never alter the
 //! traffic. The parser sees the HTTP upgrade header, then RFC 6455 frames (section 5.2):
 //! - byte 0: FIN (0x80), RSV1-3 (0x70), opcode (0x0f);
 //! - byte 1: MASK (0x80) and a 7-bit length; 126 means a 16-bit length follows, 127 a 64-bit one

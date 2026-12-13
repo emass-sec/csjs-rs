@@ -28,6 +28,8 @@ struct Scripted_ {
     chan: Option<Netchan>,
     cl: ClientState,
     sent: Vec<String>,
+    /// The `svc` names the client read, in order.
+    seen: Vec<String>,
     moves_out: u32,
 }
 
@@ -36,6 +38,7 @@ fn a_scripted_client_connects_signs_on_and_its_moves_run() {
     let tables = Tables::from_delta_lst(DELTA_LST).expect("fixture tables");
     let mut e = engine(2);
     let mut g = FnGame::new();
+    e.set_delta(tables.clone(), Box::new(NoEncoder));
     e.load_map(&mut g, "synth", &map(r#"{ "classname" "worldspawn" }"#)).unwrap();
     let mut net = NetServer::new(tables.clone(), 2);
     let mut tr = MemoryTransport::default();
@@ -53,6 +56,7 @@ fn a_scripted_client_connects_signs_on_and_its_moves_run() {
         chan: None,
         cl: ClientState::new(),
         sent: Vec::new(),
+        seen: Vec::new(),
         moves_out: 0,
     };
     let mut rng = Scripted::new(&[7, 7, 7, 7]);
@@ -150,6 +154,7 @@ fn a_scripted_client_connects_signs_on_and_its_moves_run() {
                 r.seek(s).unwrap();
                 let (msgs, _, _) = c.cl.read_all(&mut r);
                 for m in msgs {
+                    c.seen.push(format!("{:?}", m.msg).split(['(', ' ', '{']).next().unwrap_or("").to_owned());
                     if let Some(ev) = SignonEvent::from_svc(&m.msg) {
                         outs.extend(c.signon.on_svc(&ev, &local));
                     }
@@ -169,4 +174,15 @@ fn a_scripted_client_connects_signs_on_and_its_moves_run() {
         assert!(l.contains(&format!("fwd {} ", k + 1)), "{k}: {l}");
     }
     assert_eq!(net.dropped_packets, 0);
+    // The sign-on payloads in the C order (`SV_New_f`, `SV_SendResources`, `SV_PutClientInServer`), then the
+    // movevars and userinfo the engine sends again once the client is in, then one snapshot per message.
+    let seen: Vec<&str> = c.seen.iter().map(String::as_str).filter(|n| *n != "DeltaTable").collect();
+    let signon = ["Print", "ServerData", "DeltaMoveVars", "StuffText", "ResourceRequest", "ResourceList", "VoiceInit", "SpawnBaseline", "SetView", "SignonNum", "DeltaMoveVars", "UpdateUserInfo"];
+    assert_eq!(&seen[..signon.len()], signon, "{seen:?}");
+    assert!(c.seen.iter().filter(|n| *n == "DeltaTable").count() > 50);
+    let snaps: Vec<&str> = seen[signon.len()..].iter().copied().filter(|n| *n != "Choke").collect();
+    assert!(snaps.len() >= 12, "{snaps:?}");
+    for k in snaps.chunks(3) {
+        assert_eq!(k, ["Time", "ClientData", "PacketEntities"], "{snaps:?}");
+    }
 }

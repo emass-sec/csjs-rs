@@ -77,6 +77,7 @@ dependencies = [
  "csrs-lzss",
  "csrs-msg",
  "csrs-netchan",
+ "csrs-probe",
  "csrs-signon",
  "csrs-world",
  "libfuzzer-sys",
@@ -151,6 +152,17 @@ dependencies = [
  "csrs-game",
  "csrs-pmove",
  "csrs-world",
+]
+
+[[package]]
+name = "csrs-probe"
+version = "0.1.0"
+dependencies = [
+ "csrs-bitio",
+ "csrs-delta",
+ "csrs-msg",
+ "csrs-netchan",
+ "csrs-signon",
 ]
 
 [[package]]

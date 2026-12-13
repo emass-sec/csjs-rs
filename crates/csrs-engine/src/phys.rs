@@ -78,6 +78,13 @@ where
     if e.force_retouch != 0.0 {
         e.force_retouch -= 1.0;
     }
+    // `SV_RunLightStyles` (`sv_phys.c:1754-1772`): every style's clock advances by the frame, a C `float` taking a
+    // `double` sum. The clock is what `svc_lightstyle` sends, so a client joining later starts each style's animation
+    // where the server's is (the reference comparison found the step missing: the C sign-on showed ~15.78 s where
+    // Rust sent 0). The styles' light values (`GetEntityIllum`) are not computed: nothing reads them yet.
+    for ls in &mut e.light_styles {
+        ls.time = (f64::from(ls.time) + e.frametime) as f32;
+    }
     e.framecount += 1;
 }
 

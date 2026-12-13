@@ -307,6 +307,16 @@ impl SvWorld {
         Ok(crate::vis::VisSet(out))
     }
 
+    /// The cluster of the point's leaf (-1: solid or outside), for a multicast's visibility test.
+    pub fn point_cluster(&self, org: Vec3) -> Result<i32, Error> {
+        self.vis.point_cluster(&self.map.bsp, org)
+    }
+
+    /// `Mod_GetPVSForPoint`: see [`Vis::pvs_for_point`](crate::vis::Vis::pvs_for_point).
+    pub fn pvs_for_point(&self, org: Vec3) -> Result<Option<crate::vis::VisSet>, Error> {
+        self.vis.pvs_for_point(&self.map.bsp, org)
+    }
+
     /// `pfnCheckVisibility` on a slot's leaf state (after the engine's validity check and beam upcast).
     pub fn check_visibility(&self, state: &mut crate::vis::Leafs, set: Option<&crate::vis::VisSet>) -> Result<crate::vis::Visibility, Error> {
         let r = self.vis.check_visibility(&self.map.bsp, state, set.map(|s| s.0.as_slice()))?;

@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-host"
+version = "0.1.0"
+description = "Stage S4: a native host for the Rust engine: game files from a directory, a WebSocket listener, the host clock"
+edition.workspace = true
+license.workspace = true
+rust-version = "1.80"
+publish = false
+
+[dependencies]
+csrs-delta = { path = "../csrs-delta" }
+csrs-engine = { path = "../csrs-engine" }
+csrs-game = { path = "../csrs-game" }
+csrs-game-synth = { path = "../csrs-game-synth" }
+csrs-msg = { path = "../csrs-msg" }
+csrs-netchan = { path = "../csrs-netchan" }
+csrs-probe = { path = "../csrs-probe" }
+csrs-signon = { path = "../csrs-signon" }
+csrs-text = { path = "../csrs-text" }
+csrs-ws = { path = "../csrs-ws" }
+
+[dev-dependencies]
+csrs-bitio = { path = "../csrs-bitio" }
+csrs-capture = { path = "../csrs-capture" }

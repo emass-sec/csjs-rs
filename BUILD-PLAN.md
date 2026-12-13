@@ -129,6 +129,8 @@ csjs-rs/
     csrs-bitio/ -lzss/ -netchan/ -delta/ -msg/ -signon/     S3 protocol crates
     csrs-bsp/ csrs-world/    BSP hulls, clipnodes, traces (S4)
     csrs-engine/             S4 core: Server, loop, transport, clients, enginefuncs logic (no unsafe)
+    csrs-ws/ csrs-host/      S4 native host: WebSocket framing (no outside crates), files, clock, csrs-server
+    csrs-probe/              S4 headless client from the S3 client-side crates (tests, fuzzing, comparisons)
     csrs-gamedll/            S4 FFI host: loads the C-ABI game DLL, the only S4 crate with unsafe (D20)
     csrs-rules/              S5 CS rules in Rust, behind a trait
     csrs-host-wasm/          S6
@@ -466,8 +468,10 @@ bones through a trait; accepted). Task 5a, the design: `docs/game-interface.md` 
 (`docs/s4-results.md`, 5c-1 to 5c-6): PVS/PAS against the engine (0 differences, five maps); the C timestep and frame
 order with injectable time; client commands (22,044 of 22,044 commands of two real sessions reproduced); the random
 draws investigated; a datagram `Transport` with connection slots on the S3 crates; every remaining move type; and a
-chained movement replay that never restores recorded state (21,337 of 21,337 exact). Still open in 5c: the sign-on
-payload and per-frame snapshot (the browser cannot join yet). **Note on the plan's wording above:** the scheduler is not a fixed-timestep loop; the C dedicated server
+chained movement replay that never restores recorded state (21,337 of 21,337 exact); then (5c-8 to 5c-14) the
+sign-on payload (0 differences in the engine's part against two C captures), per-client snapshots with acknowledged
+history, the native WebSocket host (`csrs-ws`, `csrs-host`) and the headless client (`csrs-probe`). **The unmodified
+browser client joins the synthetic Rust game, gets continuous snapshots and walks, with no C code on the server.** **Note on the plan's wording above:** the scheduler is not a fixed-timestep loop; the C dedicated server
 runs variable frames of at least 1/(`sys_ticrate`+1) s, and the port keeps that (5c-2).
 
 Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 census answers that **before** you start:

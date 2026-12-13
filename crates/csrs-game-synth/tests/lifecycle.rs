@@ -8,7 +8,7 @@ mod common;
 
 use common::{engine, map, ChunkedStore, FnGame};
 use csrs_engine::Engine;
-use csrs_game::{Context, EntFlags, EntityId, EntityStore, MoveType, NativeStore, Record, Solid};
+use csrs_game::{Context, EntFlags, EntityId, EntityStore, MoveType, NativeStore, Record, Solid, Query};
 use csrs_game_synth::Synth;
 
 const LUMP: &str = r#"

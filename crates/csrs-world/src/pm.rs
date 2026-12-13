@@ -179,9 +179,11 @@ impl<'a> PmWorld<'a> {
                     (Chosen::Box(self.box_for(pe, uh)), pe.origin)
                 }
             } else {
-                // Neither a brush nor a studio model: skipped here (`pm_trace.c:394`), but a box for
-                // PM_TestPlayerPosition.
-                continue;
+                // Neither a brush nor a studio model (a `SOLID_BBOX` entity whose model has no
+                // `STUDIO_TRACE_HITBOX`): its box, at its origin (`pm_trace.c:396-401`), as in
+                // `PM_TestPlayerPosition`. S4 task 5c found this branch skipped: the player walked into such a box and
+                // then stayed stuck in it.
+                (Chosen::Box(self.box_for(pe, uh)), pe.origin)
             };
             let rotated = pe.solid == solid::BSP && !is_null(pe.angles);
             let transform_bbox = self.features.pusher_ext

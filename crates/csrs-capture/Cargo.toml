@@ -10,3 +10,4 @@ rust-version = "1.82"
 publish = false
 
 [dependencies]
+csrs-ws = { path = "../csrs-ws" }

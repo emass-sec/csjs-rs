@@ -150,6 +150,36 @@ record! {
     gamestate / set_gamestate: i32,
     /// How the engine computes `absmin`/`absmax` at each link (hook data).
     abs_box_rule / set_abs_box_rule: AbsBoxRule,
+    // ---- networked fields (S4 task 5c): read by the game's network events and by the engine's sign-on ----
+    /// `pev->netname`: the engine writes the client's name here at `spawn` and at each userinfo change
+    /// (`SV_PutClientInServer`, `SV_UserinfoChanged`).
+    netname / set_netname: StrId,
+    /// `pev->message`: for the world, the map's title, sent in `svc_serverdata`.
+    message / set_message: StrId,
+    /// `pev->colormap`: the engine writes the player's entity number at `spawn`.
+    colormap / set_colormap: i32,
+    renderamt / set_renderamt: f32,
+    rendercolor / set_rendercolor: Vec3,
+    renderfx / set_renderfx: i32,
+    scale / set_scale: f32,
+    framerate / set_framerate: f32,
+    body / set_body: i32,
+    gaitsequence / set_gaitsequence: i32,
+    /// The view and weapon models, as model names (`string_t`); the game library turns them into indices.
+    viewmodel / set_viewmodel: StrId,
+    weaponmodel / set_weaponmodel: StrId,
+    /// `pev->weapons`: a bit mask (the client draws the health HUD only with the suit bit, 31).
+    weapons / set_weapons: i32,
+    fov / set_fov: f32,
+    weaponanim / set_weaponanim: i32,
+    pushmsec / set_pushmsec: i32,
+    max_health / set_max_health: f32,
+    armorvalue / set_armorvalue: f32,
+    /// Beam and impact fields of `entity_state_t` (`startpos`, `endpos`, `impacttime`, `starttime`).
+    startpos / set_startpos: Vec3,
+    endpos / set_endpos: Vec3,
+    impacttime / set_impacttime: f32,
+    starttime / set_starttime: f32,
 }
 
 /// One field's value, for hashing and printing records without knowing their type.

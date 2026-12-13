@@ -1042,11 +1042,11 @@ applies `client::plan_move`. 22,044 commands of two real browser sessions are re
 
 The engine core takes datagrams from a `Transport` (`recv`, `send`, an opaque `Peer`) and never touches an
 operating-system socket. `NetServer` holds one connection per client slot (a netchan, S3's sign-on `Slot` and a
-`clc` decoder) and calls the engine at the C sign-on points: `client_connect` at `connect`, `put_in_server` at
-`spawn`, `begin` at `begin`, `client_move` for each `clc_move`, `drop_client` on `drop` or a timeout. The challenge
-salts and each netchan's first sequence number come from the engine's one generator, at their C sites. The game
-gains one callback, `client_command`. The sign-on payload and per-frame snapshot are not sent yet
-(`s4-results.md`, 5c-5).
+`clc` decoder) and calls the engine at the C sign-on points: the slot at `connect`, the game's `client_connect` at
+`new` (moved there in 5c-8, as `sv_client.c:1576` has it), `put_in_server` at `spawn`, `begin` at `begin`,
+`client_move` for each `clc_move`, `drop_client` on `drop` or a timeout. The challenge salts and each netchan's first
+sequence number come from the engine's one generator, at their C sites. The game gains one callback,
+`client_command`.
 
 ### 18.6 Every move type [FOLLOW verified against C; the others source-ported]
 
@@ -1061,6 +1061,27 @@ parent through the `aiment` handle, so a stale parent never resolves (a delibera
 code at the edict level. The chained replay (`s4-results.md`, 5c-7) shows that with them the movement state evolves
 in Rust alone. What a human player's game changes between commands is a short list of fields (health, recoil,
 knockback, respawn, weapon speed, spectator state). Task 6 must deliver exactly these through `csrs-gamedll`.
+
+### 18.8 The network side of the game interface [verified, reference comparison and tests]
+
+Added for the sign-on and snapshots (`s4-results.md`, 5c-8 and 5c-9):
+- **`Query` and `Context`.** The read-only half of `Context` (lookups, visibility, cvars, userinfo, time) is now
+  its own trait, `Query`, and `Context: Query`. The network events receive only a `Query`, implemented by the
+  engine's read-only `NetCx`, so building a snapshot cannot change the world. G3's rule (no native re-entry) is
+  thus enforced by the types for the whole send phase.
+- **New services**: `precache_event`, `precache_generic`, `register_message` and `message` (a typed `MsgArg` list
+  and a `Dest`, routed as `SV_Multicast` routes), `light_style`, `cvar_register`/`cvar_set`, `set_client_key_value`,
+  `set_client_maxspeed`, `set_view`, `force_unmodified`.
+- **New events, with library defaults** (`csrs_game::net`, ported from S1's thin game, which follows ReGameDLL's
+  `client.cpp`): `baseline`, `setup_visibility`, `add_to_full_pack`, `client_data`, `weapon_data`,
+  `userinfo_changed`, `inconsistent_file`. They return native values (`EntityState`, `ClientData`, `WeaponData`)
+  at full precision. Only the engine turns them into protocol byte images (`csrs-engine/src/wire.rs`), and only
+  `csrs-delta` quantizes them.
+- **For task 6**: `csrs-gamedll` maps these one to one onto `pfnCreateBaseline`, `pfnSetupVisibility`,
+  `pfnAddToFullPack`, `pfnUpdateClientData`, `pfnGetWeaponData`, `pfnClientUserInfoChanged` and
+  `pfnInconsistentFile`. The C structures it fills are the byte images `wire.rs` already writes, so the adapter
+  reads `entity_state_t` back into `EntityState`. The sign-on comparison then runs with the real game instead of
+  the mimic.
 
 ### 18.2 Validation carried to task 6 and S5: mixed native and C entity storage [requirement]
 

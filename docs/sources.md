@@ -656,3 +656,33 @@ Local, read-only; same fork state as above.
   (`SV_SetupPMove`, angles from `v_angle`), `:591-660` (`SV_FinishPMove`, angles back at `:646-649`), `:925-945` (`SV_RunCmd`: the
   command's view angles into `v_angle` unless `fixangle`, then `PlayerPreThink`). Streams: `e2e/s05/out/sse2full-cov-*/pmove-v2.bin`
   (the S2 strict corpus) and the S3 captures' `spy/pmove-v2.bin` (local only, under `private/`), run 2026-12-11.
+- Parts 8-12 (sign-on, snapshots, hosts, browser demo), all `~/code/csjs/game/engine/engine/` unless named, read
+  2026-12-11 to 2026-12-12 (line ranges as cited in the modules' headers):
+  - `server/sv_client.c`: `SV_ConnectClient` `:440-536`, `SV_PutClientInServer`/`SV_Spawn_f` `:1300-1410`,
+    `SV_SendServerdata` `:1478-1530`, `SV_New_f` `:1550-1600` (`ClientConnect` at `:1576`), `SV_DropClient`
+    `:641-712`, `SV_UserinfoChanged` `:1754-1860`, `SV_SendRes_f` `:2021-2040`, `SV_Begin_f` `:2175-2193`;
+  - `server/sv_frame.c`: `SV_EmitPacketEntities` and the out-of-date window `:244-252`, `SV_WriteClientdataToMessage`
+    `:516-590`, `SV_WriteEntitiesToClient` `:605-660`, `SV_SendClientDatagram` `:675-715`, `SV_SendClientMessages`
+    `:811-890`, and `SV_UpdateToReliableMessages`;
+  - `server/sv_custom.c`: `SV_ParseConsistencyResponse` `:82-189`, `SV_TransferConsistencyInfo` `:191-241`,
+    `SV_SendConsistencyList` `:243-280`, `SV_SendResources` `:544-566`;
+  - `server/sv_init.c`: `SV_CreateResourceList` `:376-430`, `SV_UPDATE_BACKUP` `:820`, the signon buffer cleared `:982`,
+    `svs.baselines` `:990`, and `SV_ActivateServer`'s order (`SV_CreateGenericResources`, `SV_CreateBaseline`);
+  - `server/sv_game.c`: `SV_Multicast` `:350-460`, `pfnForceUnmodified` `:4467-4503`, the `pfnMessage*`/`pfnWrite*`
+    writers, `pfnRegUserMsg`, `pfnLightStyle`, `pfnSetClientMaxspeed`, `pfnSetClientKeyValue`;
+  - `server/sv_main.c`: the cvar table `:20-170`, `SV_UpdateMovevars` `:187-241`; `server/sv_phys.c`:
+    `SV_RunLightStyles` `:1754-1772`; `common/cvar.c`: `Cvar_UpdateInfo` `:138-150`; `common/infostring.c:240-460`;
+  - `common/net_chan.c`: `Netchan_CanPacket` `:308-318`, the rate bookkeeping `:1813-1820`; `common/netchan.h` (rate
+    limits);
+  - `common/net_websocket.c:117-206` (the listener: `/ws`, binary messages, `/healthz`, close drops the client);
+    `~/code/csjs/game/client/src/client.ts:1048` (the browser opens the socket with no subprotocol);
+  - `common/pm_trace.c:355-406` (`PM_PlayerTraceExt`'s hull choice; the box at `:396-401`) and `:567-575`
+    (`PM_TestPlayerPosition`), re-read 2026-12-12 for 5c-12; `git log` shows the file unchanged since the fork's
+    first commit, and `private/csjs-fork` and `~/code/csjs-wasm-server` hold identical copies (same MD5).
+  - `~/code/csjs-rs/crates/csrs-game-thin/src/game.rs` (S1): the 47 movement sounds and 14 light styles the
+    synthetic game now uses.
+- RFC 6455 (WebSocket: framing, the `Sec-WebSocket-Accept` example), RFC 3174 (SHA-1 test vectors), RFC 4648
+  (base64 test vectors), recalled; the vectors in `csrs-ws`'s tests are the RFCs' and pass.
+- Captures used: S3's `private/s3/cap1`, `cap2` (sign-on comparison); the S4 browser runs in `private/s4/net/`
+  (demo1 to demo8, diag1), local only. Fuzz logs: `private/s4/fuzz-net-server-*.log`.
+- No web sources were used.

@@ -627,9 +627,12 @@ Studio hitboxes (part 2):
     there is no hitbox 21 to skip, and the rule **drops the last hitbox, 20**, for every player without a shield.
     Measured on the five sessions: all 10 player snapshots had `gamestate` 1, and the engine's answers equal ours,
     computed with 20 hulls. Movement traces pass no entity and use all 21.
-18. **A physent with neither a brush nor a studio model is skipped by `PM_PlayerTrace` but tested as a box by
-    `PM_TestPlayerPosition`** (`pm_trace.c:375-394`, `:567-575`). Part 1 traced it as a box. No recording has such a
-    physent, so the oracle could not see it; found while porting part 2, fixed and tested.
+18. ~~**A physent with neither a brush nor a studio model is skipped by `PM_PlayerTrace` but tested as a box by
+    `PM_TestPlayerPosition`**~~ **Withdrawn in task 5c (5c-12): this was a misreading, and the "fix" was the bug.**
+    `PM_PlayerTraceExt` traces such a physent as its box at its origin (`pm_trace.c:396-401`), exactly as part 1 did
+    and as `PM_TestPlayerPosition` does (`:567-575`); nothing in `:362-403` skips it. No recording has such a physent,
+    so the oracle could not tell either way. The browser demo found it: a player walked into the synthetic game's
+    crate and stuck there.
 
 ### 4f. Legacy engine defects (not reproduced; documented separately)
 
@@ -1102,12 +1105,11 @@ test is deterministic. It passes on x86_64 and i686.
 the server rejected every move. The C client and server both stop at the last whole byte (`cl_main.c:971-1001`).
 The server was right; the test client was fixed.
 
-**What this is not yet**: the server sends a real `svc_serverdata` but an empty resource list, and no delta
-descriptions, user messages, baselines, consistency list or per-frame snapshot (`svc_time`, client data, packet
-entities). The scripted client therefore reaches the spawned state and plays, but sees no entities, and the
-unmodified browser client cannot join yet. The challenge is checked against the source and the MD5 vectors but not
+**What this was not yet** (when part 5 was committed; done since in 5c-8 to 5c-11): the server sent a real
+`svc_serverdata` but an empty resource list, and no delta descriptions, user messages, baselines, consistency list or
+per-frame snapshot, so the unmodified browser client could not join. Still open: the challenge is checked against the source and the MD5 vectors but not
 against a C server's answer: a real server seeds its generator from the clock, so its salts cannot be reproduced
-from a capture. Both remain open for task 5c's continuation and M2.
+from a capture. It remains open for M2.
 
 **Unsafe code**: the engine now depends on the S3 crates `csrs-netchan`, `csrs-msg`, `csrs-signon`, `csrs-delta`,
 `csrs-bitio` and `csrs-lzss`. None had `unsafe` code; each now has `#![forbid(unsafe_code)]`, so the whole
@@ -1199,3 +1201,209 @@ Found on the way: the adapter replay needs `--game` to point at the game-data ro
 The next step toward a continuous server, outside this part: let the Rust engine itself run the commands
 (`Engine::client_move`) with the edits above applied as game events, and take the entity lists from the engine's
 own world, which needs the game's entities (task 6, ReGameDLL through `csrs-gamedll`).
+
+### 5c-8. The sign-on payload [verified: reference comparison against two C captures, tests]
+
+**Three representations, kept apart** (the user's requirement). The engine's records are authoritative and full
+precision. At send time the game's network events turn them into native values (`csrs_game::net`: `EntityState`,
+`ClientData`, `WeaponData`, all `f32`/`i32`, no wire types). `csrs-engine/src/wire.rs` copies those, member by
+member and without rounding, into the byte images `csrs-delta` encodes (laid out as `entity_state_t` and friends,
+because `delta.lst` addresses members by offset). Quantization happens only when `csrs-delta` writes a field's bits,
+and nothing is read back into the simulation. The game's network events get a read-only context (`NetCx`, through
+the new `Query` supertrait of `Context`), so the send phase cannot change the world.
+
+**What was built** (all in `csrs-engine`, `#![forbid(unsafe_code)]`, ported from the C files named in each module):
+
+| Module | C | What it does |
+|---|---|---|
+| `cvar.rs` | `sv_main.c:20-170`, `cvar.c` | The engine's cvars with C defaults and flags, plus the game's (`CVarRegister`). Movement cvars carry `FCVAR_MOVEVARS`: a change sends a movevars delta next frame (`SV_UpdateMovevars`). The server info string is written only by `FCVAR_USERINFO` cvars, a quirk of the dedicated server that the comparison below confirmed. |
+| `info.rs` | `infostring.c:240-460` | The info-string writers the server needs. Reading reuses S3's `csrs_netchan::info`. |
+| `msg.rs` | `sv_game.c:350-460` and the `pfnWrite*` functions | User-message registry (the first is 60), the C writers' encodings, light styles, sounds, and `SV_Multicast` routing to the per-client `reliable`/`datagram` buffers and the server's `signon`, `reliable_datagram` and `datagram`. An unspawned client gets only the engine's reliable messages. |
+| `signon.rs` | `sv_client.c` (`SV_ConnectClient`, `SV_New_f`, `SV_SendServerdata`, `SV_SendRes_f`, `SV_PutClientInServer`, `SV_UserinfoChanged`, `SV_FullClientUpdate`), `sv_custom.c:544-566`, `sv_init.c:376-430` | Per-client network state and userinfo (name, rate, `cl_updaterate`, `cl_lw`, `cl_lc`), and the payloads of `new` (banner, `svc_serverdata`, the 240 delta descriptions, full movevars, user messages, light styles, `fullserverinfo`, other players), `sendres` (request, list with generic files from the map's `.res`, `reslist.txt` and the WADs the map uses, sizes and fatal flags, then the consistency list) and `spawn` (the signon buffer, `svc_setview`, `svc_signonnum 1`). At activation: `svc_voiceinit` and the baselines from the game's `baseline` event, in C's order. |
+| `consistency.rs` | `sv_custom.c:82-280`, `pfnForceUnmodified` | The game's forced files, marked after the resource list, the index list sent, and the client's answer checked (MD5 prefix, or studio bounds inside the game's box). MD5 (RFC 1321) now lives in `csrs-msg`, shared by the engine and the probe. |
+
+**A fidelity fix found by reading the source:** the game's `ClientConnect` runs at `new`, after the server data is
+written (`sv_client.c:1576`), and not at `connect` as 5c-5 had it. Also fixed while porting: `svc_serverdata` sends
+the bare map name, the world's `message` as the title and `host.features`, and its hull sizes interleave min and max
+per axis.
+
+**Reference comparison** (`crates/csrs-host/examples/signon_compare.rs`). The C side is each S3 capture's first
+sign-on (unmodified engine plus ReGameDLL serving the browser client, `private/s3/cap1`, `cap2`), decoded with S3's
+reader. The Rust side is the Rust engine on the same map with a **mimic game**. That game repeats only what the game
+library did during load, as read from the capture: the same user messages, light styles, precaches in order with
+their flags, forced files, hull sizes and movement cvars. Everything else is the engine's own work. A headless probe
+joins over memory, and the messages are compared as decoded.
+
+| Run | Differences | What they were |
+|---|---:|---|
+| first | 17 | 14 light-style clocks (C sends each style's running time; Rust sent 0); `max_edicts` (the C server image's `server/defaults/cstrike/gameinfo.txt` sets 2048; Rust used a fixed 1365); `max_models` (the field is `MAX_MODELS`, 4096); hull 3 (the game's `GetHullBounds`, not the engine default); `fullserverinfo` (the game registers one `FCVAR_USERINFO` cvar); a missing `svc_setview` (the game calls `SetView` in `ClientPutInServer`); the consistency list |
+| after fixes | 3, then 1 | the consistency list (built from the game's `ForceUnmodified` calls: `consistency.rs`) |
+| **final** (re-run on the final code) | **0** on both captures | 445 C messages each: 240 delta tables, 84 user-message registrations, 14 light styles (clocks advanced on both sides), the 547-entry resource list with consistency, server data, both movevars, voice init, `setview` twice, `signonnum`, `stufftext`, all equal. Message order equal. Not compared: the baselines (the game's entities) and other players' userinfo. The game's 94 user messages are not engine output. |
+
+What it means: every byte of sign-on the **engine** produces matches the C engine's on these two sessions. The
+baselines and user messages are the game's job, and the real game is task 6.
+
+The fixes found here:
+- the engine runs `SV_RunLightStyles`, gets hull sizes from the game, has the `Context::set_view` service, and
+  supports `ForceUnmodified` with a consistency check;
+- the host reads `max_edicts` as the engine does (`max_edicts` in `gameinfo.txt`, else `edicts` in `liblist.gam`;
+  `csrs-host/src/files.rs`, overridable with `--max-edicts`). The comparison configures the Rust engine with the
+  capture's value, because it is the C server's configuration, not engine logic.
+
+**Tests**: `crates/csrs-game-synth/tests/consistency.rs` (an honest answer is accepted; a changed file is refused
+with the game's message; no list with `mp_consistency 0`), and unit tests in `signon.rs`, `msg.rs`, `wire.rs` and
+`cvar.rs`.
+
+### 5c-9. Snapshots, acknowledged history, ordering [verified: tests and a strict decode of the browser's capture]
+
+`csrs-engine/src/snapshot.rs` ports `SV_SendClientDatagram` and its callees (`sv_frame.c`):
+- **Frame ring and delta selection.** Each client keeps `SV_UPDATE_BACKUP` (64) frames, indexed by the outgoing
+  sequence. A frame holds the client data, weapon data and entity byte images the client was sent. The client's
+  `clc_delta` sets the frame to delta from. If there is no acknowledgment, or the acknowledged frame's
+  `first_entity` has left the shared entity window (`sv_frame.c:244-252`), the snapshot goes out whole.
+- **One snapshot**: `svc_time`; `svc_choke` after choked packets; `svc_setangle`/`svc_addangle` for `fixangle`;
+  `svc_clientdata` from the game's `client_data` event (weapon data for `cl_lw` clients); packet entities from the
+  game's `setup_visibility` and `add_to_full_pack` over the PVS/PAS of 5c-1 (at most 2047, sorted by number), using
+  S3's writers (`csrs_delta::snapshot`: `emit_packet_entities`, `find_best_baseline`, `write_clientdata`); pings when
+  the client holds the score key; then the client's unreliable buffer if it fits (dropped otherwise, as in C).
+- **Ordering and delivery** (`net.rs`, `SV_SendClientMessages`): before the netchan writes anything of its own, the
+  engine's pending reliable bits for a client are moved into it, in the order the engine wrote them. They are
+  appended when they fit and fragmented when they do not. A sign-on payload goes after the pending reliable data.
+  Rate limiting (`Netchan_CanPacket` and `cleartime`, which S3's `csrs-netchan` leaves out) and the `cl_updaterate`
+  interval are in the engine's network layer. Overflowing the reliable stream drops the client, as in C.
+- **Reuse of S3**, not duplication: the netchan (`create_fragments`, `transmit`), the sign-on machine and admission
+  (`csrs-signon`), the `svc`/`clc` codecs (`csrs-msg`), the delta codec and snapshot writers (`csrs-delta`).
+
+**Checks**:
+- `tests/net_probe.rs`: the headless probe (below) joins the synthetic game over memory. It acknowledges every frame
+  it decodes, so the server must delta against the frame the client really has; the probe's decoder refuses
+  anything else. On fresh frames the decoded origins match the server's records within the wire's precision. It also
+  checks the 14 light styles and the single `svc_setangle`.
+- The browser run's capture (5c-11), decoded strictly with S3's `verify_capture`: every message read to its end
+  and re-encoded bit for bit, "mismatches: none".
+
+### 5c-10. Hosts outside the core: WebSocket, a native server, a headless client [verified: tests and live runs]
+
+The engine core still opens no socket and reads no file. Everything host-side is in separate crates:
+- **`csrs-ws`** (no outside crates): RFC 6455 framing and the upgrade handshake, with SHA-1 and base64 written out
+  (RFC 3174, 4648 and 6455 test vectors pass). S3's frame parser moved here from `csrs-capture`, which re-exports it.
+  It follows the C listener (`net_websocket.c:117-206`, inherited from S3): path `/ws`, binary messages only, one
+  message per datagram, at least 4 bytes, `GET /healthz` answers 200, a closed socket drops the client.
+- **`csrs-host`**: `DirResources` (game files searched `cstrike` then `valve`), the `WsTransport`, a monotonic clock
+  feeding 5c-2's `HostTimer`, and the binaries `csrs-server` and `csrs-probe`.
+- **`csrs-probe`**: a headless client built only from S3's client-side code. It sends `clc_move` with the
+  whole-byte checksum and `clc_delta` with the last frame it decoded, and it can answer a consistency list with real
+  file hashes. It is transport-free; the fuzz target and the tests drive it over memory.
+
+**Game-data root validation** (requested). Before anything loads, `csrs-host` and the spy's `pm_adapter_replay`
+check that the root holds `cstrike/` and `valve/`, and that `sound/materials.txt` resolves
+(`csrs_engine::validate_game_data`). Checked by running:
+- `pm_adapter_replay --game <root>/cstrike` stops with "this looks like a game folder: give its parent" (exit 2);
+- a root holding only empty `cstrike/` and `valve/` stops with "sound/materials.txt not found" (exit 2);
+- the correct root: the movement corpus is 21,346 of 21,346 exact, as before.
+
+This closes the 5c-7 trap, where a wrong root silently gave 50 differences in `chtexturetype`.
+
+**First live run** (Rust server and probe in containers on an internal network, over WebSocket): the probe became
+active in 0.14 s; 744 delta frames, 0 read errors; the player moved. It found that the synthetic game precached only
+one footstep sound ("not precached" from `SV_StartSound`). The game now precaches all 47 sounds the movement code
+can play, the list S1's thin game uses.
+
+### 5c-11. The unmodified browser client joins the synthetic Rust game [verified, ran]
+
+`e2e/s4/browser.sh` runs `csrs-server` (synthetic game, `de_dust2`), the S3 `csrs-capture` proxy and the stage's
+asset server, then **one** headless Chromium. The browser is memory-capped and watched, as `docs/headless-browser-memory.md`
+requires. The client is the unmodified browser client from the stage, driven by the A0 harness. No ReGameDLL and
+no C code is involved on the server side. Results stay in `private/s4/net/<run>/`.
+
+| Run | What it showed |
+|---|---|
+| demo1 | Joined, playable at 9.5 s. The capture decodes strictly (213 `svc_time`/client data, 211 delta frames, 240 delta tables, the resource list; mismatches none). The page then stalled at a screenshot and was OOM-killed: the known headless issue, not the server. |
+| diag1 (idle) | A clean visit with about 23 client and about 17 server datagrams per second and no console errors. **Found:** the map was dark (the synthetic game set no light styles) and the view faced a wall (no `fixangle` at spawn). Both were the game's job: the synthetic game now sets the 14 standard styles and `fixangle` at `ClientPutInServer`. |
+| demo2, demo3 | Lit map, correct view. **Found:** key holds in headless Chromium stretch 3-8× and only part reaches the game. The walk now uses console commands (`+forward` … `-forward`), which hold until released. |
+| demo4-7 | Commands arrived on schedule (forward 250 for 3 s, and so on), but the authoritative player moved about 40 units and then froze, healthy and with the command clock in order. Traced to a movement-trace bug (5c-12). |
+| **demo8** (final code) | Playable at 9.5 s, 591 asset files loaded. The server's per-second origins show the walk: forward (then along a wall, from the velocity), right, back, then the W key: about 2,100 units of path between the once-a-second samples. Screenshots before and after differ. The capture (1,259 records): 2 full and 518 delta packet-entity frames, 520 `svc_time`/client data, 585 `clc_move`, 14 light styles, 1 `setangle`, 280 entity updates; all decoded strictly, "mismatches: none". Server datagrams stayed steady at 88-103 per 5 s while the client was in the game. |
+
+So the unmodified client joins, enters the map, gets a continuous stream of snapshots with entity updates, and
+moves through the native game interface (`Game::player_move`, the synthetic game's mover on the shared movement code).
+
+Two statistics from the decode are measured, not required (S3 reports the same two for the C server):
+- for entities in two consecutive frames, the verifier's own choice of changed fields equalled the Rust server's in
+  9,330 cases and was a strict subset in 40 (the server sent a field more; the verifier never wanted one the server
+  left out);
+- 292 of 520 frames re-encode to the same bits from reconstructed values: values do not survive a round trip, as S3
+  found on the C server, which is why the server keeps full precision and quantizes only on the wire.
+
+### 5c-12. Found by the browser: a movement-trace bug from task 4 [verified: C source, reproduction, oracles]
+
+**Symptom** (demo4-7): the player froze after about 40 units. Health, flags and the command clock were all fine.
+
+**Reproduction**: `crates/csrs-game-synth/tests/dust2_walk.rs` (needs `GAME_DATA`). It runs the engine and the
+synthetic game on `de_dust2`, with the models loaded, and walks from the spawn. Every command pattern froze at the
+same spot, overlapping the synthetic `PUSHSTEP` crate by about one unit. From the next command on, the stuck check
+saw the player inside the crate and refused every move.
+
+**Cause**: the crate is `SOLID_BBOX` with a studio model lacking `STUDIO_TRACE_HITBOX`, so its physent has neither
+a brush nor a studio model. `csrs-world`'s `PM_PlayerTrace` skipped such physents, while `PM_TestPlayerPosition`
+tested them as boxes. The player walked into the box, and the next position test found them stuck. C traces the
+box (`pm_trace.c:396-401`). Task 4 part 1 had this right. Part 2 "fixed" it to the skip, citing lines that contain
+no skip (4e item 18, now withdrawn). The C file is unchanged since its first commit, and the copies on disk are
+identical.
+
+**Why nothing caught it**: no recording has such a physent (C players are slide boxes, and CS's bounding-box
+entities do not reach movement), so `world_parity` and the movement corpus could not tell. The synthetic tests
+load no `.mdl` files, and the engine leaves out a physent whose model is not loaded, so the crate was never solid
+there. `dust2_walk` loads the models.
+
+**Fix**: one branch in `crates/csrs-world/src/pm.rs` (the box, at the entity's origin). The crate test
+`a_physent_without_any_model_is_a_box_to_traces_and_position_tests` now asserts the hit. `dust2_walk` checks that
+the player never ends a frame inside a crate, steps onto it (z −76, the crate top plus the hull) and gets past it,
+with one command per frame and with the browser's three per 50 ms. **With the old line restored, it fails** (70 frames
+inside a crate).
+
+**Re-checked after the fix**:
+- `world_parity --session`: 483,034 queries, 0 different, 0 deferred, unchanged on all five maps;
+- the movement corpus on i686: 21,346 of 21,346 per call, and 21,337 of 21,337 chained;
+- the synthetic game on three targets: identical per-tick hashes, and the summary is unchanged by the fix (no
+  physent of that kind meets the scripted player there);
+- the browser walk (demo8, above).
+
+**A divergence noted, not changed**: the engine passes the simulation time as the movement code's
+`Sys_FloatTime`, where C passes real time. Only the stuck check's 0.1 s rate limit reads it. This is inferred to be
+harmless, but it is not measured; it is left for M2's timing work.
+
+### 5c-13. Checks [verified, ran]
+
+- Workspace tests: 373 passed, 0 failed, 1 ignored (`dust2_walk` skips without `GAME_DATA`; it passed with it).
+  Tests of the touched crates on i686: 225 passed. `wasm32-unknown-unknown`
+  builds of the engine, game, world, protocol, probe and WebSocket crates (14 crates, `scripts/wasm-check.sh`).
+- `experiments/synth-run`: x86_64, i686 and wasm32 equal on all 3,001 tick hashes. The summary now also prints the
+  child-order violations (0). Its README had been stale since part 6 and is updated (counts unchanged by parts 8-12).
+- Sign-on comparison: 0 differences on `cap1` and `cap2` (5c-8). `world_parity` and the movement corpus as in 5c-12.
+- Clippy clean: host, i686, fuzz and `experiments/synth-run`.
+- Fuzz `net_server` on the final code: 28,500 runs in 682 s (two forks, capped at 4 GB), 0 crashes, OOMs or timeouts;
+  corpus 1,091 (`private/s4/fuzz-net-server-final.log`). Far fewer runs than 5c-5's 104,212 in 601 s, because each input
+  now does the whole sign-on with the headless probe (delta tables, resource list, baselines) before its own datagrams.
+  The target (rewritten for this part) then mixes stranger and client datagrams, arbitrary bytes inside the client's
+  netchan (reaching `clc_move`/`clc_delta`, the frame history, consistency answers and `setinfo`), honest frames and
+  clock jumps. Invariants: no panic, bounded output per frame, a computable state hash, and server datagrams the
+  probe's netchan handles without panicking.
+- **A flaky test fixed**: `csrs-capture`'s proxy test assumed the two directions' records arrive in a fixed order.
+  Each direction is pumped by its own thread, which forwards before it records, so only the order within a
+  direction is fixed. The test now checks per direction. The race dates from S3 task 1 and showed once here.
+- `scripts/fuzz.sh` takes `FUZZ_MEM` (a docker memory cap). This session's first fuzz attempt (four forks beside
+  an i686 build) ended in a WSL VM restart; the inferred cause is the Windows host's commit limit. Heavy jobs now run
+  one at a time and capped.
+
+### 5c-14. Open after task 5c (for review)
+
+- Retained as the user asked: the 11 unexplained random draws per joining fake player (5c-4), and the move types no
+  recording contains (5c-6).
+- Same-bounds consistency checks need `Mod_GetStudioBounds` (animation): reported and left unchecked, where C would
+  stop with an error. The challenge is checked against the source only (5c-5).
+- The sign-on was compared against C captures with a mimic game; the 5c plan also mentioned a C-engine-plus-thin
+  oracle for whole frames. Frames are covered instead by the strict capture decode and the probe test, not by a
+  C-side frame comparison. Task 6 (ReGameDLL through `csrs-gamedll`) makes the frame comparison possible against the
+  same game.
+- The synthetic game does not check that a spawn spot is free (neither does C's engine; the game does that).
+- No weapon data (the synthetic game predicts no weapons) and no Counter-Strike rules: those are task 6 onward.
