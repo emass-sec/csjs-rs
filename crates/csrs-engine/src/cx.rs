@@ -6,7 +6,7 @@
 
 use csrs_game::context::Rec;
 use csrs_game::{
-    ClientId, Context, Dest, EngineError, EntFlags, EntityId, EntityStore, HullKind, ModelIndex, MoveWorld, MsgArg, MsgSize, Query, Record, SetKind, SoundIndex, StrId, TraceOptions, TraceResult, UserMsgId, Vec3,
+    ClientId, Context, CvarView, Dest, EngineError, EntFlags, EntityId, EntityStore, HullKind, ModelIndex, MoveWorld, MsgArg, MsgSize, Query, Record, SetKind, SoundIndex, StrId, TraceOptions, TraceResult, UserMsgId, Vec3,
     VisSet, Visibility,
 };
 use csrs_world::ModelRef;
@@ -92,7 +92,7 @@ macro_rules! query_impl {
                 self.e.settings.max_clients
             }
             fn string(&self, s: StrId) -> &str {
-                self.e.strings.get(s)
+                self.e.store.string(s)
             }
             fn point_contents(&self, p: Vec3) -> i32 {
                 match self.e.world.as_ref() {
@@ -110,6 +110,9 @@ macro_rules! query_impl {
             }
             fn check_visibility(&mut self, e: EntityId, set: Option<&VisSet>) -> Visibility {
                 check_visibility(self.e, e, set)
+            }
+            fn map_name(&self) -> &str {
+                &self.e.map_name
             }
             fn model_index(&self, path: &str) -> Option<ModelIndex> {
                 self.e.models.iter().position(|m| m.eq_ignore_ascii_case(path)).filter(|&i| i > 0).map(|i| ModelIndex(i as u16))
@@ -131,6 +134,13 @@ macro_rules! query_impl {
             }
             fn userinfo(&self, c: ClientId, key: &str) -> String {
                 self.e.clients.get(usize::from(c.0)).map(|cl| crate::info::value_for_key(&cl.net.userinfo, key).to_owned()).unwrap_or_default()
+            }
+            fn cvar(&self, name: &str) -> Option<CvarView> {
+                self.e.cvars.find(name).map(|v| CvarView { string: v.string.clone(), value: v.value, flags: v.flags })
+            }
+            fn decal_index(&self, name: &str) -> Option<u16> {
+                // `pfnDecalIndex` (`sv_game.c:2432-2444`): a case-insensitive search from index 1.
+                self.e.decals.iter().position(|d| d.eq_ignore_ascii_case(name)).map(|i| i as u16 + 1)
             }
         }
     };
@@ -161,7 +171,7 @@ impl<S: EntityStore> core::fmt::Debug for NetCx<'_, S> {
 fn find<S: EntityStore>(e: &Engine<S>, after: Option<EntityId>, name: &str, field: fn(&S::Rec) -> StrId) -> Option<EntityId> {
     // `FindEntityByString` walks slots from after's index + 1 (`sv_game.c`): a stale `after` keeps its place.
     let start = after.map_or(0, |a| usize::from(a.index()) + 1);
-    (start..e.num_entities).filter(|&i| e.in_use(i)).find(|&i| e.strings.get(field(e.rec(i))) == name).map(|i| e.id_of(i))
+    (start..e.num_entities).filter(|&i| e.in_use(i)).find(|&i| e.store.string(field(e.rec(i))) == name).map(|i| e.id_of(i))
 }
 
 /// `pfnCheckVisibility`: `SV_IsValidEdict`, then the beam upcast (`sv_game.c:4310-4319`), then the leaf test with
@@ -230,7 +240,7 @@ impl<S: EntityStore> Context for Cx<'_, S> {
         if mi == ModelIndex::WORLD {
             return Ok(());
         }
-        let s = self.e.strings.alloc(name);
+        let s = self.e.store.alloc_string(name);
         let r = self.e.rec_mut(i);
         r.set_model_name(s);
         r.set_modelindex(mi);
@@ -249,7 +259,7 @@ impl<S: EntityStore> Context for Cx<'_, S> {
     }
 
     fn alloc_string(&mut self, s: &str) -> StrId {
-        self.e.strings.alloc(s)
+        self.e.store.alloc_string(s)
     }
 
     fn trace_line(&mut self, from: Vec3, to: Vec3, o: TraceOptions) -> TraceResult {
@@ -379,6 +389,10 @@ impl<S: EntityStore> Context for Cx<'_, S> {
         self.e.apply_physics_cvars();
     }
 
+    fn cvar_set_float(&mut self, name: &str, value: f32) {
+        self.cvar_set(name, &crate::cvar::format_value(value));
+    }
+
     fn set_client_key_value(&mut self, c: ClientId, key: &str, value: &str) {
         // `pfnSetClientKeyValue` (`sv_game.c:3880-3910`): only a connected client, only a real change; the
         // userinfo then goes to everyone at the next frame.
@@ -458,6 +472,9 @@ impl<S: EntityStore> Context for Cx<'_, S> {
 
     fn log(&mut self, msg: &str) {
         self.e.messages.push(msg.to_owned());
+    }
+    fn load_file(&mut self, path: &str) -> Option<Vec<u8>> {
+        self.e.resources.load(path)
     }
 }
 

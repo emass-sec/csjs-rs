@@ -296,7 +296,7 @@ impl<S: EntityStore> Engine<S> {
         let name = value_for_key(&self.clients[ci].net.userinfo, "name").to_owned();
         self.clients[ci].name = name.clone();
         if self.in_use(i) {
-            let s = self.strings.alloc(&name);
+            let s = self.store.alloc_string(&name);
             self.rec_mut(i).set_netname(s);
         }
     }
@@ -347,7 +347,7 @@ impl<S: EntityStore> Engine<S> {
             let banner = format!("\n^3BUILD {} SERVER (0 CRC)\nServer #{}\n", self.settings.build_number, self.spawncount);
             svc::write(w, t, &Svc::Print(Text::new(banner.as_bytes())));
         }
-        let title = self.strings.get(self.rec(0).message()).to_owned();
+        let title = self.store.string(self.rec(0).message()).to_owned();
         let d = ServerData {
             protocol: csrs_signon::oob::PROTOCOL_VERSION,
             spawncount: self.spawncount,
@@ -630,8 +630,10 @@ impl<S: EntityStore> Engine<S> {
     }
 
     /// `SV_CreateResourceList` (`sv_init.c:376-430`): generic files, sounds (sentences once, as `!`), models (with
-    /// their precache flags; inline models have no size), decals (none: a dedicated server's decal list stays
-    /// empty), events. Sizes are the files' sizes, -1 when missing (`FS_FileSize`).
+    /// their precache flags; inline models have no size), decals (none: the loop at `sv_init.c:422` starts at index 0
+    /// and stops at the first empty name, and decal names are kept from index 1, `host.c:555-568`, so it never adds
+    /// one, although the list holds the `decals.wad` names), events. Sizes are the files' sizes, -1 when missing
+    /// (`FS_FileSize`).
     pub(crate) fn create_resource_list(&mut self) {
         let mut out = Vec::new();
         let size = |e: &Self, p: &str| e.resources.size(p).map_or(-1, |n| n as i32);

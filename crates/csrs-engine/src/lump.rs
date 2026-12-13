@@ -131,7 +131,7 @@ where
             // No class: the slot stays allocated and empty, as in C (`SV_ParseEdict` returns false).
             continue;
         };
-        let cls = e.strings.alloc(&classname);
+        let cls = e.store.alloc_string(&classname);
         e.rec_mut(i).set_classname(cls);
         let known = e.event(game, "dll.create", Some(i), |g, cx| {
             let id = cx.e.id_of(i);

@@ -72,12 +72,22 @@ impl DirResources {
     }
 
     fn find(&self, path: &str) -> Option<PathBuf> {
-        let path = path.replace('\\', "/");
-        if path.is_empty() || path.starts_with('/') || path.contains(':') || path.split('/').any(|c| c == ".." || c == ".") {
-            return None;
-        }
+        let path = game_path(path)?;
         SEARCH.iter().find_map(|s| resolve(&self.root.join(s), &path))
     }
+
+    /// The file in every search directory that has it, in search order.
+    fn find_all(&self, path: &str) -> Vec<PathBuf> {
+        let Some(path) = game_path(path) else { return Vec::new() };
+        SEARCH.iter().filter_map(|s| resolve(&self.root.join(s), &path)).collect()
+    }
+}
+
+/// A game path with `/` separators, or `None` for one that could leave the root.
+fn game_path(path: &str) -> Option<String> {
+    let path = path.replace('\\', "/");
+    let bad = path.is_empty() || path.starts_with('/') || path.contains(':') || path.split('/').any(|c| c == ".." || c == ".");
+    (!bad).then_some(path)
 }
 
 /// `base/path`, exact or ignoring case per component.
@@ -153,6 +163,9 @@ impl Resources for DirResources {
     }
     fn describe(&self) -> String {
         "game data directory (cstrike, then valve)".into()
+    }
+    fn load_all(&self, path: &str) -> Vec<Vec<u8>> {
+        self.find_all(path).into_iter().filter_map(|p| std::fs::read(p).ok()).collect()
     }
 }
 

@@ -713,3 +713,35 @@ on `rng-dust2-bots`, `rng-dust2-bots-v3cond`, `rng-oilrig-bots-v3cond` and `e2e/
 `rng_trace`, `rng_oracle` (seven call logs), `pm_time_source` (every `e2e/s05/out/*/pmove-v2.bin`),
 `verify_capture --resources` and `studio_bounds` on the S3 captures, `cmd_replay` on both captures,
 `experiments/synth-run`, Miri (nightly in `csrs-miri`) on the studio tests.
+
+## Read and run in session 23 (S4 task 6b), 2026-12-12 and 2026-12-13
+
+Engine source (`~/code/csjs/game/engine/`, read-only):
+- `engine/server/sv_game.c`: `SV_PEntityOfEntIndex` `:42-61` (slots 72 and 158), `SV_AllocPrivateData` `:1076-1120`,
+  `SV_FindEntityByString` `:1467` (its fields table), `pfnDecalIndex` `:2438-2440`, `pfnGetInfoKeyBuffer`
+  `:3857-3874`, `SV_ParseEdict` `:4897-4960` (the `classname` `KeyValue` before the class, the `custom` fallback),
+  the map name `:5138-5140`.
+- `engine/server/sv_init.c`: `SV_CreateResourceList` `:376-430` (the decal loop `:422`), `SV_ShutdownGame`
+  `:761-764`, `deathmatch` `:811-812`, the globals at spawn `:1006-1008`; `engine/server/sv_save.c:2100`, `:2140`
+  (`ResetGlobalState` callers); `engine/server/sv_main.c:25`, `:43`, `:78`, `:946` (`sv_aim`, `sv_clienttrace`,
+  `skill`, `sv_alltalk`); `engine/server/sv_pmove.c:440-470` (`SV_InitClientMove`, hull bounds).
+- `engine/common/cvar.c:498-556` (`Cvar_RegisterVariable`); `engine/common/common.c:595-613` (`COM_LoadFileForMe`);
+  `engine/common/host.c:555-568` (decal names from index 1); `public/crtlib.c:25-45` (`Q_memfgets`);
+  `public/xash3d_mathlib.h:373-401` (`AngleVectors`).
+
+ReGameDLL (`~/code/csjs/game/cs16-client/3rdparty/ReGameDLL_CS/regamedll/`, read-only):
+- `CMakeLists.txt:380-388` (compile definitions, `USE_QSTRING`); `dlls/qstring.h:34-41`, `:64`, `:76-98`.
+- `dlls/h_export.cpp:10` (`GiveFnptrsToDll`); `public/FileSystem.cpp:34` (`FileSystem_Init`); `g_pFileSystem` users
+  `dlls/hostage/hostage.cpp`, `dlls/bot/cs_bot_chatter.cpp`.
+- `dlls/game.cpp:18`, `:43-44` (camera cvars), `:266-275` (`CVAR_GET_POINTER` at `GameInit`); `dlls/gamerules.cpp:140-142`;
+  `dlls/gamerules.h:820-830`; `dlls/multiplay_gamerules.cpp:366-372` (constructor), `:2399-2470`, `:2562-2575` (`Think`);
+  `dlls/tutor.cpp:53-95` (`MonitorTutorStatus`); `dlls/client.cpp:3965-3994` (`StartFrame`); `dlls/cbase.cpp:57-63`,
+  `:1612-1617` (`NEW_DLL_FUNCTIONS`, `OnGameShutdown`).
+
+Repo inputs: `e2e/s05/out/calllog-dust2-v3/calllog.jsonl` (the C reference log), `e2e/s05/scenario.sh:90` (its
+server command line), `target/refs/regamedll-x87/cs_server.so` (built by `scripts/build-ref.sh`).
+
+Run: `csrs-gamedll` tests (native, i686, Miri in four modes), `tests/map_load.rs` (M1, output in
+`target/gamedll-m1/`), the workspace tests, Clippy, `scripts/wasm-check.sh` with 15 crates, `experiments/synth-run`
+(and the same run on `85d4738` in a scratch worktree, since removed), `cmd_replay` on both S3 captures, hygiene.
+No web sources were used.

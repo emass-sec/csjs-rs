@@ -1555,3 +1555,157 @@ failed fetch, and walked: the server's once-a-second samples show 2,130 units of
 as in 5c's demo8. The capture (1,281 records) decodes strictly in both directions, "mismatches: none": 3 full and
 531 delta packet-entity frames, 14 light styles, 1 `setangle`. No client console errors.
 
+
+### 6b-1. `csrs-gamedll`: what was built [verified, code and tests]
+
+The adapter that lets the Rust engine host the original ReGameDLL (`cs_server.so`, i686) through the native
+`EntityStore` and `Game` traits. The engine still does not depend on `csrs-abi` (`cargo tree -p csrs-engine` has no
+`csrs-abi`); `unsafe` is only here and in `csrs-abi` among the S4 crates (`csrs-game`, `csrs-engine`,
+`csrs-game-synth`, `csrs-pmove-world`, `csrs-host` keep `#![forbid(unsafe_code)]`).
+
+| Module | Job |
+|---|---|
+| `store` | `CEdictStore`: `max_edicts` × `edict_t` (i386 layout) in one zeroed allocation; `CEdict` wraps each record in an `UnsafeCell`. Implements `EntityStore` and `Record` field by field (`string_t` ↔ `StrId`, edict pointers ↔ `Option<EntityId>` through the region, model indexes, flags). The string arena sits next to the edicts (D24). The slot hooks run the game's `OnFreeEntPrivateData` inside a free and its `SetAbsBox` inside a relink, nested, context withdrawn |
+| `region` | the edict block's address range: pointer → index by address arithmetic only (rule 2), serial and `free` read from the C record, the pointer of a handle only while its serial matches |
+| `cmem` | C-visible memory the adapter owns: private data (`PvAllocEntPrivateData`), lent files (`LoadFileForMe`, NUL-terminated), fixed blocks (`sv.name`), and the readable spans of the library's own segments, so a `string_t` that points into `.rodata` (a `MAKE_STRING` literal) reads as text |
+| `library` | `dlopen` (`RTLD_NOW`) of the i686 library, `dlsym` of the exports and of class names, `dl_iterate_phdr` for its readable `PT_LOAD` segments; never closed. On other targets opening reports `WrongTarget` |
+| `adapter` | the C-visible engine state: `globalvars_t`, `playermove_t`, `cvar_t` links (the game's own structs, or ours for engine cvars) synced before every call into C, info buffers (`localinfo`, `serverinfo`), argv for `CheckParm`, the open message |
+| `engfuncs` | the 159-slot `enginefuncs_t` in census order: 62 implemented, 97 stubs that report themselves (`unsupported`, counted) and return zero. Every trampoline catches panics. `AlertMessage` is variadic: a 12-instruction `global_asm!` entry forwards the `va_list` to `vsnprintf` (x86 only) |
+| `game` | `CGame`: `Game<C>` for any context over a `CEdictStore`. Map load as `SV_ParseEdict` does it (the `KeyValue` of `classname` before the class exists, then the class function by `dlsym`, else the `custom` export, else free), `ServerActivate` with C's count, `StartFrame`, `Think`, `Touch` (trace globals from the contact), `Blocked`, `ServerDeactivate`, `GameShutdown` |
+| `active`, `report` | the published context (rules 4 and 5); the call log (depth, name, edict, argument, answer), counters per slot, notes |
+
+Changes in the native crates for it: the string pool moved from the engine into the store (`csrs-game`
+`strings.rs`; `EntityStore::alloc_string`/`string`/`clear_strings`), so a C store's `StrId` can be the `string_t`
+itself (D24); store hooks `slot_init`, `slot_free` and `link_abs_box`; context additions (`cvar` views,
+`cvar_set_float`, `load_file`, `decal_index`, `map_name`); `Game::map_start` (`ResetGlobalState`); the engine's
+decal list from `decals.wad` (225 names; `{shot1` = 181 as in C); `colormap` and `scale` cleared on free; four engine
+cvars (6b-5).
+
+**Soundness rules** (`csrs-gamedll/src/lib.rs`): (1) pointers given to C come from raw allocation bases, never from
+references; (2) pointers from C are checked by address only, never dereferenced to find out what they are; (3) no Rust
+reference into edict memory while C runs; (4) the context is published only for a call into C and withdrawn during
+hooks (a call from a hook into the engine is refused and counted, not executed against a context that is borrowed);
+(5) `catch_unwind` in every trampoline; (6) one thread, one library per process.
+
+### 6b-2. The boundary under Miri, with a C-shaped stand-in [verified, ran]
+
+`tests/boundary.rs`: a stand-in library written like C (raw tables, `extern "C"`, integer `string_t` arithmetic)
+loads a small testkit map through the real engine. It checks the nested paths (`CreateNamedEntity` →
+`PvAllocEntPrivateData`; `RemoveEntity` → `OnFreeEntPrivateData`; `SetOrigin` → `SetAbsBox`), a call from a hook
+refused and counted (`AllocString` from `SetAbsBox`, slot 67), a `string_t` into the stand-in's own data, cvar
+links following `CVarSetFloat`, the info buffer, `ServerActivate`'s count, a second game refused on the same thread,
+and that deactivation frees every private block through the game. Stand-in failures are recorded, not panicked,
+because a panic cannot leave an `extern "C"` function.
+
+| Run | Result |
+|---|---|
+| native x86_64 and i686 | 10 unit tests + the boundary test pass |
+| Miri (`experiments/miri/run.sh`, now including `csrs-gamedll`): default (Stacked Borrows), `-Zmiri-strict-provenance`, `-Zmiri-tree-borrows`, both | 10 + 1 pass in each; no undefined behaviour, no warning |
+| the kept 5a regression case | reported as undefined behaviour under Stacked Borrows, as required. Not under Tree Borrows, which accepts the pattern [inferred why]; `run.sh` failed in that mode before and now shows it without failing (`experiments/miri/README.md`) |
+
+The stand-in derives each `STRING()` pointer from the allocation it names (the engine's arena or its own block),
+which is where C's address arithmetic lands, so strict provenance checks the adapter rather than the stand-in.
+
+On a 64-bit host a `string_t` (32-bit offset) reaches only ±2 GiB around the arena: the stand-in's literals had to
+live in a heap block next to it, not in the test binary's statics. On i686, the real target, every address is
+reachable. This limits only host-side tests.
+
+### 6b-3. M1: the real ReGameDLL loads `de_dust2` under the Rust engine [verified, ran]
+
+`tests/map_load.rs` (i686; `CSRS_GAMEDLL=target/refs/regamedll-x87/cs_server.so`, `GAME_DATA`): `CGame::open`,
+`Engine::new` with four clients and `max_edicts` from the game folder (1800, `liblist.gam`), `init`, the reference server's command line
+(`+mp_freezetime 0 +mp_roundtime 9 +mp_timelimit 0 +mp_limitteams 0 +mp_autoteambalance 0 +sv_cheats 0`,
+`e2e/s05/scenario.sh:90`, applied after `GameInit` as Xash does), `load_map("de_dust2")`. The log is compared with the
+C reference `e2e/s05/out/calllog-dust2-v3/calllog.jsonl` (x87 library, SSE2 engine) through `ServerActivate` and
+the eight settle frames, up to C's first `CreateBaseline`.
+
+| Measured | Result |
+|---|---|
+| Calls, in order and at the same nesting depth | **6,271 of 6,271** |
+| Edicts (`index.serial`) of the calls that name one | **893 of 893** |
+| Arguments (class names, models, sounds, cvars, `key=value` pairs, strings, message destinations and every written argument, random-draw bounds, private-data sizes) | **5,955 of 5,955** |
+| Answers (precache indexes, message ids, decal indexes, cvar values, the entity `CreateNamedEntity` made, file lengths or `null`) | **817 of 817** |
+| Unsupported slots called, refused calls, bad arguments, panics, unresolved strings | 0 |
+| Teardown: `ServerDeactivate`, frees, `GameShutdown` | 89 private blocks before, 0 after, 89 `OnFreeEntPrivateData` |
+| Coverage | **62 of 159** slots implemented, 42 called during the load; 5 called slots are partial (below) |
+
+Allowed differences, each named in the test:
+- C calls `ResetGlobalState` twice in a row before the map; the adapter once (the cause in C was not determined;
+  `SV_ShutdownGame` and the save code are the callers). Repeats are folded.
+- One `ForceCam` message in the first `StartFrame`, sent by our run and not by C's: ReGameDLL compares three members
+  its constructor never sets (`m_flForceCameraValue`, `m_flForceChaseCamValue`, `m_flFadeToBlackValue`,
+  `gamerules.h:826-828`, compared at `multiplay_gamerules.cpp:2415-2417`, constructor `:366`, plain `operator new`).
+  Whether it is sent depends on what `malloc` returned. Its three bytes are the same zeros C would send.
+- Random results are not compared (C seeds from the clock); their bounds are, for all 4,066 draws.
+
+### 6b-4. Partial slots and limits (carried to 6c unless noted) [verified, code]
+
+| Item | State |
+|---|---|
+| `ServerCommand`, `ServerExecute` | no command buffer: the texts (`exec game_init.cfg`, `exec game.cfg`) are kept, not run. The game data has no `.cfg` file; whether the reference image's own game folder had one was not checked. Every cvar value the game read during the load equals C's, so a `.cfg` there, if any, changed nothing the load read [inferred] |
+| `AddServerCommand` | recorded, no console |
+| `DeltaAddEncoder` | recorded; the engine's delta writer does not call the game's encoders yet. Needed for 6c (players and entities on the wire) |
+| `SetKeyValue` on serverinfo | kept in the adapter (`\pmove\1.0`), not forwarded to the engine's serverinfo |
+| `GetInfoKeyBuffer` for a client | empty buffer (no userinfo in the adapter yet) |
+| `MSG_SPEC` messages | dropped and counted |
+| `PlayerMove`, client events, `CreateBaseline` through C | 6c |
+| `g_pFileSystem` | ReGameDLL's `FileSystem_Init` cannot load `filesystem_stdio.so` and prints so; the pointer stays null. Only `hostage.cpp` and `cs_bot_chatter.cpp` use it, not reached on `de_dust2`. Hostage maps and bot chatter will need an answer |
+| `force_retouch` and other globals the game writes | not read back into the engine yet |
+| Cvar sync | every link synced before every call into C (linear); a generation counter is the obvious fix |
+| `CVarGetPointer` flags | the documented flags only; C's include Xash's internal bits (`270336` for `skill`) |
+| `AngleVectors`/`MakeVectors` | double `sin`/`cos` of the float radians, as the engine does; equal to C where the platform `libm` is |
+| One library per process | not enforced across threads (one game per thread is) |
+
+### 6b-5. Found on the way [verified]
+
+- **Four engine cvars were missing** from the native engine: `sv_aim`, `sv_clienttrace`, `skill` (`sv_main.c:25`,
+  `:43`, `:78`) and `sv_alltalk` (`sv_main.c:946`). ReGameDLL fetches their pointers at `GameInit` and dereferences
+  `sv_clienttrace`'s at the first `Think` without a check (`multiplay_gamerules.cpp:2404`): the first M1 run crashed
+  there. Added with C's defaults and flags; no state hash includes cvars, and the synthetic run's hashes are
+  unchanged.
+- **ReGameDLL reads uninitialized members** of its rules object (the `ForceCam` difference above). A latent defect
+  of the reference; harmless here (no clients during the settle frames).
+- **A wrong reason in a comment**: `create_resource_list` said a dedicated server's decal list stays empty. The list
+  holds 225 names; C's loop (`sv_init.c:422`) starts at index 0, which is always empty because names are kept from
+  index 1 (`host.c:555-568`), so it adds no decal. The code was right; the comment is corrected.
+- **The `synth-run` README was stale**: 170 entities and 17,820 touches now, against 17,900 recorded after 5c. Not
+  from this task: the committed `85d4738`, built in a scratch worktree, gives identical tick hashes. Nor from the D23
+  spawn fix, whose commit measured identical hashes before and after. So from 6a, most likely through the engine's
+  own draws added there (the qport at start, the salts at map load), which shift the numbers the synthetic game
+  draws [inferred, not traced]. The README is updated.
+- `USE_QSTRING` (the open question in `game-interface.md` §11): defined (`regamedll/CMakeLists.txt:386`); on 32-bit
+  `string_t` is an unsigned offset from `pStringBase` and `MAKE_STRING` a pointer difference (`dlls/qstring.h:34-41`, `:76-89`).
+  M1 reads every such class name correctly.
+
+### 6b-6. Checks [verified, ran]
+
+- Workspace (native, with game data): 405 passed, 0 failed, 1 ignored (394 before plus the 11 new tests).
+- `csrs-gamedll` on i686: 10 unit, boundary, M1; Miri (four modes): 10 unit and boundary.
+- Clippy clean: host workspace, i686 (`csrs-gamedll` added to `scripts/clippy.sh`), fuzz targets.
+- `wasm32-unknown-unknown` builds: 15 crates (text, bsp, world, math, pmove-world, game, game-synth, engine, bitio,
+  delta, msg, netchan, signon, probe, ws).
+- `experiments/synth-run`: three targets equal on 3,001 tick hashes; identical to `85d4738`.
+- `cmd_replay`: equal on `cap1` and `cap2`.
+- Hygiene: clean.
+- **Not run: the browser join** (`e2e/s4/browser.sh`). Its guard needs 8,000 MB of host free commit: 7.8 GB were free when
+  the rebuilt binaries were ready, 5.9 GB at the last check before the commit. This task changed the engine's string handling, so the rerun
+  matters; the native network path is covered meanwhile by the headless probe tests (sign-on and snapshots through
+  S3's client code) in the workspace run.
+
+Commands:
+```
+MOUNT="src=<game-data>,dst=/data,readonly" ENV=GAME_DATA=/data scripts/cargo.sh test --workspace
+docker run ... -e CSRS_GAMEDLL=/src/target/refs/regamedll-x87/cs_server.so -e GAME_DATA=/data csrs-rust-i686 \
+  cargo test -p csrs-gamedll --target i686-unknown-linux-gnu     # CSRS_GAMEDLL_TRACE=1 streams the log to stderr
+experiments/miri/run.sh       # and with MIRIFLAGS=-Zmiri-strict-provenance, -Zmiri-tree-borrows, or both
+```
+M1 writes `target/gamedll-m1/` (both sequences, the per-function field table, the coverage table, notes).
+
+### 6b-7. Open after 6b (for review)
+
+- The independent architectural and memory-safety review you asked for at this point.
+- The browser join rerun, when memory allows.
+- D24 (the string pool in the store, `StrId` = `string_t`) is proposed, not decided.
+- 6c: `PlayerMove` through ReGameDLL's `PM_Move`, client connection events, baselines and delta encoders through the
+  game, the browser join of ReGameDLL (M2). Carried: the nested `StartFrame` → `pfnRunPlayerMove` path, fake
+  client drop, `ResetGlobalState`×2.

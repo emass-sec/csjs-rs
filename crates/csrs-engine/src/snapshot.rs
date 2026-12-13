@@ -228,7 +228,7 @@ impl<S: EntityStore> Engine<S> {
             let classname = |n: i32| {
                 let i = n as usize;
                 if self.in_use(i) {
-                    self.strings.get(self.rec(i).classname()).as_bytes().to_vec()
+                    self.store.string(self.rec(i).classname()).as_bytes().to_vec()
                 } else {
                     Vec::new()
                 }

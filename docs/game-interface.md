@@ -664,7 +664,7 @@ does not depend on `csrs-abi`).
 |---|---|
 | `EntityStore` | `CEdictStore`: `max_edicts` × `edict_t` in one fixed allocation (i386 layout from `csrs-abi`). Accessors read and write `entvars_t` fields in place. `EntityId` ↔ `edict_t *` by index arithmetic. `edict_t.serialnumber` and `free` mirror the engine's slot, written at alloc and free |
 | `EntityId` in fields (`owner`, …) | edict pointers; read as the slot with its current serial (section 6) |
-| `StrId` | `string_t`, an offset from `pStringBase`. The engine's string pool lives in memory the adapter can address. `MAKE_STRING` offsets into the game's own data also work, because only the adapter turns them into text [inferred; ReGameDLL is built with `USE_QSTRING`, which needs checking in task 6] |
+| `StrId` | `string_t`, an offset from `pStringBase` (D24, proposed): the store keeps the string pool in an arena that `pStringBase` points at, and a `StrId` is the offset itself. `MAKE_STRING` offsets into the game's own data also work, because only the adapter turns them into text, through the library's readable segments [verified in task 6b: ReGameDLL defines `USE_QSTRING` (`regamedll/CMakeLists.txt:386`), which on 32-bit makes `string_t` an unsigned offset and `MAKE_STRING` a pointer difference (`dlls/qstring.h:34-41`, `:76-89`); M1 reads every such name] |
 | `Game` events | calls through `DLL_FUNCTIONS`/`NEW_DLL_FUNCTIONS`, each wrapped in the scoped-context pattern of the spike |
 | `create(class)` | `dlsym` of the class name in `cs_server.so`, then `PvAllocEntPrivateData` from inside the class function (3.3) |
 | hook data: `AbsBoxRule` | not used: the C `SetAbsBox` is called on every relink, nested, context withdrawn |
@@ -677,7 +677,7 @@ does not depend on `csrs-abi`).
 | `send(dest, msg, payload)` | `MessageBegin`, the 8 `Write*` and `MessageEnd` collected into one payload, then one call |
 | `studio(m)` | `GetModelPtr`: the raw `.mdl` bytes kept alive at a stable address, because ReGameDLL reads them directly (`BUILD-PLAN.md` S4 risks) |
 | `player_move` | `playermove_t` in adapter memory (325,072 bytes on i386), filled from the engine's `PlayerMove`. Its callbacks are trampolines into the engine's `PmWorld`; ReGameDLL's own `PM_Move` runs, and the result is copied back |
-| unused slots | the 82 never-called `enginefuncs_t` slots (159 − 77) are logging stubs that fail loudly; coverage reported as "N of 159" (task 6) |
+| unused slots | logging stubs that fail loudly and return zero. Measured in 6b: **62 of 159** implemented, 42 of them called during M1's map load, 97 stubs (none called) |
 | index conversions, `IsCareerMatch` | answered inside the adapter, never reaching the engine |
 
 **Soundness rules for the adapter** (from the spike):
@@ -1132,3 +1132,10 @@ pushing, and a stop for review):
 explained and replayed (bots and real clients), the engine's own draws in C order with a regression test, the
 movement clock decided (simulation time; C's depends on machine uptime), same-bounds bounds ported and equal to the
 C client's on 52 models. Carried into 6b: the nested `StartFrame` → `pfnRunPlayerMove` call, and fake client drop.
+
+6b done 2026-12-13, stopped for the independent architectural and memory-safety review (`s4-results.md` 6b-1 to
+6b-7). `csrs-gamedll` hosts the real `cs_server.so`: **M1 passes** on `de_dust2` (6,271 of 6,271 calls in order and
+depth through `ServerActivate` and the settle frames; edicts 893/893, arguments 5,955/5,955, answers 817/817; two
+named differences: C's doubled `ResetGlobalState`, and one `ForceCam` message that ReGameDLL sends or not depending
+on uninitialized memory). Coverage **62 of 159**. The boundary code passes Miri (Stacked and Tree Borrows, with and
+without strict provenance) with a C-shaped stand-in. Still carried: the nested `StartFrame` → `pfnRunPlayerMove` call and fake client drop (6c).

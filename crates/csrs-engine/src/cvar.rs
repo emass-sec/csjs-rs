@@ -78,6 +78,13 @@ const ENGINE_CVARS: &[(&str, &str, i32)] = &[
     ("sv_downloadurl", "", FCVAR_PROTECTED),
     ("sv_cheats", "0", FCVAR_SERVER),
     ("sv_password", "", FCVAR_SERVER | FCVAR_PROTECTED),
+    // Read by a hosted game library through `CVarGetPointer` at `GameInit` (ReGameDLL `game.cpp:266-275`), which
+    // dereferences the pointers later without a check (`multiplay_gamerules.cpp:2404`): `sv_main.c:25`, `:43`, `:78`,
+    // and `sv_alltalk`, created by `Cvar_Get` at `sv_main.c:946`.
+    ("sv_aim", "1", FCVAR_ARCHIVE | FCVAR_SERVER),
+    ("sv_clienttrace", "1", FCVAR_SERVER),
+    ("skill", "1", 0),
+    ("sv_alltalk", "1", 0),
     ("hostname", "", FCVAR_PRINTABLEONLY),
     ("sv_userinfo_enable_penalty", "1", FCVAR_ARCHIVE),
     ("sv_userinfo_penalty_time", "0.3", FCVAR_ARCHIVE),

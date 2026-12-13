@@ -206,28 +206,6 @@ const ENTITY_WATER: &[&str] = &["player/pl_wade1.wav", "player/pl_wade2.wav", "p
 /// `CHAN_BODY`.
 const CHAN_BODY: i32 = 4;
 
-#[derive(Debug, Default)]
-pub(crate) struct Strings {
-    pool: Vec<String>,
-}
-
-impl Strings {
-    fn clear(&mut self) {
-        self.pool.clear();
-        self.pool.push(String::new());
-    }
-    pub(crate) fn alloc(&mut self, s: &str) -> StrId {
-        if s.is_empty() {
-            return StrId::EMPTY;
-        }
-        self.pool.push(s.to_owned());
-        StrId((self.pool.len() - 1) as u32)
-    }
-    pub(crate) fn get(&self, id: StrId) -> &str {
-        self.pool.get(id.0 as usize).map_or("", String::as_str)
-    }
-}
-
 pub struct Engine<S: EntityStore> {
     pub(crate) store: S,
     pub(crate) slots: Vec<Slot>,
@@ -236,7 +214,6 @@ pub struct Engine<S: EntityStore> {
     pub(crate) settings: Settings,
     pub(crate) world: Option<SvWorld>,
     pub(crate) map_name: String,
-    pub(crate) strings: Strings,
     /// `sv.model_precache`; index 0 is empty.
     pub(crate) models: Vec<String>,
     pub(crate) model_refs: Vec<Option<ModelRef>>,
@@ -281,6 +258,8 @@ pub struct Engine<S: EntityStore> {
     pub(crate) hulls: PlayerHulls,
     pub(crate) materials: Option<Vec<u8>>,
     pub(crate) resources: Box<dyn Resources>,
+    /// `host.draw_decals` from index 1 (`resources::decal_list`), built when the resources are set.
+    pub(crate) decals: Vec<String>,
     /// Studio models the host built in memory, found by name at precache (tests).
     pub(crate) preloaded: Vec<(String, csrs_world::studio::StudioModel)>,
     // ---- the network side (S4 task 5c) ----
@@ -362,8 +341,6 @@ impl std::error::Error for LoadError {}
 impl<S: EntityStore> Engine<S> {
     /// A server with no map. `seed` is the random generator's (decision G7).
     pub fn new(store: S, settings: Settings, seed: i32) -> Self {
-        let mut strings = Strings::default();
-        strings.clear();
         let clients = vec![Client::default(); usize::from(settings.max_clients)];
         let cvars = cvar::Cvars::from_settings(&settings);
         let mut e = Engine {
@@ -373,7 +350,6 @@ impl<S: EntityStore> Engine<S> {
             settings,
             world: None,
             map_name: String::new(),
-            strings,
             models: vec![String::new()],
             model_refs: vec![None],
             sounds: vec![String::new()],
@@ -407,6 +383,7 @@ impl<S: EntityStore> Engine<S> {
             hulls: DEFAULT_HULLS,
             materials: None,
             resources: Box::new(NoResources),
+            decals: Vec::new(),
             preloaded: Vec::new(),
             cvars,
             tables: None,
@@ -588,7 +565,7 @@ impl<S: EntityStore> Engine<S> {
         &self.rng
     }
     pub fn string(&self, s: StrId) -> &str {
-        self.strings.get(s)
+        self.store.string(s)
     }
     pub fn models(&self) -> &[String] {
         &self.models
@@ -634,6 +611,7 @@ impl<S: EntityStore> Engine<S> {
     /// root checks it first with [`validate_game_data`].
     pub fn set_resources(&mut self, r: Box<dyn Resources>) {
         self.materials = r.load("sound/materials.txt");
+        self.decals = resources::decal_list(r.as_ref());
         if self.materials.is_none() {
             self.messages.push("game data: sound/materials.txt is missing; every texture is concrete to player movement".into());
         }
@@ -669,7 +647,7 @@ impl<S: EntityStore> Engine<S> {
         i < self.num_entities && self.slots.get(i).is_some_and(|s| !s.free)
     }
     pub(crate) fn class_of(&self, i: usize) -> Option<String> {
-        let c = self.strings.get(self.rec(i).classname());
+        let c = self.store.string(self.rec(i).classname());
         (!c.is_empty()).then(|| c.to_owned())
     }
     pub(crate) fn note_world_error(&mut self, what: &str, e: &csrs_world::Error) {
@@ -749,6 +727,7 @@ impl<S: EntityStore> Engine<S> {
 
     /// `SV_InitEdict` (`sv_game.c:969-982`): the slot in use, its record cleared. The serial is kept.
     pub(crate) fn init_edict(&mut self, i: usize) {
+        self.store.slot_init(i, self.slots[i].serial);
         self.rec_mut(i).reset();
         self.slots[i].free = false;
     }
@@ -768,6 +747,10 @@ impl<S: EntityStore> Engine<S> {
         s.freetime = self.time as f32;
         s.serial = s.serial.wrapping_add(1);
         s.free = true;
+        let (serial, freetime) = (s.serial, s.freetime);
+        // `SV_FreePrivateData` comes here in C, before the fields are cleared: a C store runs the game's
+        // `OnFreeEntPrivateData` on the record as it was.
+        self.store.slot_free(i, serial, freetime);
         let r = self.store.get_mut(i).expect("slot without a record");
         r.set_solid(Solid::NOT);
         r.set_flags(EntFlags(0));
@@ -775,7 +758,9 @@ impl<S: EntityStore> Engine<S> {
         r.set_takedamage(0.0);
         r.set_modelindex(ModelIndex::NONE);
         r.set_nextthink(-1.0);
+        r.set_colormap(0);
         r.set_frame(0.0);
+        r.set_scale(0.0);
         r.set_gravity(0.0);
         r.set_skin(0);
         r.set_angles([0.0; 3]);
@@ -800,10 +785,16 @@ impl<S: EntityStore> Engine<S> {
         if i == 0 || !self.in_use(i) {
             return;
         }
-        let r = self.store.get_mut(i).expect("slot without a record");
-        let (lo, hi) = r.abs_box_rule().compute(r.solid(), r.origin(), r.angles(), r.mins(), r.maxs());
-        r.set_absmin(lo);
-        r.set_absmax(hi);
+        // `pfnSetAbsBox` (`sv_world.c:636`): the C game's own, nested, when the store holds C records; otherwise the
+        // record's rule.
+        if !self.store.link_abs_box(i) {
+            let r = self.store.get_mut(i).expect("slot without a record");
+            let (lo, hi) = r.abs_box_rule().compute(r.solid(), r.origin(), r.angles(), r.mins(), r.maxs());
+            r.set_absmin(lo);
+            r.set_absmax(hi);
+        }
+        let r = self.rec(i);
+        let (lo, hi) = (r.absmin(), r.absmax());
         // PVS leafs (`sv_world.c:638-659`): a FOLLOW entity with a valid aiment takes the aiment's state whole.
         let r = self.rec(i);
         let has_model = r.modelindex() != csrs_game::ModelIndex::NONE;
@@ -883,7 +874,6 @@ impl<S: EntityStore> Engine<S> {
         self.time = 1.0;
         self.frametime = 0.0;
         self.state = State::Loading;
-        self.strings.clear();
         self.models = vec![String::new(), format!("maps/{name}.bsp")];
         self.model_refs = vec![None, Some(ModelRef::Brush(0))];
         for i in 1..nsub {
@@ -926,13 +916,14 @@ impl<S: EntityStore> Engine<S> {
         if self.slots[0].free {
             self.init_edict(0);
         }
-        let world_name = self.strings.alloc(&self.models[1].clone());
+        let world_name = self.store.alloc_string(&self.models[1].clone());
         let r = self.rec_mut(0);
         r.set_model_name(world_name);
         r.set_modelindex(ModelIndex::WORLD);
         r.set_solid(Solid::BSP);
         r.set_movetype(MoveType::PUSH);
         self.globals_time = self.time;
+        self.event(game, "dll.ResetGlobalState", None, |g, cx| g.map_start(cx));
         lump::load_entities(self, game, &lump)?;
         let r = self.rec_mut(0);
         r.set_origin([0.0; 3]);
@@ -1003,6 +994,9 @@ impl<S: EntityStore> Engine<S> {
         self.deliver_freed(game);
         self.num_entities = usize::from(self.settings.max_clients) + 1;
         self.world = None;
+        // `Mem_EmptyPool( svgame.stringspool )` (`sv_init.c:705`): the map's strings go with it. Strings the game
+        // allocated before the first map (in `GameInit`) live until the first deactivation, as in C.
+        self.store.clear_strings();
     }
 
     /// One server frame with no commands.
@@ -1257,7 +1251,7 @@ impl<S: EntityStore> Engine<S> {
         cl.lastcmd = csrs_game::UserCmd::default();
         let name = cl.name.clone();
         self.init_edict(i);
-        let netname = self.strings.alloc(&name);
+        let netname = self.store.alloc_string(&name);
         let r = self.rec_mut(i);
         r.set_flags(EntFlags(0));
         r.set_netname(netname);

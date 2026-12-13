@@ -118,7 +118,7 @@ impl<S: EntityStore> Engine<S> {
                 let r = self.rec(i);
                 csrs_game::record::visit_fields(r, &mut NoStrings(&mut h));
                 for id in [r.classname(), r.targetname(), r.target(), r.model()] {
-                    h.str(self.strings.get(id));
+                    h.str(self.store.string(id));
                 }
                 match self.world.as_ref().and_then(|w| w.area.link_of(i as u32)) {
                     Some((node, list)) => {

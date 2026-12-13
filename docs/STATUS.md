@@ -1,8 +1,35 @@
 # STATUS (resume point)
 
-Updated: 2026-12-12, session 22 (**task 6 checkpoint 6a done, waiting for review before 6b**). **S4 in progress on
-`stage/s4` (D20, D21). S3 accepted and closed; `stage/s3` merged into `main` (fast-forward, `13ef58e`).** S1 and S2
-were closed and merged earlier (D18). Nothing pushed.
+Updated: 2026-12-13, session 23 (**task 6 checkpoint 6b done: stopped for the independent architectural and
+memory-safety review**). **S4 in progress on `stage/s4` (D20, D21, D23). S3 accepted and closed; `stage/s3` merged
+into `main` (fast-forward, `13ef58e`).** S1 and S2 were closed and merged earlier (D18). Nothing pushed.
+
+Session 23 (you accepted 6a and the S4-CF preliminary results (D23), asked for 6b up to the review stop; details in
+`docs/s4-results.md` 6b-1 to 6b-7):
+- **`csrs-gamedll`** hosts the real `cs_server.so` (i686) under the Rust engine: `CEdictStore` (C-layout edicts in
+  one allocation, `UnsafeCell` records, region checks by address), the string arena in the store (**D24, proposed**),
+  C-visible memory for private data, lent files and the library's own segments, `dlopen`/`dlsym`, the census-ordered
+  `enginefuncs_t` (62 of 159 implemented, 97 reporting stubs), `catch_unwind` trampolines, nested `SetAbsBox` and
+  `OnFreeEntPrivateData` with the context withdrawn, `GameShutdown`.
+- **M1 passes** (`tests/map_load.rs`): `de_dust2` loads with 6,271 of 6,271 calls equal to the C reference in order
+  and depth through `ServerActivate` and the settle frames; edicts 893/893, arguments 5,955/5,955, answers 817/817;
+  clean teardown (89 private blocks freed through the game). Two named differences: C's doubled `ResetGlobalState`,
+  and a `ForceCam` message that depends on ReGameDLL reading uninitialized members.
+- **Boundary under Miri** (`tests/boundary.rs`, a C-shaped stand-in through the real engine): clean in all four
+  modes (Stacked and Tree Borrows, each with and without strict provenance); `experiments/miri/run.sh` now runs it.
+  Found: `run.sh` failed under Tree Borrows because that model accepts the kept 5a case; it is now required only
+  under Stacked Borrows.
+- **Found:** four engine cvars missing from the native engine (`sv_aim`, `sv_clienttrace`, `skill`, `sv_alltalk`;
+  ReGameDLL dereferences one unchecked, so M1 crashed until they were added); a wrong reason in the decal comment;
+  the stale `synth-run` README.
+- **Checks:** 405 tests pass (native, with game data); `csrs-gamedll` tests on i686; Clippy (now with `csrs-gamedll`
+  on i686), wasm32 builds of 15 crates, three targets equal, `cmd_replay` equal, hygiene clean. **The browser join
+  was not rerun**: its guard needs 8,000 MB of host free commit; 7.8 GB, then 5.9 GB were free. Committed,
+  not pushed.
+- **S4-CF** (`exp/s4-cf`, `94c482f`): pinned versions, local workerd measurements, the texture file and the naming
+  conventions are done and committed there; nothing touched Cloudflare. Deployment waits for your separate approval.
+- **Next action: the independent review of 6b**, then 6c (`PlayerMove` through ReGameDLL, connection events,
+  baselines and delta encoders through the game, M2).
 
 Session 22 (you accepted task 5c, recorded M0-native, and started task 6; details in `docs/s4-results.md` 6a):
 - **The random draws** (6a-1): a traced SSE2 reference engine (`refs/patches/engine-rngtrace.patch`) logs every

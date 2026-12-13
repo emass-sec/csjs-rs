@@ -120,6 +120,8 @@ pub trait Query {
 
     // ---- resources ----
     fn model_index(&self, path: &str) -> Option<ModelIndex>;
+    /// The running map's name (`de_dust2`; `globalvars_t::mapname`), empty with no map.
+    fn map_name(&self) -> &str;
 
     // ---- time ----
     /// The game's clock, `globals->time`: the engine sets it exactly where the C engine does (`sv.time` at frame
@@ -136,6 +138,21 @@ pub trait Query {
     fn cvar_string(&self, name: &str) -> String;
     /// `InfoKeyValue(GetInfoKeyBuffer(client), key)`: empty when the client or the key is missing.
     fn userinfo(&self, c: ClientId, key: &str) -> String;
+
+    // ---- services the C game library needs (S4 task 6b) ----
+    /// `CVarGetPointer`: the whole variable, or `None` when it does not exist (C returns `NULL`).
+    fn cvar(&self, name: &str) -> Option<CvarView>;
+    /// `DecalIndex`: the decal's index in the engine's list (the lumps of `decals.wad`, sorted and from 1, as
+    /// `Host_InitDecals` builds it, `common/host.c:579-595`), or `None` (C's -1).
+    fn decal_index(&self, name: &str) -> Option<u16>;
+}
+
+/// One variable as `CVarGetPointer` shows it to the game library (`cvar_t`'s `string`, `value` and `flags`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CvarView {
+    pub string: String,
+    pub value: f32,
+    pub flags: i32,
 }
 
 pub trait Context: Query {
@@ -201,6 +218,8 @@ pub trait Context: Query {
     fn cvar_register(&mut self, name: &str, default: &str, flags: i32);
     /// `CVarSetString`/`CVarSetFloat` (a float is formatted the engine's way by the caller).
     fn cvar_set(&mut self, name: &str, value: &str);
+    /// `CVarSetFloat` (`Cvar_SetValue`): the value formatted the engine's way, then as [`Context::cvar_set`].
+    fn cvar_set_float(&mut self, name: &str, value: f32);
     /// `SetClientKeyValue(client, GetInfoKeyBuffer(client), key, value)`: the userinfo is sent again to every
     /// client at the next frame.
     fn set_client_key_value(&mut self, c: ClientId, key: &str, value: &str);
@@ -222,4 +241,6 @@ pub trait Context: Query {
     // ---- environment ----
     /// `AlertMessage` / `ServerPrint`.
     fn log(&mut self, msg: &str);
+    /// `LoadFileForMe`: a game file's bytes by game path (`sound/materials.txt`), or `None` when it is missing.
+    fn load_file(&mut self, path: &str) -> Option<Vec<u8>>;
 }
