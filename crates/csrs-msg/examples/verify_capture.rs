@@ -33,8 +33,9 @@
 //! the client's model mins and maxs: S4 task 6a's reference for `csrs_world::studio::studio_bounds`).
 //!
 //! `--messages <out.txt>` (S4 6c part 5) writes one line per server-to-client command: the capture time in seconds,
-//! the connection, and its name; a user message with its name and the printable characters of its body (TextMsg's
-//! round results, ResetHUD at a spawn). Player names are in it too: keep it private.
+//! the connection, and its name; a user message with its name, the printable characters of its body (TextMsg's
+//! round results, ResetHUD at a spawn), then ` | ` and the body in hex (S4 M3: DeathMsg, Damage, Health). Player
+//! names are in it too: keep it private.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -329,7 +330,8 @@ fn server_msg(data: &[u8], m: &Located<Svc>, s: &mut Session, cx: &mut Ctx) {
         let line = match &m.msg {
             Svc::User(u) => {
                 let body: String = u.body.as_deref().unwrap_or(&[]).iter().map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { ' ' }).collect();
-                format!("user {} {}", String::from_utf8_lossy(&u.name), body.split_whitespace().collect::<Vec<_>>().join(" "))
+                let hex: String = u.body.as_deref().unwrap_or(&[]).iter().map(|b| format!("{b:02x}")).collect();
+                format!("user {} {} | {hex}", String::from_utf8_lossy(&u.name), body.split_whitespace().collect::<Vec<_>>().join(" "))
             }
             _ => name.clone(),
         };
