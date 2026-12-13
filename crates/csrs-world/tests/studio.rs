@@ -34,6 +34,7 @@ fn model(hitboxes: usize) -> StudioModel {
     StudioModel {
         flags: 0,
         numbones: 2,
+        body_variations: 1,
         hitboxes: [hb(0, 7), hb(1, 9)].into_iter().take(hitboxes).collect(),
         sequences: vec![Sequence { bbmin: [-16.0, -16.0, 0.0], bbmax: [16.0, 16.0, 72.0], blendstart: -90.0, blendend: 90.0 }],
     }

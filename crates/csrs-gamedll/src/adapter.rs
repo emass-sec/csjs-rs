@@ -413,6 +413,35 @@ pub(crate) fn test_install(heap: Rc<CHeap>, config: Config) -> impl Drop {
     Guard
 }
 
+/// `SV_CopyTraceToGlobal` (`sv_game.c:193-209`): a trace's result in `globals->trace_*`, `trace_flags` cleared ("always
+/// reset config flags when trace is finished"), and `trace_ent` the hit edict, or the world for none. `hit` is the
+/// edict pointer the caller chose for the result (C passes the hit slot's even if it was freed since; review L6).
+pub(crate) fn copy_trace_to_globals(c: &csrs_game::TraceResult, hit: *mut Edict) {
+    with(|a| {
+        let g = a.globals();
+        // SAFETY: the adapter's own globals, written between C calls (C does not run while this runs).
+        unsafe {
+            (*g).trace_allsolid = f32::from(u8::from(c.all_solid));
+            (*g).trace_startsolid = f32::from(u8::from(c.start_solid));
+            (*g).trace_fraction = c.fraction;
+            (*g).trace_endpos = c.end;
+            (*g).trace_plane_normal = c.plane_normal;
+            (*g).trace_plane_dist = c.plane_dist;
+            (*g).trace_ent = hit;
+            (*g).trace_inopen = f32::from(u8::from(c.in_open));
+            (*g).trace_inwater = f32::from(u8::from(c.in_water));
+            (*g).trace_hitgroup = c.hitgroup;
+            (*g).trace_flags = 0;
+        }
+    });
+}
+
+/// `globals->trace_flags` as the game left it (`FTRACE_SIMPLEBOX` is the only bit the engine reads).
+pub(crate) fn trace_flags() -> c_int {
+    // SAFETY: the adapter's own globals, read between C calls.
+    with(|a| unsafe { (*a.globals()).trace_flags }).unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

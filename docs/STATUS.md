@@ -1,9 +1,10 @@
 # STATUS (resume point)
 
 Updated: 2026-12-13, session 25 (**6b-R accepted (D27) and integrated; browser join rerun and passing; task 6c
-started on branch `s4/task-6c`**). **S4 in progress (D20, D21, D23, D26, D27).** `stage/s4` is at `4be0b05`
-(fast-forward from `3574a75`). S3 accepted and closed; `stage/s3` merged into `main` (fast-forward, `13ef58e`). S1
-and S2 were closed and merged earlier (D18). Nothing pushed.
+first part done on branch `s4/task-6c`: the carried 6c criteria for the game library, M2 not yet**). **S4 in progress
+(D20, D21, D23, D26, D27).** `stage/s4` is at `4be0b05` (fast-forward from `3574a75`). S3 accepted and closed;
+`stage/s3` merged into `main` (fast-forward, `13ef58e`). S1 and S2 were closed and merged earlier (D18). Nothing
+pushed.
 
 Session 25 (you accepted 6b-R, approved its integration and task 6c with carried criteria (D27), and asked for the
 blocked browser join first; details in `docs/s4-results.md` 6c):
@@ -16,8 +17,32 @@ blocked browser join first; details in `docs/s4-results.md` 6c):
 - **Found (pre-existing since 5c, not a regression):** the S3 sign-on verifier fails on S4 browser captures (the
   `info` query unanswered, the challenge's bandwidth-test flag, then a cascade). Same eight lines on the pre-6b
   capture. Needed for M2, so it is a 6c item.
-- **Next action:** task 6c (M2, the four engine slots, distinct-map level changes against a C recording, the 66
-  uncompared fact pairs, bounded retention), up to the 6c review checkpoint.
+- **Task 6c, first part (`docs/s4-results.md` 6c-1 to 6c-5), all verified by runs:**
+  - nine engine slots implemented from the C source (`TraceLine`, `ModelFrames`, `FindEntityByString`,
+    `GetModelPtr`, `StaticDecal`, `VecToYaw`, `EmitAmbientSound`, `DropToFloor`, `FindClientInPVS`): **71 of 159**;
+    native services where engine state is touched; two engine fixes found by the comparison (a sprite's box at
+    `SetModel`; `GetGameDescription` only while `hostname` is empty);
+  - **level changes against C:** a new C recording (`changelevel` through five distinct maps and back to two);
+    `Engine::change_level` in C's order; `tests/level_changes.rs` replays the reference's frames and compares every
+    load and frame run: **42,248/42,248 calls, 113,622/113,622 facts**, under both malloc fills;
+  - **random draws:** never compared before; they differed because C seeds from the clock. Seeds recovered with
+    `rng_oracle` (`seed.txt` beside each log); now every draw matches C;
+  - **the 66 pairs:** compared, compared through the main argument or answer, one documented normalisation (Xash's
+    cvar bookkeeping bits), or on an enforced list of written exclusions. M1 now 16,075/16,075 facts over 78 pairs;
+  - **retention bounded** over the seven loads (asserted by the test): private blocks and files all returned; the
+    arena grows only past the largest map; a map loaded again allocates nothing; one studio block per model.
+  - **first M2 item, the handshake (6c-6):** the engine now answers `info` as `SV_Info` does and offers and runs
+    the bandwidth test as C does (it never offered it before): the two root mismatches of the sign-on verifier.
+    Tested in `csrs-game-synth/tests/net.rs`; the browser capture that shows whether the rest of the cascade clears
+    is still to run.
+- **Checks (6c-7):** `scripts/gamedll-m1.sh` (M1, two maps, level changes; both fills), workspace tests (431
+  passed), Clippy, wasm check, three targets equal and identical to `e1786bf`, hygiene, Miri, Valgrind.
+- **Next action:** M2 continues. Rerun the browser test (synthetic game) and the sign-on verifier. Then the
+  library's client callbacks: `ClientConnect` and `ClientPutInServer` first, since ReGameDLL's `PM_Move` dereferences
+  the player's private data (`pm_shared.cpp:3523`). Then `PM_Move` with `playermove_t` trampolines over the native
+  movement world (drafted, not committed), checked against the Rust movement port on the same world. Then the
+  command and snapshot callbacks and a library mode for `csrs-server`, the browser join with ReGameDLL, and the
+  snapshot comparison against a C session. Stop at the 6c review checkpoint (M2).
 
 Session 24 (you accepted the 6b review, D24 with modifications, UA/D25, and asked for task 6b-R; details in
 `docs/s4-results.md` 6b-R, the design in `docs/game-interface.md` section 20):

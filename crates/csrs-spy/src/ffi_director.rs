@@ -58,6 +58,9 @@ const JOIN_AT: f32 = 2.0;
 const SETTLE_FOR: f32 = 1.0;
 const JOIN_DELAY: f32 = 0.5;
 const SETTLE_LIMIT: f32 = 20.0;
+/// The longest the director waits for a queued `changelevel`, in seconds of the old map (the engine refuses one before
+/// frame 15, `SV_QueueChangeLevel`, and prints why).
+const LEVEL_LIMIT: f32 = 30.0;
 
 struct Player {
     name: String,
@@ -76,6 +79,10 @@ enum Phase {
     /// game's joining state machine (`CBasePlayer::JoiningThink`) must first leave its first state, as for a real client.
     Settling { since: f32, steady: Option<f32>, joined: bool },
     Running { t0: f32 },
+    /// A `changelevel` was queued at scenario time `t` (S4 task 6c). The game's clock restarts on the new map
+    /// (`sv.time` is set to 1.0 at activation); the first frame with an earlier time than `last` is the new map's.
+    /// `waited`: seconds of the old map's frames since the command, for the time limit.
+    Level { t: f32, map: String, last: f32, waited: f32 },
     Done,
 }
 
@@ -291,8 +298,27 @@ pub unsafe fn frame(now: f32, globals: *const f32) {
                 if d.phase == Phase::Done {
                     return;
                 }
+                if let Verb::ChangeLevel(map) = &step.verb {
+                    d.phase = Phase::Level { t: step.t, map: map.clone(), last: now, waited: 0.0 };
+                    return;
+                }
             }
             run_all(d, frametime);
+        }
+        Phase::Level { t, ref map, last, waited } => {
+            if now < last {
+                // The new map's first frame after its activation.
+                let map = map.clone();
+                server_print(&format!("director: level {map} started at {now}; scenario time {t}"));
+                crate::ffi_pm::mark(now, &format!("level {map}"));
+                crate::ffi_calllog::mark(now, &format!("level {map}"));
+                d.phase = Phase::Running { t0: now - t };
+            } else if waited > LEVEL_LIMIT {
+                let map = map.clone();
+                finish(d, now, &format!("changelevel {map} did not happen"));
+            } else {
+                d.phase = Phase::Level { t, map: map.clone(), last: now, waited: waited + (now - last) };
+            }
         }
         Phase::Done => {}
     }
@@ -395,6 +421,15 @@ unsafe fn apply(d: &mut Director, now: f32, who: Option<&str>, verb: &Verb) {
             server_print(&format!("director: mark {label}"));
         }
         (Verb::End, _) => finish(d, now, "scenario complete"),
+        (Verb::ChangeLevel(map), _) => {
+            // The engine's own command, as an operator types it: `SV_ChangeLevel_f` queues the change, and the host
+            // runs it after this frame (`SV_ChangeLevel`, `sv_save.c`). The frame loop then waits for the new map.
+            crate::ffi_calllog::flush();
+            server_print(&format!("director: changelevel {map}"));
+            let cmd: extern "C" fn(*const c_char) = orig(E_SERVER_COMMAND);
+            let line = CString::new(format!("changelevel {map}\n")).unwrap_or_default();
+            cmd(line.as_ptr());
+        }
         (Verb::Tp(target, yaw), Some(i)) => teleport(d, i, target, *yaw),
         (Verb::Look(yaw, pitch), Some(i)) => {
             let inp = &mut d.players[i].input;

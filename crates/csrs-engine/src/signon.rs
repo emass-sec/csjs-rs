@@ -153,6 +153,30 @@ pub fn safe_to_download(name: &str) -> bool {
 }
 
 impl<S: EntityStore> Engine<S> {
+    /// `SV_CreateDecal( &sv.signon, … FDECAL_PERMANENT, 1.0 )` (`sv_game.c:492-513`): only while loading; dropped and
+    /// counted when fewer than 20 bytes are left; `svc_bspdecal` with the origin as coordinates, the model only for
+    /// an entity above 0, flags `FDECAL_PERMANENT` (1) and the scale 1.0 as `1.0 * 4096`.
+    pub(crate) fn static_decal(&mut self, origin: csrs_game::Vec3, decal: u16, entity: i32, model: u16) {
+        if self.state != crate::State::Loading {
+            return;
+        }
+        if msg::bytes_left(&self.signon) < 20 {
+            self.ignored_world_decals += 1;
+            return;
+        }
+        let Some(t) = self.tables.clone() else { return };
+        let coord = |v: f32| (v * 8.0f32) as i32 as i16;
+        let d = svc::BspDecal {
+            origin: [coord(origin[0]), coord(origin[1]), coord(origin[2])],
+            decal,
+            entity: entity as i16,
+            model: (entity > 0).then_some(model),
+            flags: 1,
+            scale: 4096,
+        };
+        svc::write(&mut self.signon, &t, &Svc::BspDecal(d));
+    }
+
     // ---- connect ----
 
     /// `SV_ConnectClient`'s engine part, after the transport admitted the client: the slot connected, a new user

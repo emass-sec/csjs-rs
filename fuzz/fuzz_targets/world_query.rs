@@ -93,7 +93,7 @@ fuzz_target!(|data: &[u8]| {
     let hitboxes = (0..d.u8() % 24).map(|_| Hitbox { bone: i32::from(d.u8() % 6), group: i32::from(d.u8()), bbmin: d.v3(), bbmax: d.v3() }).collect();
     let sequences = (0..d.u8() % 3).map(|_| Sequence { bbmin: d.v3(), bbmax: d.v3(), blendstart: d.f32(), blendend: d.f32() }).collect();
     let bones = (0..nbones).map(|_| [[d.f32(), d.f32(), d.f32(), d.f32()], [d.f32(), d.f32(), d.f32(), d.f32()], [d.f32(), d.f32(), d.f32(), d.f32()]]).collect();
-    w.studio = Studio { models: vec![StudioModel { flags: 0, numbones: nbones, hitboxes, sequences }], ..Studio::default() };
+    w.studio = Studio { models: vec![StudioModel { flags: 0, numbones: nbones, body_variations: 1, hitboxes, sequences }], ..Studio::default() };
     ents.bones = Box::new(Given(bones));
     w.studio.hulls.borrow_mut().cache_enabled = d.u8() & 1 == 0;
     w.clienttrace = d.f32();

@@ -361,8 +361,7 @@ impl NetServer {
         let free = (0..self.conns.len()).find(|&ci| self.conns[ci].is_none() && !e.clients.get(ci).is_some_and(|cl| cl.fake));
         let placement = if reuse.is_some() { Placement::Reuse } else if free.is_some() { Placement::New } else { Placement::Full };
         let policy = Admission { salts: &e.challenge_salt, addr: peer.addr, realtime: e.realtime, placement };
-        // The bandwidth test packet is not offered (`skip_bandwidth_test`): the browser client accepts either.
-        match signon::on_oob(&m, own, false, &policy) {
+        match signon::on_oob(&m, own, e.offers_test_packet(), &policy) {
             OobAnswer::Send(v) => {
                 for o in v {
                     if let Ok(b) = o.encode() {
@@ -401,7 +400,26 @@ impl NetServer {
                     t.send(peer, b);
                 }
             }
-            OobAnswer::TestPacket { .. } | OobAnswer::Info | OobAnswer::None => {}
+            OobAnswer::Info => {
+                let ClientOob::Info { protocol } = m else { return };
+                let conns = &self.conns;
+                if let Some(reply) = info_reply(e, protocol, |ci| conns.get(ci).is_some_and(Option::is_some)) {
+                    if let Ok(b) = reply.encode() {
+                        t.send(peer, b);
+                    }
+                }
+            }
+            OobAnswer::TestPacket { size } => {
+                // Out of the data's range: a challenge that asks for no test (`sv_client.c:894-898`).
+                let o = match e.test_packet(size) {
+                    Some(p) => ServerOob::TestPacket(p),
+                    None => ServerOob::Challenge { challenge: own, bandwidth_test: false },
+                };
+                if let Ok(b) = o.encode() {
+                    t.send(peer, b);
+                }
+            }
+            OobAnswer::None => {}
         }
     }
 
@@ -717,6 +735,47 @@ impl NetServer {
 
 /// `DEFAULT_RATE` as the netchan starts with it.
 const DEFAULT_RATE_F: f64 = crate::signon::DEFAULT_RATE;
+
+/// `SV_Info` (`sv_client.c:926-974`): the short server description a browser or a server list asks for with
+/// `info <protocol>`. Nothing in single player; `<host>: wrong version` for another protocol; otherwise `p`, `map`,
+/// `dm`, `team`, `coop`, `numcl`, `maxcl`, `gamedir`, `password` and, last and cut to what is left of 512 bytes,
+/// `host`. The counts follow `SV_GetPlayerCount` (`:44-62`): clients at least connected, fake ones apart (they do
+/// not count in `numcl`). `dm` is the engine's rule (more than one client, no `coop`); `team` is
+/// `globals->teamplay`, which only the game sets and the engine does not see yet: 0 here [recorded gap].
+fn info_reply<S: EntityStore>(e: &Engine<S>, protocol: i32, connected: impl Fn(usize) -> bool) -> Option<ServerOob> {
+    const SIZE: usize = 512;
+    if e.settings.max_clients <= 1 {
+        return None;
+    }
+    let host = e.cvars.string("hostname");
+    if protocol != csrs_signon::oob::PROTOCOL_VERSION {
+        return Some(ServerOob::Info(format!("{host}: wrong version\n")));
+    }
+    let players = (0..usize::from(e.settings.max_clients)).filter(|&ci| connected(ci) && !e.clients.get(ci).is_some_and(|c| c.fake)).count();
+    let password = { let p = e.cvars.string("sv_password"); !p.is_empty() && !p.eq_ignore_ascii_case("none") };
+    let mut s = String::new();
+    let set = |s: &mut String, k: &str, v: &str| {
+        csrs_netchan::info::append_value_for_key(s, k, v, SIZE);
+    };
+    set(&mut s, "p", &csrs_signon::oob::PROTOCOL_VERSION.to_string());
+    set(&mut s, "map", &e.map_name);
+    set(&mut s, "dm", if e.settings.max_clients > 1 { "1" } else { "0" });
+    set(&mut s, "team", "0");
+    set(&mut s, "coop", "0");
+    set(&mut s, "numcl", &players.to_string());
+    set(&mut s, "maxcl", &e.settings.max_clients.to_string());
+    set(&mut s, "gamedir", &e.settings.game_folder);
+    set(&mut s, "password", if password { "1" } else { "0" });
+    // `remaining = sizeof(s) - strlen(s) - sizeof("\\host\\") - 1`, then `Q_strncpy(temp, host, remaining)`,
+    // which keeps at most `remaining - 1` bytes.
+    let remaining = SIZE.checked_sub(s.len() + "\\host\\".len() + 1 + 1)?;
+    let mut cut = host.len().min(remaining.saturating_sub(1));
+    while !host.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    set(&mut s, "host", &host[..cut]);
+    Some(ServerOob::Info(s))
+}
 
 #[cfg(test)]
 mod tests {

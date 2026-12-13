@@ -186,3 +186,86 @@ fn a_scripted_client_connects_signs_on_and_its_moves_run() {
         assert_eq!(k, ["Time", "ClientData", "PacketEntities"], "{snaps:?}");
     }
 }
+
+/// S4 task 6c (M2): the handshake answers C gives that the server did not: `info` (`SV_Info`, `sv_client.c:926-974`)
+/// and the bandwidth test (`SV_GenerateTestPacket`, `sv_init.c:855-915`; `SV_TestBandWidth`, `sv_client.c:861-905`).
+#[test]
+fn the_handshake_answers_info_and_runs_the_bandwidth_test_as_c_does() {
+    use csrs_engine::MemResources;
+    use csrs_signon::oob::ClientOob;
+    let tables = Tables::from_delta_lst(DELTA_LST).expect("fixture tables");
+    let peer = Peer { id: 1, addr: [10, 0, 0, 7] };
+    let run = |wad_len: Option<usize>, asks: &[ClientOob]| {
+        let mut e = engine(4);
+        let mut g = FnGame::new();
+        if let Some(n) = wad_len {
+            let wad: Vec<u8> = (0..n).map(|i| (i * 7 % 251) as u8).collect();
+            e.set_resources(Box::new(MemResources { files: [("gfx.wad".to_owned(), wad)].into() }));
+        }
+        e.set_delta(tables.clone(), Box::new(NoEncoder));
+        e.load_map(&mut g, "synth", &map(r#"{ "classname" "worldspawn" }"#)).unwrap();
+        let mut net = NetServer::new(tables.clone(), 4);
+        let mut tr = MemoryTransport::default();
+        let mut clock = ManualClock(100.0);
+        let mut timer = HostTimer::new(clock.now(), 100.0);
+        let mut replies = Vec::new();
+        for a in asks {
+            let a = match a {
+                // The challenge the server just gave, echoed.
+                ClientOob::Bandwidth { protocol, size, challenge: Some(0) } => {
+                    let c = replies.iter().rev().find_map(|r: &(ServerOob, usize)| match r.0 {
+                        ServerOob::Challenge { challenge, .. } => Some(challenge),
+                        _ => None,
+                    });
+                    ClientOob::Bandwidth { protocol: *protocol, size: *size, challenge: c }
+                }
+                other => other.clone(),
+            };
+            tr.inbox.push_back((peer, a.encode().expect("sendable")));
+            for _ in 0..3 {
+                clock.advance(0.0100);
+                if let Some(f) = timer.poll(clock.now()) {
+                    net.frame(&mut e, &mut g, &mut tr, f);
+                }
+            }
+            for (_, d) in std::mem::take(&mut tr.outbox) {
+                replies.push((ServerOob::parse(&d).expect("an out-of-band reply"), d.len()));
+            }
+        }
+        replies
+    };
+
+    // `info 49`: the short server description, `host` last; another protocol gets the version error.
+    let r = run(None, &[ClientOob::Info { protocol: 49 }, ClientOob::Info { protocol: 48 }]);
+    let ServerOob::Info(s) = &r[0].0 else { panic!("{r:?}") };
+    assert!(s.starts_with("\\p\\49\\map\\synth\\dm\\1\\team\\0\\coop\\0\\numcl\\0\\maxcl\\4\\gamedir\\"), "{s}");
+    // An empty `hostname` adds no `host` key (`Info_SetValueForStarKey` only clears, `infostring.c:435-436`).
+    assert!(s.ends_with("\\gamedir\\cstrike\\password\\0"), "{s}");
+    assert_eq!(r[1].0, ServerOob::Info(": wrong version\n".into()));
+
+    // Without `gfx.wad` (or a short one) there is no test data: the challenge asks for no test.
+    for wad in [None, Some(63_999)] {
+        let r = run(wad, &[ClientOob::GetChallenge]);
+        assert!(matches!(r[0].0, ServerOob::Challenge { bandwidth_test: false, .. }), "{wad:?}: {r:?}");
+    }
+
+    // With it, the challenge asks for the test, and `bandwidth` gets a datagram of the size asked whose CRC
+    // checks; a size the test refuses (at most 508, or over 1400) gets a challenge without a test.
+    let asks = [
+        ClientOob::GetChallenge,
+        ClientOob::Bandwidth { protocol: 49, size: 1400, challenge: Some(0) },
+        ClientOob::Bandwidth { protocol: 49, size: 1200, challenge: Some(0) },
+        ClientOob::Bandwidth { protocol: 49, size: 508, challenge: Some(0) },
+        ClientOob::Bandwidth { protocol: 49, size: 1401, challenge: Some(0) },
+    ];
+    let r = run(Some(64_000), &asks);
+    assert!(matches!(r[0].0, ServerOob::Challenge { bandwidth_test: true, .. }), "{r:?}");
+    for (k, size) in [(1, 1400), (2, 1200)] {
+        let ServerOob::TestPacket(t) = &r[k].0 else { panic!("{k}: {r:?}") };
+        assert_eq!(r[k].1, size, "the datagram has the size asked");
+        assert!(t.passes(size), "{k}: the client's check passes");
+    }
+    for k in [3, 4] {
+        assert!(matches!(r[k].0, ServerOob::Challenge { bandwidth_test: false, .. }), "{k}: {r:?}");
+    }
+}

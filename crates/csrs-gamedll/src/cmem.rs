@@ -175,6 +175,12 @@ pub(crate) struct CMemory {
     /// freed while the memory lives, so a `string_t` into one stays readable.
     fixed: RefCell<BTreeMap<usize, Block>>,
     segments: RefCell<Vec<Span>>,
+    /// Studio model data handed out by `pfnGetModelPtr` (S4 task 6c), one block per model path (lowercase): the
+    /// first `studiohdr_t::length` bytes of the file, as `Mod_LoadStudioModel` copies them on a dedicated server
+    /// (`mod_studio.c:1185-1190`). Kept as long as this memory, which under a real library is the process: a
+    /// pointer the game keeps across a map change stays valid, and a model loaded again reuses its block, so the
+    /// retention is bounded by the number of distinct studio models, not by the number of map loads.
+    studio: RefCell<BTreeMap<String, Block>>,
 }
 
 impl CMemory {
@@ -226,6 +232,28 @@ impl CMemory {
         let p = b.ptr.as_ptr();
         self.fixed.borrow_mut().insert(p as usize, b);
         p
+    }
+
+    /// The studio data of `path` (any case), copied from `data` on first use, or the block already made for it. Null
+    /// when the block cannot be allocated.
+    pub(crate) fn studio(&self, path: &str, data: impl FnOnce() -> Option<Vec<u8>>) -> *mut u8 {
+        let key = path.to_ascii_lowercase();
+        if let Some(b) = self.studio.borrow().get(&key) {
+            return b.ptr.as_ptr();
+        }
+        let Some(bytes) = data() else { return core::ptr::null_mut() };
+        let Some(b) = Block::zeroed(bytes.len()) else { return core::ptr::null_mut() };
+        let p = b.ptr.as_ptr();
+        // SAFETY: the block holds at least `len` bytes.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len()) };
+        self.studio.borrow_mut().insert(key, b);
+        p
+    }
+
+    /// The studio blocks made, and their bytes.
+    pub(crate) fn studio_usage(&self) -> (usize, usize) {
+        let m = self.studio.borrow();
+        (m.len(), m.values().map(|b| b.layout.size()).sum())
     }
 
     /// Declares `len` bytes at `ptr` readable for strings (the library's mapped segments; a test's statics).

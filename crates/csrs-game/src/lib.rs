@@ -37,4 +37,4 @@ pub use record::{EntityStore, FieldValue, FieldVisitor, NativeRecord, NativeStor
 pub use rng::XashRng;
 pub use legacy::LegacyHooks;
 pub use strings::{StringPool, StringStore};
-pub use types::{AbsBoxRule, EntFlags, HullKind, IgnoreMonsters, ModelIndex, MoveType, Solid, SoundIndex, StrId, Vec3};
+pub use types::{AbsBoxRule, EntFlags, DEFAULT_PLAYER_HULLS, HullKind, IgnoreMonsters, ModelIndex, ModelKind, ModelView, MoveType, Solid, SoundIndex, StrField, StrId, Vec3};

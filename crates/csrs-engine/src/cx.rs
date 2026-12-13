@@ -6,13 +6,13 @@
 
 use csrs_game::context::Rec;
 use csrs_game::{
-    ClientId, Context, CvarView, Dest, EngineError, EntFlags, EntityId, EntityStore, HullKind, ModelIndex, MoveWorld, MsgArg, MsgSize, Query, Record, SetKind, SoundIndex, StrId, TraceOptions, TraceResult, UserMsgId, Vec3,
+    ClientId, Context, CvarView, Dest, EngineError, EntFlags, EntityId, EntityStore, HullKind, ModelIndex, ModelView, MoveWorld, MsgArg, MsgSize, Query, Record, SetKind, SoundIndex, StrField, StrId, TraceOptions, TraceResult, UserMsgId, Vec3,
     VisSet, Visibility,
 };
 use csrs_world::ModelRef;
 
 use crate::view::StoreView;
-use crate::{trace_result, Engine, SoundEvent, State};
+use crate::{trace_result, Client, Engine, SoundEvent, State};
 
 /// `FTRACE_SIMPLEBOX` (`common/const.h`): the only `trace_flags` bit the engine reads.
 const FTRACE_SIMPLEBOX: i32 = 1 << 0;
@@ -82,11 +82,8 @@ macro_rules! query_impl {
                 let start = after.map_or(0, |a| usize::from(a.index()) + 1);
                 (start..self.e.num_entities).find(|&i| self.e.in_use(i)).map(|i| self.e.id_of(i))
             }
-            fn find_by_targetname(&self, after: Option<EntityId>, name: &str) -> Option<EntityId> {
-                find(self.e, after, name, |r| r.targetname())
-            }
-            fn find_by_classname(&self, after: Option<EntityId>, name: &str) -> Option<EntityId> {
-                find(self.e, after, name, |r| r.classname())
+            fn find_by_string(&self, after: Option<EntityId>, field: StrField, value: &[u8]) -> Option<EntityId> {
+                find(self.e, after, field, value)
             }
             fn max_clients(&self) -> u8 {
                 self.e.settings.max_clients
@@ -116,6 +113,11 @@ macro_rules! query_impl {
             }
             fn model_index(&self, path: &str) -> Option<ModelIndex> {
                 self.e.models.iter().position(|m| m.eq_ignore_ascii_case(path)).filter(|&i| i > 0).map(|i| ModelIndex(i as u16))
+            }
+            fn model(&self, index: ModelIndex) -> Option<ModelView<'_>> {
+                let i = usize::from(index.0);
+                let (kind, frames, _) = self.e.model_meta.get(i).copied().flatten()?;
+                Some(ModelView { path: self.e.models.get(i)?, kind, frames })
             }
             // The game's clock is `globals->time`, not the engine's `sv.time`: see `Query::time`.
             #[allow(clippy::misnamed_getters)]
@@ -168,10 +170,50 @@ impl<S: EntityStore> core::fmt::Debug for NetCx<'_, S> {
     }
 }
 
-fn find<S: EntityStore>(e: &Engine<S>, after: Option<EntityId>, name: &str, field: fn(&S::Rec) -> StrId) -> Option<EntityId> {
-    // `FindEntityByString` walks slots from after's index + 1 (`sv_game.c`): a stale `after` keeps its place.
+/// `SV_FindEntityByString` (`sv_game.c:1467-1515`): slots from after's index + 1 (a stale `after` keeps its place) to
+/// `numEntities`, skipping free slots and, with more than one client slot, the slots of clients not spawned; an empty
+/// value finds nothing; the comparison is `Q_strcmp`, byte for byte.
+fn find<S: EntityStore>(e: &Engine<S>, after: Option<EntityId>, field: StrField, value: &[u8]) -> Option<EntityId> {
+    if value.is_empty() {
+        return None;
+    }
     let start = after.map_or(0, |a| usize::from(a.index()) + 1);
-    (start..e.num_entities).filter(|&i| e.in_use(i)).find(|&i| *e.store.string_bytes(field(e.rec(i))) == *name.as_bytes()).map(|i| e.id_of(i))
+    let max_clients = usize::from(e.settings.max_clients);
+    let client_ok = |i: usize| i == 0 || i > max_clients || max_clients == 1 || e.clients.get(i - 1).is_some_and(Client::spawned);
+    (start..e.num_entities)
+        .filter(|&i| e.in_use(i) && client_ok(i))
+        .find(|&i| *e.store.string_bytes(field.get(e.rec(i))) == *value)
+        .map(|i| e.id_of(i))
+}
+
+/// `SV_CheckClientPVS` (`sv_game.c:1599-1660`): the next client slot after `check` (cycling through 1..=maxclients)
+/// that is in use, holds the game's player (C: `pvPrivateData`; here the client is active, which it is from
+/// `ClientPutInServer` on [inferred equivalent]) and is not `FL_NOTARGET`, or `check` itself; its PVS at the eyes
+/// becomes the check set (all visible without vis data or outside the map). The portal-camera merge needs view
+/// entities the engine does not keep (`SetView` sets one camera, not C's list): not done, recorded in 6c.
+fn check_client_pvs<S: EntityStore>(e: &mut Engine<S>, check: usize, _merge: bool) -> usize {
+    let max = usize::from(e.settings.max_clients).max(1);
+    let check = check.clamp(1, max);
+    let mut i = if check == max { 1 } else { check + 1 };
+    loop {
+        if i == max + 1 {
+            i = 1;
+        }
+        if i == check {
+            break;
+        }
+        let ok = e.in_use(i) && e.clients.get(i - 1).is_some_and(|c| c.active) && !e.rec(i).flags().contains(EntFlags::NOTARGET);
+        if ok {
+            break;
+        }
+        i += 1;
+    }
+    let Some(w) = e.world.as_ref() else { return i };
+    let r = e.rec(i);
+    let (o, v) = (r.origin(), r.view_ofs());
+    let pvs = w.pvs_for_point([o[0] + v[0], o[1] + v[1], o[2] + v[2]]).ok().flatten();
+    e.client_pvs = pvs.map_or_else(|| vec![0xFF; w.vis.visbytes()], |p| p.0);
+    i
 }
 
 /// `pfnCheckVisibility`: `SV_IsValidEdict`, then the beam upcast (`sv_game.c:4310-4319`), then the leaf test with
@@ -246,6 +288,8 @@ impl<S: EntityStore> Context for Cx<'_, S> {
         r.set_modelindex(mi);
         let (mins, maxs) = match self.e.model_refs.get(usize::from(mi.0)).copied().flatten() {
             Some(ModelRef::Brush(m)) => self.e.world.as_ref().and_then(|w| w.map.model(m).ok()).map_or(([0.0; 3], [0.0; 3]), |m| (m.mins, m.maxs)),
+            // A sprite's box from its header (task 6c: `env_sprite` on de_aztec); a studio model's stays empty.
+            Some(ModelRef::Other) => self.e.model_meta.get(usize::from(mi.0)).copied().flatten().and_then(|m| m.2).unwrap_or(([0.0; 3], [0.0; 3])),
             _ => ([0.0; 3], [0.0; 3]),
         };
         set_min_max_size(self.e, i, mins, maxs, true);
@@ -265,7 +309,7 @@ impl<S: EntityStore> Context for Cx<'_, S> {
     fn trace_line(&mut self, from: Vec3, to: Vec3, o: TraceOptions) -> TraceResult {
         let (skip, flags) = self.opts(&o);
         let r = match self.e.world.as_ref() {
-            Some(w) => w.trace_line(&StoreView { engine: &*self.e }, from, to, o.ignore.move_type(), skip, flags),
+            Some(w) => w.trace_line(&StoreView { engine: &*self.e }, from, to, o.ignore.move_type() | i32::from(o.ignore_glass) << 8, skip, flags),
             None => return TraceResult { fraction: 1.0, end: to, ..TraceResult::default() },
         };
         self.trace("TraceLine", r, to)
@@ -274,10 +318,63 @@ impl<S: EntityStore> Context for Cx<'_, S> {
     fn trace_hull(&mut self, from: Vec3, to: Vec3, hull: HullKind, o: TraceOptions) -> TraceResult {
         let (skip, flags) = self.opts(&o);
         let r = match self.e.world.as_ref() {
-            Some(w) => w.trace_hull(&StoreView { engine: &*self.e }, from, to, o.ignore.move_type(), hull.0, skip, flags),
+            Some(w) => w.trace_hull(&StoreView { engine: &*self.e }, from, to, o.ignore.move_type() | i32::from(o.ignore_glass) << 8, hull.0, skip, flags),
             None => return TraceResult { fraction: 1.0, end: to, ..TraceResult::default() },
         };
         self.trace("TraceHull", r, to)
+    }
+
+    fn drop_to_floor(&mut self, e: EntityId, simple_box: bool) -> Option<(i32, TraceResult)> {
+        let i = self.e.resolve(e)?;
+        let r = self.e.rec(i);
+        let (org, mins, maxs) = (r.origin(), r.mins(), r.maxs());
+        let monster_clip = r.flags().contains(EntFlags::MONSTERCLIP);
+        let end = [org[0], org[1], org[2] - 256.0];
+        let flags = if simple_box { FTRACE_SIMPLEBOX } else { 0 };
+        let w = self.e.world.as_ref()?;
+        let t = match w.sv_move(&StoreView { engine: &*self.e }, org, mins, maxs, end, 0, Some(i as u32), monster_clip, flags) {
+            Ok(t) => t,
+            Err(err) => {
+                self.e.note_world_error("DropToFloor", &err);
+                return Some((0, TraceResult { fraction: 1.0, end, ..TraceResult::default() }));
+            }
+        };
+        let tr = trace_result(self.e, &t);
+        if t.allsolid {
+            return Some((-1, tr));
+        }
+        if t.fraction == 1.0 {
+            return Some((0, tr));
+        }
+        let rec = self.e.rec_mut(i);
+        rec.set_origin(t.endpos);
+        self.e.link_no_touch(i);
+        let rec = self.e.rec_mut(i);
+        rec.set_flags(rec.flags() | EntFlags::ONGROUND);
+        rec.set_groundentity(tr.hit);
+        Some((1, tr))
+    }
+
+    fn find_client_in_pvs(&mut self, e: EntityId) -> Option<EntityId> {
+        let i = self.e.resolve(e)?;
+        let merge = self.e.rec(i).flags().contains(EntFlags::MONSTER);
+        let delta = self.e.time - self.e.check_client.1;
+        if !(0.0..0.1).contains(&delta) {
+            let c = check_client_pvs(self.e, self.e.check_client.0, merge);
+            self.e.check_client = (c, self.e.time);
+        }
+        let c = self.e.check_client.0;
+        if c == 0 || c > usize::from(self.e.settings.max_clients) || !self.e.in_use(c) || !self.e.clients.get(c - 1).is_some_and(Client::spawned) {
+            return None;
+        }
+        // `ENGINE_PHYSICS_PUSHER_EXT` is off for ReGameDLL, which exports no physics interface (`sv_phys.c:2115-2127`
+        // [inferred]): the eyes, never a brush model's centre.
+        let r = self.e.rec(i);
+        let (o, v) = (r.origin(), r.view_ofs());
+        let view = [o[0] + v[0], o[1] + v[1], o[2] + v[2]];
+        let w = self.e.world.as_ref()?;
+        let cluster = w.point_cluster(view).unwrap_or(-1);
+        csrs_world::vis::VisSet(self.e.client_pvs.clone()).contains(cluster).then(|| self.e.id_of(c))
     }
 
     fn precache_model(&mut self, path: &str) -> Result<ModelIndex, EngineError> {
@@ -297,9 +394,10 @@ impl<S: EntityStore> Context for Cx<'_, S> {
             if self.e.models.len() >= 512 {
                 return Err(EngineError::TableFull);
             }
-            let model = crate::resources::load_model(self.e, path);
+            let (model, meta) = crate::resources::load_model(self.e, path);
             self.e.models.push(path.to_owned());
             self.e.model_refs.push(model);
+            self.e.model_meta.push(meta);
             self.e.model_flags.push(0);
             ModelIndex((self.e.models.len() - 1) as u16)
         };
@@ -366,6 +464,10 @@ impl<S: EntityStore> Context for Cx<'_, S> {
         self.e.start_sound(SoundEvent { ent: e, channel, sample: sample.to_owned(), volume, attenuation, flags, pitch }, None);
     }
 
+    fn emit_ambient_sound(&mut self, e: Option<EntityId>, pos: Vec3, sample: &str, volume: f32, attenuation: f32, flags: i32, pitch: i32) {
+        self.e.ambient_sound(e, pos, sample, volume, attenuation, flags, pitch);
+    }
+
     fn register_message(&mut self, name: &str, size: MsgSize) -> Result<UserMsgId, EngineError> {
         self.log("eng.RegUserMsg", None);
         self.e.register_user_msg(name, size)
@@ -378,6 +480,10 @@ impl<S: EntityStore> Context for Cx<'_, S> {
     fn light_style(&mut self, style: u8, pattern: &str) {
         self.log("eng.LightStyle", None);
         self.e.set_light_style(style, pattern);
+    }
+
+    fn static_decal(&mut self, origin: Vec3, decal: u16, entity: i32, model: u16) {
+        self.e.static_decal(origin, decal, entity, model);
     }
 
     fn cvar_register(&mut self, name: &str, default: &str, flags: i32) {

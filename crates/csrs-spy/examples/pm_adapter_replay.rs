@@ -287,7 +287,7 @@ mod imp {
         let map_name = bsp.file_stem().unwrap().to_string_lossy().into_owned();
         let bytes = std::fs::read(&bsp).expect("read the map");
         let map = Map::new(csrs_bsp::load(&bytes, &LoadOptions { world: true, hulls: CS_HULLS, entities: None }).expect("load the map"));
-        let studio = Studio { models: vec![StudioModel { flags: 0, numbones: 0, hitboxes: Vec::new(), sequences: Vec::new() }], ..Studio::default() };
+        let studio = Studio { models: vec![StudioModel { flags: 0, numbones: 0, body_variations: 1, hitboxes: Vec::new(), sequences: Vec::new() }], ..Studio::default() };
         let mut t = Totals::default();
         let mut st = Box::<PmState>::default();
         let mut p = new_player_move();

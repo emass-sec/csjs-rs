@@ -19,9 +19,13 @@
 //! <t> <player> cmd <words...>          # a client command, e.g. `kill`
 //! <t> <player> push <x,y,z>            # set the velocity once
 //! <t> <player> base <x,y,z>            # hold a base velocity (conveyor emulation); 0,0,0 stops
+//! <t> changelevel <map>               # the engine's own `changelevel` (S4 task 6c); scenarios without players only
 //! <t> end
 //! ```
-//! Times are seconds after the director starts (all players alive and on the ground).
+//! Times are seconds after the director starts (all players alive and on the ground). After a `changelevel`, the
+//! game's clock starts again on the new map; the director waits for that and keeps counting from the step's time,
+//! so a step at `t + 5` runs five seconds into the new map. A scenario without players is a map-load recording: the
+//! director starts as soon as the map has settled.
 //! Targets: `home` (position at start), `pos:x,y,z`, `ent:<classname>:<n>:<top|inside|front>` (`@name` in place of
 //! the class name selects by `targetname`; `use` takes the same),
 //! `near:<player>:dx,dy,dz`, `high` (under the ceiling above the current position).
@@ -60,6 +64,8 @@ pub enum Verb {
     /// trigger_push does (Xash `sv_phys.c:170-172`; kept for the move by the flag, `sv_pmove.c:505-509`, and copied
     /// into pmove at `sv_pmove.c:528`).
     Base([f32; 3]),
+    /// The engine's `changelevel <map>` (`sv_cmds.c` `SV_ChangeLevel_f`), queued in the command buffer.
+    ChangeLevel(String),
     End,
 }
 
@@ -152,6 +158,7 @@ pub fn parse(text: &str) -> Result<Scenario, String> {
         let (player, rest) = match w.get(1) {
             Some(&"mark") => (None, &w[1..]),
             Some(&"end") => (None, &w[1..]),
+            Some(&"changelevel") => (None, &w[1..]),
             Some(p) => (Some(p.to_string()), &w[2..]),
             None => return Err(err("missing verb".into())),
         };
@@ -163,6 +170,13 @@ pub fn parse(text: &str) -> Result<Scenario, String> {
         let verb = match rest {
             ["mark", label @ ..] => Verb::Mark(label.join(" ")),
             ["end"] => Verb::End,
+            ["changelevel", map] => {
+                // Goes into the engine's command buffer: a plain map name only.
+                if map.is_empty() || !map.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+                    return Err(err(format!("bad map name {map}")));
+                }
+                Verb::ChangeLevel(map.to_string())
+            }
             ["tp", target] => Verb::Tp(parse_target(target).map_err(err)?, None),
             ["tp", target, yaw] => Verb::Tp(parse_target(target).map_err(err)?, Some(num(yaw).map_err(err)?)),
             ["look", yaw, pitch] => Verb::Look(if *yaw == "keep" { None } else { Some(num(yaw).map_err(err)?) }, num(pitch).map_err(err)?),
@@ -190,8 +204,9 @@ pub fn parse(text: &str) -> Result<Scenario, String> {
         };
         sc.steps.push(Step { t, player, verb });
     }
-    if sc.players.is_empty() {
-        return Err("no players".into());
+    // The fake players are the director's own clients; it does not carry them across a level change.
+    if !sc.players.is_empty() && sc.steps.iter().any(|s| matches!(s.verb, Verb::ChangeLevel(_))) {
+        return Err("changelevel needs a scenario without players".into());
     }
     sc.steps.sort_by(|a, b| a.t.total_cmp(&b.t));
     Ok(sc)
@@ -289,3 +304,29 @@ pub fn place_candidates(min: [f32; 3], max: [f32; 3], place: Place) -> Vec<([f32
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_map_load_scenario_has_no_players_and_changes_level() {
+        let sc = parse("0 mark start\n2 changelevel de_inferno\n9 changelevel de_dust2\n12 end\n").unwrap();
+        assert!(sc.players.is_empty());
+        let verbs: Vec<_> = sc.steps.iter().map(|s| s.verb.clone()).collect();
+        assert_eq!(
+            verbs,
+            [Verb::Mark("start".into()), Verb::ChangeLevel("de_inferno".into()), Verb::ChangeLevel("de_dust2".into()), Verb::End]
+        );
+        assert!(sc.steps.iter().all(|s| s.player.is_none()));
+    }
+
+    #[test]
+    fn changelevel_is_refused_with_players_and_with_odd_names() {
+        assert!(parse("player A 1\n1 changelevel de_inferno\n").unwrap_err().contains("without players"));
+        assert!(parse("1 changelevel de_x;quit\n").unwrap_err().contains("bad map name"));
+        assert!(parse("1 changelevel\n").is_err());
+        assert!(parse("1 A move 1 0 0\n").unwrap_err().contains("unknown player"));
+    }
+}
+

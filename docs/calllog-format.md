@@ -120,6 +120,11 @@ Run-dependent values have known causes [verified in source]:
   differ per process.
 - The frame times follow the wall clock (`Host_Autosleep`), so how commands fall into frames varies.
 
+Both can be reproduced (S4 task 6c): `crates/csrs-spy/examples/rng_oracle.rs` recovers a session's seed from its own
+draws, and the tests read it from `seed.txt` beside the log (one line, the Unix time; the engine seed is its
+negation); a `frame` record carries each frame's `globals->time` and `frametime`, so a test can replay the frames
+with the reference's own lengths (`crates/csrs-gamedll/tests/level_changes.rs`).
+
 ## What the log does not contain
 
 - The engine's work that does not cross the tables: its own physics, networking and precache bookkeeping. It is

@@ -170,6 +170,11 @@ impl CGame {
         report::snapshot().coverage(&engfuncs::implemented())
     }
 
+    /// The studio data blocks `GetModelPtr` handed out, and their bytes (one per model path, kept for the process).
+    pub fn studio_usage(&self) -> (usize, usize) {
+        adapter::with(|a| a.heap.mem.studio_usage()).unwrap_or((0, 0))
+    }
+
     /// The texts the game gave `ServerCommand` (the engine has no command buffer yet).
     pub fn server_commands(&self) -> Vec<String> {
         adapter::with(|a| a.server_commands.clone()).unwrap_or_default()
@@ -338,12 +343,13 @@ impl CGame {
         }
     }
 
-    fn description<C: Context<Store = CEdictStore>>(&self, cx: &mut C) {
-        if let Some(f) = self.dll.pfnGetGameDescription {
-            // SAFETY: returns the game's static string.
-            let d = self.call(cx, "dll.GetGameDescription", None, || unsafe { c_str_lossy(f()) });
-            report::note(format!("GetGameDescription: {}", d.unwrap_or_default()));
-        }
+    fn description<C: Context<Store = CEdictStore>>(&self, cx: &mut C) -> Option<String> {
+        let f = self.dll.pfnGetGameDescription?;
+        // SAFETY: returns the game's static string.
+        let d = self.call(cx, "dll.GetGameDescription", None, || unsafe { c_str_lossy(f()) });
+        report::set_fact(report::last_exited(), "r.r", d.clone().unwrap_or_else(|| "null".into()));
+        report::note(format!("GetGameDescription: {}", d.as_deref().unwrap_or_default()));
+        d
     }
 }
 
@@ -363,12 +369,17 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
         if let Some(f) = self.dll.pfnGetHullBounds {
             let mut hulls = self.hulls;
             for (h, hull) in hulls.iter_mut().enumerate() {
-                let (mut mins, mut maxs) = ([0f32; 3], [0f32; 3]);
+                let (mut mins, mut maxs) = (csrs_game::DEFAULT_PLAYER_HULLS.0[h], csrs_game::DEFAULT_PLAYER_HULLS.1[h]);
                 let (pmin, pmax) = (mins.as_mut_ptr(), maxs.as_mut_ptr());
-                // SAFETY: two writable `vec3_t`s for the call. C passes its defaults in the arrays and keeps whatever
-                // the game writes; here they start at zero and a hull the game does not answer (0) keeps the
-                // engine's default (`None`). ReGameDLL writes only the hulls it answers.
+                // SAFETY: two writable `vec3_t`s for the call. As in C, they hold the engine's defaults and the
+                // game overwrites the hulls it answers; a hull it does not answer (0) keeps the engine's default
+                // (`None` here). ReGameDLL writes only the hulls it answers.
                 let r = self.call(cx, "dll.GetHullBounds", None, || unsafe { f(h as c_int, pmin, pmax) });
+                let at = report::last_exited();
+                report::set_fact(at, "a.hull", h.to_string());
+                report::set_fact(at, "r.r", r.to_string());
+                report::set_fact(at, "r.mins", report::vec3(mins));
+                report::set_fact(at, "r.maxs", report::vec3(maxs));
                 *hull = (r != 0).then_some((mins, maxs));
             }
             self.hulls = hulls;
@@ -427,7 +438,13 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
             }
         });
         self.simple(cx, "dll.ResetGlobalState", self.dll.pfnResetGlobalState);
-        self.description(cx);
+        // "Let's not have any servers with no name" (`sv_init.c:963-965`): only while `hostname` is empty, so on the
+        // first map and not on a level change (task 6c, the level-change log); then the hostname is the description.
+        if cx.cvar_string("hostname").is_empty() {
+            if let Some(d) = self.description(cx) {
+                cx.cvar_set("hostname", &d);
+            }
+        }
     }
 
     /// The class step of `SV_ParseEdict` (`sv_game.c:4897-4960`): `KeyValue("classname")` with no class name first
@@ -492,6 +509,7 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
         self.call(cx, "dll.ServerActivate", None, || unsafe { f(base, count, c_int::from(max_clients)) });
         let at = report::last_exited();
         report::set_fact(at, "a.count", count.to_string());
+        report::set_fact(at, "a.map", cx.map_name().to_owned());
         report::set_fact(at, "a.maxclients", max_clients.to_string());
     }
 
@@ -513,23 +531,8 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
     fn touch(&mut self, cx: &mut C, e: EntityId, other: EntityId, contact: &TraceResult) {
         let r = region::current();
         let hit = contact.hit.map_or(r.ptr(0), |h| r.ptr(usize::from(h.index())));
-        let c = *contact;
-        adapter::with(|a| {
-            let g = a.globals();
-            // SAFETY: the adapter's own globals; C does not run.
-            unsafe {
-                (*g).trace_allsolid = f32::from(u8::from(c.all_solid));
-                (*g).trace_startsolid = f32::from(u8::from(c.start_solid));
-                (*g).trace_fraction = c.fraction;
-                (*g).trace_endpos = c.end;
-                (*g).trace_plane_normal = c.plane_normal;
-                (*g).trace_plane_dist = c.plane_dist;
-                (*g).trace_ent = hit;
-                (*g).trace_inopen = f32::from(u8::from(c.in_open));
-                (*g).trace_inwater = f32::from(u8::from(c.in_water));
-                (*g).trace_hitgroup = c.hitgroup;
-            }
-        });
+        // `SV_Impact` copies the contact with `SV_CopyTraceToGlobal`, which also clears `trace_flags`.
+        adapter::copy_trace_to_globals(contact, hit);
         self.pair(cx, "dll.Touch", e, other, self.dll.pfnTouch);
     }
 
