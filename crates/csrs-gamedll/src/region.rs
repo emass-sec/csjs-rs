@@ -3,10 +3,17 @@
 //! back without reaching through a reference to the store (which the engine borrows mutably while C runs).
 //!
 //! Found by Miri in the S4 task 5a spike: keeping `*const Store` taken from `&Store` dies at the engine's next
-//! `&mut` borrow (Stacked Borrows). A [`Region`] keeps only the block's raw base and capacity.
+//! `&mut` borrow (Stacked Borrows). A [`Region`] keeps only the raw bases of the block and of its side table.
 //!
 //! The current region is per thread ([`current`]): record accessors need it to turn the edict pointers in fields
-//! (`owner`, `aiment`, …) into handles, and their signatures are the native trait's, with no room for it.
+//! (`owner`, `aiment`, …) into handles, and their signatures are the native trait's, with no room for it. It is
+//! installed by [`crate::heap::CHeap`] and stays installed exactly as long as that memory lives (review C1, P5), so a
+//! region read from [`current`] always names live memory. `Region` is crate-private (review H1): no caller outside
+//! the crate can keep one past its memory.
+//!
+//! **Rule 3 (section 20.3).** A record reference covers `entvars_t` only ([`crate::CEdict`]). `Region` reads the
+//! `free` and `serialnumber` words, which lie outside `entvars_t`, so its raw reads never overlap a live `&mut` to a
+//! record, even when a field of that record names the record itself (review C2).
 
 use core::ffi::c_int;
 use core::mem::offset_of;
@@ -14,21 +21,31 @@ use core::ptr;
 use std::cell::Cell;
 
 use csrs_abi::types::{Edict, EntVars};
-use csrs_game::EntityId;
+use csrs_game::{AbsBoxRule, EntityId};
 
-/// The block of `capacity` C records starting at `base`.
+/// Native-only record state the C layout has no room for (review M5): the abs-box rule a native class set. Lives in
+/// a side table beside the edict block, read and written only through raw pointers from its base.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Side {
+    pub rule: AbsBoxRule,
+    /// A native class set the rule: the C game's `SetAbsBox` is not called for this slot.
+    pub native: bool,
+}
+
+/// The block of `capacity` C records starting at `base`, and its side table.
 #[derive(Clone, Copy, Debug)]
-pub struct Region {
+pub(crate) struct Region {
     base: *mut Edict,
+    side: *mut Side,
     cap: usize,
 }
 
 impl Region {
-    pub const NONE: Region = Region { base: ptr::null_mut(), cap: 0 };
+    pub const NONE: Region = Region { base: ptr::null_mut(), side: ptr::null_mut(), cap: 0 };
 
-    /// `base` must come from the block's allocation itself (rule 1), and the block must hold `cap` records.
-    pub(crate) fn new(base: *mut Edict, cap: usize) -> Self {
-        Region { base, cap }
+    /// `base` and `side` must come from the allocations themselves (rule 1), each holding `cap` entries.
+    pub(crate) fn new(base: *mut Edict, side: *mut Side, cap: usize) -> Self {
+        Region { base, side, cap }
     }
 
     pub fn base(&self) -> *mut Edict {
@@ -51,7 +68,8 @@ impl Region {
         (off % size == 0 && off / size < self.cap).then_some(off / size)
     }
 
-    /// The slot of an `entvars_t *` (class functions, `FindEntityByVars`): the record whose `v` it is.
+    /// The slot of an `entvars_t *` (class functions, `FindEntityByVars`, a record reference): the record whose `v`
+    /// it is.
     pub fn index_of_vars(&self, p: *const EntVars) -> Option<usize> {
         if (p as usize) < offset_of!(Edict, v) {
             return None;
@@ -70,10 +88,21 @@ impl Region {
         }
     }
 
+    /// The side table entry of slot `i`, or null outside the block.
+    pub fn side(&self, i: usize) -> *mut Side {
+        if i < self.cap {
+            // SAFETY: in bounds of the side table's allocation.
+            unsafe { self.side.add(i) }
+        } else {
+            ptr::null_mut()
+        }
+    }
+
     /// `SV_IsValidEdict` (`sv_game.c`, `SV_CheckEdict`): inside the block and not free. Reads the slot's `free`
     /// mirror, which the store keeps in step with the engine (`slot_init`, `slot_free`).
     pub fn is_valid(&self, i: usize) -> bool {
-        // SAFETY: `ptr` is inside the block or null; reading a plain `int` of a record no Rust reference writes now.
+        // SAFETY: `ptr` is inside the block, which lives while the region is installed; `free` lies outside
+        // `entvars_t`, so no record reference covers it (rule 3).
         i < self.cap && unsafe { (*self.ptr(i)).free } == 0
     }
 
@@ -110,8 +139,8 @@ thread_local! {
     static CURRENT: Cell<Region> = const { Cell::new(Region::NONE) };
 }
 
-/// The region of this thread's [`crate::CEdictStore`], or [`Region::NONE`].
-pub fn current() -> Region {
+/// The region of this thread's live [`crate::heap::CHeap`], or [`Region::NONE`].
+pub(crate) fn current() -> Region {
     CURRENT.get()
 }
 
@@ -139,7 +168,7 @@ mod tests {
     fn pointers_are_checked_by_address() {
         let mut block: Vec<core::mem::MaybeUninit<Edict>> = Vec::with_capacity(4);
         let base = block.as_mut_ptr() as *mut Edict;
-        let r = Region::new(base, 4);
+        let r = Region::new(base, ptr::null_mut(), 4);
         assert_eq!(r.index_of(r.ptr(3)), Some(3));
         assert_eq!(r.index_of(ptr::null()), None);
         assert_eq!(r.index_of(r.ptr(4)), None, "past the block");

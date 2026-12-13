@@ -658,6 +658,11 @@ game that writes into C memory and a native game with typed state, without copyi
 
 ## 11. `csrs-gamedll`: translating between the native interface and ReGameDLL
 
+*As built after task 6b-R, section 20 supersedes this section where they differ: records cover `entvars_t` only,
+the memory is a jointly owned `CHeap`, the context is lent down to nested hooks instead of withdrawn, the game's
+`SetAbsBox` and `OnFreeEntPrivateData` run through `CGame::legacy_hooks()` rather than store hooks, and D24 is
+accepted with modifications (20.5). The table below is the 6b design.*
+
 `csrs-gamedll` implements the native traits **towards the engine** (`EntityStore` as `CEdictStore`, `Game`, the bones
 hook) and the C tables **towards ReGameDLL**. The engine sees only the native side (D21 exit criterion: `csrs-engine`
 does not depend on `csrs-abi`).
@@ -1316,3 +1321,36 @@ default. Returning would let C read out-parameters that were never written. An o
 - **i686 Miri** for the real layouts and a `string_t` without the 64-bit reach workaround (container approved, D26).
 - **Valgrind memcheck** on the real library's integration tests (M1, two maps). Upstream defects are separated from
   adapter defects by the stack of each report.
+
+### 20.7 As built (task 6b-R) [verified: code, tests, runs; details and numbers in `docs/s4-results.md` 6b-R]
+
+The design above was implemented as written, with these differences and measurements:
+
+- **Identity and state checks** are assertions in Rust, before any C frame, on every top-level call: the thread's
+  region must be the game's heap (C1), the legacy hooks must be installed on the engine, the game must not be shut
+  down (L7) and the adapter must not be poisoned. A failure is a host error and panics; it is not a report line.
+- **P4, P5, P6.** P4 is refused at run time (`StoreError::RegionInUse` while the game holds the memory). P5 and P6 do
+  not compile (`compile_fail` examples on `CEdictStore`), and neither does a safe `impl GameLibrary`. P6's run-time
+  half (a `string_t` naming unmapped memory) reads as empty and is counted.
+- **Panic containment** was exercised on a real nested path through a test-only fault injection (feature
+  `testkit`, enabled only by the crate's own tests): the panic is reported once, every later call from C is refused,
+  and the original payload reaches the Rust caller of the game.
+- **Arena reuse.** After a map change, the arena takes the first kept block large enough and moves it up behind the
+  current one, so the same sequence of allocations reuses the same blocks (a test found the first version growing).
+  ReGameDLL allocates about 4 KB of strings for `de_dust2`; the arena's first block is 1 MiB in M1.
+- **Foreign strings** (20.5, step 2): **0** on `de_dust2`, in M1 and in the two-map test; every `string_t` resolved
+  through the arena or known memory. The fault-free read is in place on i686 and tested on its own.
+- **Two-map acceptance (D24 modification 5), partly met.** The real library loads `de_dust2` three times in one
+  hosting (two map changes) under both fills. A distinct second map is blocked by engine slots the adapter does not
+  implement yet; each stock map tried stops with the fail-stop report line: `pfnTraceLine` (`de_inferno`,
+  `de_dust`), `pfnModelFrames` (`de_aztec`, `de_train`, `de_nuke`, `de_vertigo`), `pfnFindEntityByString`
+  (`de_cbble`), `pfnGetModelPtr` (`cs_office`). Carried to 6c.
+- **Found by the new checks, fixed in the engine:** the state hash hashed string fields other than the four named
+  ones by handle, against its own rule (found by M5; `FieldValue::Str` now carries the handle and the hash resolves
+  every string field to its text); the game's time was 1 instead of 0 during the pre-map `ResetGlobalState` and
+  `GetGameDescription` (found by M3; C sets `sv.time = globals->time = 1.0` after them, `sv_init.c:978`); the map
+  title in the server data is now read as bytes.
+- **Not done here:** `run_player_move` (6c); the assembly entry still has no unwind information (L8: it never unwinds,
+  the hook it calls is guarded); a C level-change recording (L9 and the first-load-only calls of the two-map test
+  remain unverified against C).
+

@@ -95,12 +95,27 @@ impl core::ops::BitOr for EntFlags {
     }
 }
 
-/// A string in the engine's pool (`string_t`). 0 is the empty string.
+/// A string in the store's pool (`string_t` on the C store). **Opaque** (D24, modification 4): the bits are the
+/// store's own representation (a position in the native pool, a `string_t` offset in the C store). Engine and game
+/// code may only compare a `StrId` with [`StrId::EMPTY`], and must test whether a string is empty by its text, never
+/// by its id (an empty allocation is a new id in the C store, as in C; the native pool returns `EMPTY`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug, PartialOrd, Ord)]
-pub struct StrId(pub u32);
+pub struct StrId(u32);
 
 impl StrId {
+    /// The empty string, in every store (`iStringNull`).
     pub const EMPTY: StrId = StrId(0);
+
+    /// A handle from a store's own representation. Only a store calls this, for ids it issues or reads from its
+    /// own memory; the bits mean nothing to anyone else.
+    pub const fn from_bits(bits: u32) -> StrId {
+        StrId(bits)
+    }
+
+    /// The store's representation of this handle. Only the store that issued it may interpret the result.
+    pub const fn to_bits(self) -> u32 {
+        self.0
+    }
 }
 
 /// An index in the model precache table (`modelindex`). 0 is no model, 1 the world.

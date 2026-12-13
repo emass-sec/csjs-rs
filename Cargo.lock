@@ -147,6 +147,8 @@ dependencies = [
  "csrs-bsp",
  "csrs-engine",
  "csrs-game",
+ "csrs-game-synth",
+ "csrs-gamedll",
  "csrs-host",
  "serde_json",
 ]

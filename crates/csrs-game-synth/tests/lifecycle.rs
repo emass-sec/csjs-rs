@@ -36,7 +36,7 @@ fn loaded(max_clients: u8) -> (Engine<NativeStore>, Synth) {
 fn class_at<S: EntityStore>(e: &Engine<S>, i: u16) -> Option<String> {
     let id = e.entity_at(i)?;
     let r = e.store().get(usize::from(id.index()))?;
-    Some(e.string(r.classname()).to_owned())
+    Some(e.string(r.classname()).into_owned())
 }
 
 #[test]

@@ -27,7 +27,9 @@
 //! states it instead of leaving it implicit.
 
 use crate::id::EntityId;
-use crate::strings::StringPool;
+use std::borrow::Cow;
+
+use crate::strings::{StringPool, StringStore};
 use crate::types::{AbsBoxRule, EntFlags, ModelIndex, MoveType, Solid, StrId, Vec3};
 
 macro_rules! record {
@@ -196,6 +198,8 @@ pub enum FieldValue {
     V4([Vec3; 4]),
     Entity(Option<EntityId>),
     AbsBox(AbsBoxRule),
+    /// A string handle: opaque (D24), so a consumer that compares stores resolves it to its text.
+    Str(StrId),
 }
 
 macro_rules! from_value {
@@ -212,7 +216,7 @@ from_value! {
     [Vec3; 4] => |v| FieldValue::V4(v),
     Option<EntityId> => |v| FieldValue::Entity(v),
     AbsBoxRule => |v| FieldValue::AbsBox(v),
-    StrId => |v| FieldValue::I32(v.0 as i32),
+    StrId => |v| FieldValue::Str(v),
     ModelIndex => |v| FieldValue::I32(i32::from(v.0)),
     Solid => |v| FieldValue::I32(v.0),
     MoveType => |v| FieldValue::I32(v.0),
@@ -223,9 +227,10 @@ pub trait FieldVisitor {
     fn field(&mut self, name: &'static str, v: FieldValue);
 }
 
-/// The records of every slot. The engine owns the store; slot bookkeeping (free flag, serial, free time, links)
-/// is the engine's, not the store's (`docs/game-interface.md`, section 5).
-pub trait EntityStore {
+/// The records of every slot, and (through [`StringStore`]) the strings they name. The engine owns the store; slot
+/// bookkeeping (free flag, serial, free time, links) is the engine's, not the store's (`docs/game-interface.md`,
+/// section 5). A store holds data only: it never calls game code (section 20, review M7).
+pub trait EntityStore: StringStore {
     type Rec: Record;
     /// Slots that exist (in use or free).
     fn len(&self) -> usize;
@@ -240,35 +245,19 @@ pub trait EntityStore {
     fn get(&self, index: usize) -> Option<&Self::Rec>;
     fn get_mut(&mut self, index: usize) -> Option<&mut Self::Rec>;
 
-    // ---- strings (S4 task 6b, decision D24) ----
+    // ---- slot notifications (data only) ----
     //
-    // The store holds the string pool because a C store's `StrId` is a `string_t` offset that C resolves itself
-    // (`crate::strings`). The engine allocates and reads every string through these.
-
-    /// `ALLOC_STRING`, with the escape rule of [`crate::strings::process_escapes`].
-    fn alloc_string(&mut self, s: &str) -> StrId;
-    /// The text of an id; empty for one the store cannot resolve (a C store also reports it).
-    fn string(&self, s: StrId) -> &str;
-    /// Drops the map's strings (`Mem_EmptyPool( svgame.stringspool )` at deactivation, `sv_init.c:705`).
-    fn clear_strings(&mut self);
-
-    // ---- slot hooks (S4 task 6b) ----
-    //
-    // For a store whose records another runtime reads too (ReGameDLL through `csrs-gamedll`): the engine tells it what
-    // the C engine does to an `edict_t` at the same point. A native store ignores all three.
+    // For a store whose records another runtime reads too (ReGameDLL through `csrs-gamedll`): the engine tells it
+    // the slot state the C engine keeps in the `edict_t` itself. They carry data and never call game code; the game
+    // library's own hooks at these points are `crate::legacy::LegacyHooks`, which the engine calls (section 20).
+    // A native store ignores both.
 
     /// `SV_InitEdict` (`sv_game.c:969-982`), before the record is [`Record::reset`]: the slot is in use, with
-    /// `serial`. The C store frees private data left on the slot and mirrors `free` and `serialnumber`.
+    /// `serial`. The C store mirrors `free` and `serialnumber` into the C words.
     fn slot_init(&mut self, _index: usize, _serial: u32) {}
-    /// `SV_FreeEdict` (`sv_game.c:990-1018`), after the unlink and before the engine clears the record's fields: the
-    /// slot is free, with its new `serial`. The C store calls the game's `OnFreeEntPrivateData` here, then frees the
-    /// private data, as `SV_FreePrivateData` does at that point.
+    /// `SV_FreeEdict` (`sv_game.c:990-1018`), after the game's private data is gone and before the engine clears the
+    /// record's fields: the slot is free, with its new `serial` and free time. The C store mirrors them.
     fn slot_free(&mut self, _index: usize, _serial: u32, _freetime: f32) {}
-    /// `pfnSetAbsBox` at a link (`sv_world.c:636`): `true` when the store wrote `absmin`/`absmax` itself (the C
-    /// game's own `SetAbsBox`); `false` lets the engine apply the record's [`AbsBoxRule`].
-    fn link_abs_box(&mut self, _index: usize) -> bool {
-        false
-    }
 }
 
 /// The native store: a growable `Vec` of [`NativeRecord`], and the native [`StringPool`].
@@ -306,11 +295,14 @@ impl EntityStore for NativeStore {
     fn get_mut(&mut self, index: usize) -> Option<&mut NativeRecord> {
         self.recs.get_mut(index)
     }
-    fn alloc_string(&mut self, s: &str) -> StrId {
+}
+
+impl StringStore for NativeStore {
+    fn alloc_bytes(&mut self, s: &[u8]) -> StrId {
         self.strings.alloc(s)
     }
-    fn string(&self, s: StrId) -> &str {
-        self.strings.get(s)
+    fn string_bytes(&self, s: StrId) -> Cow<'_, [u8]> {
+        Cow::Borrowed(self.strings.get(s))
     }
     fn clear_strings(&mut self) {
         self.strings.clear();

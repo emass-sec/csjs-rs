@@ -1,42 +1,54 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! [`CEdictStore`]: the engine's entity store as C memory. `max_edicts` `edict_t`s in one fixed block (i386 layout
-//! from `csrs-abi`), never moved, because ReGameDLL keeps pointers into it for the whole map; the engine reads and
-//! writes the same records through the [`Record`] accessors of [`CEdict`], which translate edict pointers and
-//! `string_t` offsets (`docs/game-interface.md`, sections 11 and 18.2).
+//! from `csrs-abi`), never moved, because ReGameDLL keeps pointers into it; the engine reads and writes the same
+//! records through the [`Record`] accessors of [`CEdict`], which translate edict pointers and `string_t` offsets
+//! (`docs/game-interface.md`, sections 11, 18.2 and 20).
 //!
-//! The store also owns the string arena (`pStringBase`), so the engine's `StrId` is ReGameDLL's `string_t`
-//! (decision D24), and the slot hooks: the C engine runs the game's `OnFreeEntPrivateData` inside `SV_FreeEdict` and
-//! its `SetAbsBox` inside `SV_LinkEdict`, nested in the engine's own work; [`CEdictStore`] does the same, with the
-//! context withdrawn (rule 4).
+//! The memory belongs to a [`CHeap`] the store shares with the game hosted on it (rule 7, review C1). The store
+//! holds the string pool (decision D24, accepted with modifications): a `StrId` is the `string_t` itself. A store
+//! holds data only and never calls game code (review M7): the game's `OnFreeEntPrivateData` and `SetAbsBox` run
+//! through the engine's legacy hooks ([`crate::CGame::legacy_hooks`]).
 
-use core::cell::{Cell, UnsafeCell};
-use core::ffi::c_char;
-use core::ptr::{self, NonNull};
-use std::alloc::{alloc_zeroed, dealloc, Layout};
+use core::cell::UnsafeCell;
+use core::ptr;
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use csrs_abi::types::{Edict, EntVars, StringT};
-use csrs_game::{AbsBoxRule, EntFlags, EntityId, EntityStore, ModelIndex, MoveType, Record, Solid, StrId, Vec3};
+use csrs_game::{AbsBoxRule, EntFlags, EntityId, EntityStore, ModelIndex, MoveType, Record, Solid, StrId, StringStore, Vec3};
 
-use crate::active;
-use crate::cmem::{until_nul, Arena, CMemory};
-use crate::region::{self, Region};
+pub use crate::heap::StoreError;
+use crate::cmem::until_nul;
+use crate::heap::CHeap;
+use crate::region::{self, Side};
 use crate::report;
 
-/// One slot's `edict_t`. `#[repr(transparent)]`, so a pointer to it is the `edict_t *` C sees; an [`UnsafeCell`],
-/// so a shared reference to it never claims that C cannot write it (rule 3).
+/// One slot's record: the `entvars_t` of its `edict_t` (`v`), and nothing else. `#[repr(transparent)]`, so a pointer
+/// to it is the `entvars_t *` C sees; an [`UnsafeCell`], so a shared reference to it never claims that C cannot
+/// write it (rule 3).
+///
+/// **Only `entvars_t` (review C2).** A `&mut CEdict` never covers the record's `free`, `serialnumber` or
+/// `pvPrivateData` words, which the region reads and the slot notifications write through the block's raw base. So a
+/// field that names the record itself (`pev->owner = ENT(pev)`) translates without a raw read inside a live `&mut`.
 #[repr(transparent)]
-pub struct CEdict(UnsafeCell<Edict>);
+pub struct CEdict(UnsafeCell<EntVars>);
 
 impl CEdict {
     fn vars(&self) -> &EntVars {
         // SAFETY: C writes records only while it runs, and the engine holds no record reference across a call that
         // reaches C (rule 3); one thread.
-        unsafe { &(*self.0.get()).v }
+        unsafe { &*self.0.get() }
     }
 
     fn vars_mut(&mut self) -> &mut EntVars {
-        &mut self.0.get_mut().v
+        self.0.get_mut()
+    }
+
+    /// The side table entry of this record's slot (address arithmetic on the record's own address, never a read
+    /// through it), or null when the record is not in the thread's region.
+    fn side(&self) -> *mut Side {
+        let r = region::current();
+        r.index_of_vars(self.0.get()).map_or(ptr::null_mut(), |i| r.side(i))
     }
 }
 
@@ -73,13 +85,13 @@ macro_rules! int_newtype {
 }
 int_newtype!(Solid, MoveType, EntFlags);
 
-/// `string_t` is the offset itself (D24).
+/// `string_t` is the offset itself (D24): the C store's representation of a `StrId`.
 impl CField<StrId> for StringT {
     fn read(&self) -> StrId {
-        StrId(*self as u32)
+        StrId::from_bits(*self as u32)
     }
     fn write(&mut self, v: StrId) {
-        *self = v.0 as StringT;
+        *self = v.to_bits() as StringT;
     }
 }
 
@@ -140,19 +152,33 @@ macro_rules! record {
                 [v.vuser1, v.vuser2, v.vuser3, v.vuser4] = a;
             }
 
-            /// Not stored: the C store's abs box is the game's own `SetAbsBox` ([`EntityStore::link_abs_box`]).
+            /// From the side table (review M5): a native class's rule, else `Standard`. A slot whose rule a native
+            /// class set is skipped by the C game's `SetAbsBox` hook, so the engine applies the rule.
             fn abs_box_rule(&self) -> AbsBoxRule {
-                AbsBoxRule::Standard
+                let s = self.side();
+                // SAFETY: inside the side table, which lives while the region is installed; no reference covers it.
+                if s.is_null() { AbsBoxRule::Standard } else { unsafe { (*s).rule } }
             }
-            fn set_abs_box_rule(&mut self, _v: AbsBoxRule) {}
+            fn set_abs_box_rule(&mut self, v: AbsBoxRule) {
+                let s = self.side();
+                if !s.is_null() {
+                    // SAFETY: as above.
+                    unsafe { *s = Side { rule: v, native: true } };
+                }
+            }
 
             /// `SV_InitEdict`'s part on the record (`sv_game.c:969-982`): `entvars_t` zeroed, `pContainingEntity`
-            /// pointing back at the record, the four controllers at 0x7F. `free`, `serialnumber` and the private data
-            /// are the slot hooks' ([`EntityStore::slot_init`]).
+            /// pointing back at the record, the four controllers at 0x7F; the side table entry cleared. `free`,
+            /// `serialnumber` and the private data are the slot notifications' and the legacy hooks'.
             fn reset(&mut self) {
                 let r = region::current();
                 // The back pointer comes from the block's raw base, never from `self` (rule 1).
-                let me = r.index_of(self.0.get()).map_or(ptr::null_mut(), |i| r.ptr(i));
+                let me = r.index_of_vars(self.0.get()).map_or(ptr::null_mut(), |i| r.ptr(i));
+                let s = self.side();
+                if !s.is_null() {
+                    // SAFETY: inside the side table; no reference covers it.
+                    unsafe { *s = Side::default() };
+                }
                 let v = self.vars_mut();
                 // SAFETY: every field of `entvars_t` is an integer, a float or a raw pointer: all zero is valid.
                 *v = unsafe { core::mem::zeroed::<EntVars>() };
@@ -256,167 +282,152 @@ record! {
     starttime / set_starttime: f32 = starttime,
 }
 
-/// The game library's functions the slot hooks call: `DLL_FUNCTIONS::pfnSetAbsBox` and
-/// `NEW_DLL_FUNCTIONS::pfnOnFreeEntPrivateData`.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct GameHooks {
-    pub set_abs_box: Option<unsafe extern "C" fn(*mut Edict)>,
-    pub on_free: Option<unsafe extern "C" fn(*mut Edict)>,
-}
-
-/// Why a store could not be made.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StoreError {
-    /// This thread already has a C store (one game library per process, rule 6).
-    RegionInUse,
-    /// No edicts asked for, or too many to allocate.
-    BadCapacity(usize),
-}
-
-impl core::fmt::Display for StoreError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            StoreError::RegionInUse => write!(f, "this thread already has a C edict store"),
-            StoreError::BadCapacity(n) => write!(f, "cannot allocate {n} edicts"),
-        }
-    }
-}
-
-impl std::error::Error for StoreError {}
-
-/// The C store. Dropping it frees the edicts, the arena and the private data still allocated without calling the
-/// game (deactivate the map first, as the C engine does before it unloads anything).
+/// The C store: a handle on the jointly owned [`CHeap`]. Dropping it frees the memory only when no game holds it
+/// any more, and never under a real library (rule 7).
+///
+/// The review's probes P5 and P6 (`docs/s4-task6b-independent-review.md`, appendix A) were undefined behaviour from
+/// safe code; they no longer compile (review H1). P5, a region kept past its store:
+/// ```compile_fail
+/// let store = csrs_gamedll::CEdictStore::new(8, 256).unwrap();
+/// let r = store.region();
+/// ```
+/// P6, an arbitrary span declared readable:
+/// ```compile_fail
+/// let store = csrs_gamedll::CEdictStore::new(8, 256).unwrap();
+/// store.memory().add_readable(core::ptr::null(), 16);
+/// ```
+/// And a game library whose promises the adapter relies on is an `unsafe trait` to implement:
+/// ```compile_fail
+/// struct L;
+/// impl csrs_gamedll::GameLibrary for L {
+///     unsafe fn give_fnptrs(&self, _: *mut csrs_abi::tables::EngineFuncs, _: *mut csrs_abi::types::GlobalVars) -> bool { true }
+///     unsafe fn new_dll_functions(&self, _: *mut csrs_abi::tables::NewDllFunctions) -> bool { true }
+///     unsafe fn entity_api(&self, _: *mut csrs_abi::tables::DllFunctions) -> bool { true }
+///     fn class(&self, _: &core::ffi::CStr) -> Option<csrs_gamedll::ClassFn> { None }
+///     fn readable_spans(&self) -> Vec<(*const u8, usize)> { Vec::new() }
+///     fn describe(&self) -> String { String::new() }
+/// }
+/// ```
 pub struct CEdictStore {
-    base: NonNull<CEdict>,
-    layout: Layout,
-    cap: usize,
+    heap: Rc<CHeap>,
     len: usize,
-    arena: Arena,
-    mem: Rc<CMemory>,
-    /// Shared with [`crate::CGame`], which clears it when dropped, so a slot freed afterwards never calls the game.
-    hooks: Rc<Cell<GameHooks>>,
 }
 
 impl core::fmt::Debug for CEdictStore {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("CEdictStore").field("capacity", &self.cap).field("len", &self.len).field("strings_used", &self.arena.used()).finish_non_exhaustive()
+        f.debug_struct("CEdictStore").field("capacity", &self.heap.capacity()).field("len", &self.len).field("strings", &self.arena_usage()).finish_non_exhaustive()
     }
-}
-
-/// `SV_FreePrivateData` (`sv_game.c:947-960`): if the slot has private data, the game's `OnFreeEntPrivateData` (with
-/// the context withdrawn), then the block is freed if it is one of ours, and the pointer cleared. Used by the store's
-/// slot hooks and by the `PvAllocEntPrivateData` and `FreeEntPrivateData` trampolines.
-pub(crate) fn free_private(region: Region, mem: &CMemory, on_free: Option<unsafe extern "C" fn(*mut Edict)>, i: usize) {
-    let p = region.ptr(i);
-    if p.is_null() {
-        return;
-    }
-    // SAFETY: `p` is a record of the block, derived from its raw base; no Rust reference to it is held.
-    if unsafe { (*p).pvPrivateData }.is_null() {
-        return;
-    }
-    if let Some(f) = on_free {
-        report::enter("new.OnFreeEntPrivateData", region.serial(i).map(|s| (i as u16, s)), None);
-        // SAFETY: the game's own function on a record of the block; the context is withdrawn for it.
-        active::withdrawn(|| unsafe { f(p) });
-        report::exit();
-    }
-    // C reads the field again after the call (`sv_game.c:956`).
-    // SAFETY: as above.
-    let pv = unsafe { (*p).pvPrivateData };
-    if !pv.is_null() && !mem.free_private(pv) {
-        report::note(format!("edict {i}: private data not allocated by the engine left to the game"));
-    }
-    // SAFETY: as above.
-    unsafe { (*p).pvPrivateData = ptr::null_mut() };
 }
 
 impl CEdictStore {
-    /// `max_edicts` cleared records and a string arena of `string_capacity` bytes. Installs the block as this
-    /// thread's [`Region`].
+    /// `max_edicts` cleared records (at most [`crate::MAX_EDICTS`]) and a string arena whose first block has
+    /// `string_capacity` bytes. Installs the block as this thread's region; fails while another C store's memory
+    /// lives on this thread.
     pub fn new(max_edicts: usize, string_capacity: usize) -> Result<CEdictStore, StoreError> {
-        if max_edicts == 0 {
-            return Err(StoreError::BadCapacity(0));
-        }
-        let layout = Layout::array::<CEdict>(max_edicts).map_err(|_| StoreError::BadCapacity(max_edicts))?;
-        // SAFETY: a non-zero size. All-zero bytes are a valid `edict_t` (integers, floats, raw pointers).
-        let base = NonNull::new(unsafe { alloc_zeroed(layout) } as *mut CEdict).ok_or(StoreError::BadCapacity(max_edicts))?;
-        let region = Region::new(base.as_ptr() as *mut Edict, max_edicts);
-        if !region::install(region) {
-            // SAFETY: allocated just above with this layout.
-            unsafe { dealloc(base.as_ptr() as *mut u8, layout) };
-            return Err(StoreError::RegionInUse);
-        }
-        let store = CEdictStore { base, layout, cap: max_edicts, len: 0, arena: Arena::new(string_capacity), mem: Rc::new(CMemory::default()), hooks: Rc::default() };
-        // `SV_LoadProgs` marks every edict free before the game is loaded (`sv_game.c:5320-5321`).
-        for i in 0..max_edicts {
-            // SAFETY: inside the block, from its raw base.
-            unsafe { (*store.region().ptr(i)).free = 1 };
-        }
-        Ok(store)
+        Ok(CEdictStore { heap: CHeap::new(max_edicts, string_capacity)?, len: 0 })
     }
 
-    /// The block as C sees it.
-    pub fn region(&self) -> Region {
-        Region::new(self.base.as_ptr() as *mut Edict, self.cap)
-    }
-
-    /// `globalvars_t::pStringBase`: the arena's first byte (a NUL).
-    pub fn string_base(&self) -> *const c_char {
-        self.arena.base() as *const c_char
-    }
-
-    /// Bytes of the arena in use, and its size.
+    /// Bytes of the arena in use, and allocated, over all its blocks.
     pub fn arena_usage(&self) -> (usize, usize) {
-        (self.arena.used(), self.arena.capacity())
+        self.heap.arena.borrow().usage()
     }
 
-    /// The private data, lent files and readable spans, shared with the adapter.
-    pub fn memory(&self) -> Rc<CMemory> {
-        Rc::clone(&self.mem)
+    /// The arena's blocks (block 0 plus those it grew by).
+    pub fn arena_blocks(&self) -> usize {
+        self.heap.arena.borrow().blocks()
     }
 
-    /// The game's hooks: set when the library is loaded, cleared when its [`crate::CGame`] is dropped.
-    pub(crate) fn hooks(&self) -> Rc<Cell<GameHooks>> {
-        Rc::clone(&self.hooks)
+    /// Files lent to the game (`LoadFileForMe`) and not yet returned.
+    pub fn lent_files(&self) -> usize {
+        self.heap.mem.file_count()
     }
 
-    /// The text of a `string_t`: in the arena, or (`MAKE_STRING` of the game's own data) in memory the adapter
-    /// knows to be readable. Anything else is reported and read as empty.
-    fn resolve(&self, id: StrId) -> &str {
-        let off = id.0 as i32;
-        let bytes = match self.arena.at(off as isize) {
-            Some(b) => b,
-            None => {
-                // `pStringBase + offset`, with 32-bit wrap-around as in C; the pointer keeps the provenance of the
-                // region found, never an integer's.
-                let addr = (self.arena.base() as usize).wrapping_add(off as isize as usize);
-                match self.mem.readable(addr) {
-                    // SAFETY: `len` bytes from `p` lie inside one known region; C does not run while the returned
-                    // borrow of `self` lives.
-                    Some((p, len)) => until_nul(unsafe { core::slice::from_raw_parts(p, len) }),
-                    None => {
-                        report::unresolved_string(off);
-                        return "";
-                    }
-                }
-            }
+    /// Private data blocks still allocated.
+    pub fn private_blocks(&self) -> usize {
+        self.heap.mem.private_count()
+    }
+
+    /// The slot of an `edict_t *` (for example one the game library kept), by address only, never read through:
+    /// `None` for null or a pointer that is not a record of this store's block.
+    pub fn slot_of(&self, p: *const Edict) -> Option<usize> {
+        self.heap.region().index_of(p)
+    }
+
+    /// Whether slot `i` is in use (`SV_IsValidEdict`).
+    pub fn slot_in_use(&self, i: usize) -> bool {
+        self.heap.region().is_valid(i)
+    }
+
+    pub(crate) fn heap(&self) -> &Rc<CHeap> {
+        &self.heap
+    }
+
+    fn edict(&self, i: usize) -> *mut Edict {
+        self.heap.region().ptr(i)
+    }
+
+    /// The bytes of a `string_t` (section 20.5): in the arena; else (`MAKE_STRING` of memory the game owns) in memory
+    /// the adapter knows; else, on the real target only, copied with a read that cannot fault; else reported and
+    /// empty (fail closed).
+    fn resolve(&self, id: StrId) -> Cow<'_, [u8]> {
+        let off = id.to_bits() as i32;
+        let (found, base) = {
+            let a = self.heap.arena.borrow();
+            (a.at(off), a.base())
         };
-        match core::str::from_utf8(bytes) {
-            Ok(s) => s,
-            Err(_) => {
-                report::non_utf8_string(off);
-                ""
+        let span = found.or_else(|| {
+            // `pStringBase + offset`, with 32-bit wrap-around as in C; the pointer keeps the provenance of the region
+            // found, never an integer's.
+            let addr = (base as usize).wrapping_add(off as isize as usize);
+            self.heap.mem.readable(addr)
+        });
+        if let Some((p, len)) = span {
+            // SAFETY: `len` bytes from `p` lie inside one block the heap owns, which lives as long as `self`. Their
+            // contents change only through `&mut self` (an allocation, a clear) or while C runs, which needs the
+            // engine's `&mut` borrow; neither can happen while this `&self` borrow lives (rule 3).
+            return Cow::Borrowed(until_nul(unsafe { core::slice::from_raw_parts(p, len) }));
+        }
+        let addr = (base as usize).wrapping_add(off as isize as usize);
+        match crate::foreign::c_string(addr) {
+            Some(bytes) => {
+                report::foreign_string();
+                Cow::Owned(bytes)
+            }
+            None => {
+                report::unresolved_string(off);
+                Cow::Borrowed(&[])
             }
         }
     }
 }
 
-impl Drop for CEdictStore {
-    fn drop(&mut self) {
-        region::uninstall(self.region());
-        // SAFETY: allocated in `new` with this layout; nothing uses the block after the store.
-        unsafe { dealloc(self.base.as_ptr() as *mut u8, self.layout) };
+impl StringStore for CEdictStore {
+    /// `SV_AllocString` into the arena. A refused allocation **stops the server** (D24, modification 1): it is
+    /// reported and panics, which the trampoline's guard turns into a poisoned adapter and a re-raise once C has
+    /// returned; it never hands C a 0 as if nothing happened.
+    fn alloc_bytes(&mut self, s: &[u8]) -> StrId {
+        let r = self.heap.arena.borrow_mut().alloc(s);
+        match r {
+            Some(off) => StrId::from_bits(off),
+            None => {
+                report::arena_refused(s.len());
+                panic!("string arena: ALLOC_STRING of {} bytes refused (no block can take it); the server stops", s.len());
+            }
+        }
+    }
+    fn string_bytes(&self, s: StrId) -> Cow<'_, [u8]> {
+        self.resolve(s)
+    }
+    /// As the trait's, and text that is not UTF-8 is counted (it is kept losslessly in [`Self::string_bytes`]).
+    fn string(&self, s: StrId) -> Cow<'_, str> {
+        let b = self.resolve(s);
+        if core::str::from_utf8(&b).is_err() {
+            report::non_utf8_string(s.to_bits() as i32);
+        }
+        csrs_game::strings::lossy(b)
+    }
+    fn clear_strings(&mut self) {
+        self.heap.arena.borrow_mut().clear();
     }
 }
 
@@ -427,47 +438,34 @@ impl EntityStore for CEdictStore {
         self.len
     }
     fn capacity(&self) -> usize {
-        self.cap
+        self.heap.capacity()
     }
     fn grow_to(&mut self, n: usize) {
-        let n = n.min(self.cap);
+        let n = n.min(self.heap.capacity());
         for i in self.len..n {
-            // SAFETY: inside the block; a short-lived reference while C does not run.
-            unsafe { &mut *self.base.as_ptr().add(i) }.reset();
+            self.len = i + 1;
+            if let Some(r) = self.get_mut(i) {
+                r.reset();
+            }
         }
         self.len = self.len.max(n);
     }
     fn get(&self, index: usize) -> Option<&CEdict> {
-        // SAFETY: inside the block (index < len <= cap).
-        (index < self.len).then(|| unsafe { &*self.base.as_ptr().add(index) })
+        // SAFETY: inside the block (index < len <= cap); the reference covers the record's `entvars_t` only, taken by
+        // address from the raw base (rule 3, review C2).
+        (index < self.len).then(|| unsafe { &*(ptr::addr_of_mut!((*self.edict(index)).v) as *const CEdict) })
     }
     fn get_mut(&mut self, index: usize) -> Option<&mut CEdict> {
-        // SAFETY: as in `get`; `&mut self` excludes other references the engine could hold.
-        (index < self.len).then(|| unsafe { &mut *self.base.as_ptr().add(index) })
+        // SAFETY: as in `get`; `&mut self` excludes every other reference the engine could hold to a record.
+        (index < self.len).then(|| unsafe { &mut *(ptr::addr_of_mut!((*self.edict(index)).v) as *mut CEdict) })
     }
 
-    fn alloc_string(&mut self, s: &str) -> StrId {
-        match self.arena.alloc(s) {
-            Some(off) => StrId(off),
-            None => {
-                report::arena_full(s.len());
-                StrId::EMPTY
-            }
-        }
-    }
-    fn string(&self, s: StrId) -> &str {
-        self.resolve(s)
-    }
-    fn clear_strings(&mut self) {
-        self.arena.clear();
-    }
-
+    /// `SV_InitEdict`'s slot words: in use, with `serial` (data only).
     fn slot_init(&mut self, index: usize, serial: u32) {
-        let r = self.region();
-        free_private(r, &self.mem, self.hooks.get().on_free, index);
-        let p = r.ptr(index);
+        let p = self.edict(index);
         if !p.is_null() {
-            // SAFETY: a record of the block, from its raw base.
+            // SAFETY: a record of the block, from its raw base; the words lie outside `entvars_t`, so no record
+            // reference covers them (rule 3).
             unsafe {
                 (*p).serialnumber = serial as i32;
                 (*p).free = 0;
@@ -475,10 +473,9 @@ impl EntityStore for CEdictStore {
         }
     }
 
+    /// `SV_FreeEdict`'s slot words: free, with the new serial and free time (data only).
     fn slot_free(&mut self, index: usize, serial: u32, freetime: f32) {
-        let r = self.region();
-        free_private(r, &self.mem, self.hooks.get().on_free, index);
-        let p = r.ptr(index);
+        let p = self.edict(index);
         if !p.is_null() {
             // SAFETY: as in `slot_init`.
             unsafe {
@@ -487,21 +484,6 @@ impl EntityStore for CEdictStore {
                 (*p).free = 1;
             }
         }
-    }
-
-    fn link_abs_box(&mut self, index: usize) -> bool {
-        let Some(f) = self.hooks.get().set_abs_box else { return false };
-        let r = self.region();
-        let p = r.ptr(index);
-        if p.is_null() {
-            return false;
-        }
-        report::enter("dll.SetAbsBox", r.serial(index).map(|s| (index as u16, s)), None);
-        // SAFETY: the game's own function on a record of the block; the context is withdrawn for it, and the engine
-        // holds no reference to the record during the link (it reads `absmin`/`absmax` back afterwards).
-        active::withdrawn(|| unsafe { f(p) });
-        report::exit();
-        true
     }
 }
 
@@ -513,8 +495,9 @@ mod tests {
     fn records_translate_pointers_and_strings() {
         let mut s = CEdictStore::new(8, 256).unwrap();
         assert_eq!(CEdictStore::new(8, 256).unwrap_err(), StoreError::RegionInUse, "one per thread");
+        assert_eq!(CEdictStore::new(crate::MAX_EDICTS + 1, 256).unwrap_err(), StoreError::BadCapacity(crate::MAX_EDICTS + 1));
         s.grow_to(4);
-        let r = s.region();
+        let r = s.heap().region();
         for i in 0..4 {
             s.slot_init(i, 7);
         }
@@ -527,7 +510,7 @@ mod tests {
             rec.set_aiment(Some(EntityId::new(3, 6)));
             rec.set_iuser([1, 2, 3, 4]);
         }
-        // SAFETY: reading back what C would see.
+        // SAFETY: reading back what C would see; no record reference is live.
         let raw = unsafe { &(*r.ptr(1)).v };
         assert_eq!(raw.owner, r.ptr(3), "the handle became the record's address");
         assert!(raw.aiment.is_null(), "a stale handle is not written as the slot's next occupant");
@@ -541,7 +524,46 @@ mod tests {
         s.slot_free(3, 8, 1.5);
         assert_eq!(s.get(1).unwrap().owner(), Some(EntityId::new(3, 8)));
         assert!(!r.is_valid(3));
-        assert_eq!(s.string(StrId(100_000)), "", "names no known memory");
-        assert_eq!(report::snapshot().unresolved_strings, 1);
+        // A `string_t` naming address 1, never mapped: unreadable on every target (on i686 the fault-free read
+        // reports it; elsewhere there is no such read).
+        let unmapped = StrId::from_bits(1usize.wrapping_sub(s.heap().string_base() as usize) as u32);
+        assert_eq!(&*s.string_bytes(unmapped), b"", "names no readable memory");
+        assert!(report::snapshot().unresolved_strings >= 1);
+    }
+
+    #[test]
+    fn text_that_is_not_utf8_is_kept() {
+        let mut s = CEdictStore::new(4, 256).unwrap();
+        let id = s.alloc_bytes(b"Jos\xe9");
+        assert_eq!(&*s.string_bytes(id), b"Jos\xe9", "lossless (review M6)");
+        assert_eq!(s.string(id), "Jos\u{fffd}");
+        assert_eq!(report::snapshot().non_utf8_strings, 1, "counted, not read as empty");
+    }
+
+    #[test]
+    fn a_native_rule_lives_in_the_side_table() {
+        let mut s = CEdictStore::new(4, 256).unwrap();
+        s.grow_to(2);
+        let rule = AbsBoxRule::Offsets { mins: [-1.0; 3], maxs: [1.0; 3] };
+        s.get_mut(1).unwrap().set_abs_box_rule(rule);
+        assert_eq!(s.get(1).unwrap().abs_box_rule(), rule);
+        assert_eq!(s.get(0).unwrap().abs_box_rule(), AbsBoxRule::Standard);
+        // SAFETY: the side table entry, read back with no reference live.
+        assert!(unsafe { (*s.heap().region().side(1)).native });
+        s.get_mut(1).unwrap().reset();
+        assert_eq!(s.get(1).unwrap().abs_box_rule(), AbsBoxRule::Standard, "reset clears it");
+    }
+
+    #[test]
+    fn the_memory_outlives_the_store_while_shared() {
+        let s = CEdictStore::new(4, 256).unwrap();
+        let heap = Rc::clone(s.heap());
+        let base = heap.region().base();
+        drop(s);
+        assert_eq!(region::current().base(), base, "still installed while another owner holds it");
+        assert_eq!(CEdictStore::new(4, 256).unwrap_err(), StoreError::RegionInUse);
+        drop(heap);
+        assert!(region::current().base().is_null(), "uninstalled with the last owner");
+        CEdictStore::new(4, 256).unwrap();
     }
 }

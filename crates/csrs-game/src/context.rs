@@ -7,6 +7,8 @@
 //! [`Context::ent_mut`] cannot be held across it (rule R1, enforced by the borrow checker). No service ever calls a
 //! game event (rule R2).
 
+use std::borrow::Cow;
+
 use crate::id::{ClientId, EntityId};
 use crate::movement::MoveWorld;
 use crate::record::EntityStore;
@@ -101,7 +103,12 @@ pub trait Query {
     fn max_clients(&self) -> u8;
 
     // ---- strings ----
-    fn string(&self, s: StrId) -> &str;
+    /// The bytes of a string, losslessly (D24: GoldSrc text is bytes).
+    fn string_bytes(&self, s: StrId) -> Cow<'_, [u8]>;
+    /// The text of a string, lossy only where it is not UTF-8 ([`crate::strings::lossy`]).
+    fn string(&self, s: StrId) -> Cow<'_, str> {
+        crate::strings::lossy(self.string_bytes(s))
+    }
 
     // ---- collision ----
     /// `PointContents`.
@@ -176,8 +183,12 @@ pub trait Context: Query {
     fn link(&mut self, e: EntityId);
 
     // ---- strings ----
-    /// `ALLOC_STRING`.
-    fn alloc_string(&mut self, s: &str) -> StrId;
+    /// `ALLOC_STRING` of bytes (the game library's text is bytes).
+    fn alloc_bytes(&mut self, s: &[u8]) -> StrId;
+    /// `ALLOC_STRING` of UTF-8 text.
+    fn alloc_string(&mut self, s: &str) -> StrId {
+        self.alloc_bytes(s.as_bytes())
+    }
 
     // ---- collision ----
     /// `TraceLine`.

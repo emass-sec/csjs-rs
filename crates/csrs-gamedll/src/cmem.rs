@@ -37,75 +37,124 @@ impl Drop for Block {
     }
 }
 
-/// The string pool C reads directly: one fixed block, never moved, so every `string_t` the engine hands out is an
-/// offset from its start, which is `globalvars_t::pStringBase`. Offset 0 holds a NUL, so `StrId(0)` is the empty
-/// string, as `iStringNull` is in ReGameDLL (`dlls/qstring.h`).
+/// The string pool C reads directly (`pStringBase`), as blocks that are never moved, so every `string_t` the engine
+/// hands out is the 32-bit difference between a string's address and block 0's start, which is
+/// `globalvars_t::pStringBase`. Offset 0 holds a NUL, so offset 0 is the empty string, as `iStringNull` is in
+/// ReGameDLL (`dlls/qstring.h`).
 ///
-/// The 32-bit C engine allocates each string separately and never runs out (`SV_AllocString`, `sv_game.c:3206`);
-/// a fixed arena can, and then refuses loudly ([`crate::report`]) instead of growing, because C may keep pointers
-/// into it. Strings are never deduplicated, as in C.
+/// **Growth (D24, modification 1; review H3).** The 32-bit C engine allocates each string separately and never runs
+/// out (`SV_AllocString`, `sv_game.c:3206`). The arena adds a block when the current one is full and never moves
+/// one: on i686 a `string_t` is a wrapping 32-bit difference, so a block anywhere is addressable. On a 64-bit host
+/// (tests only) a block more than ±2 GiB from block 0 cannot be named by a `string_t`; it is refused.
+///
+/// **Map changes (section 20.4).** [`Arena::clear`] returns the fill mark to the start of block 0 and keeps every
+/// block for reuse in order, so the arena's size is the largest map's need, not the sum of all maps, and a
+/// `string_t` C kept from the previous map reads whatever is there now, never freed memory.
+///
+/// Strings are never deduplicated, as in C.
 #[derive(Debug)]
-pub struct Arena {
-    block: Block,
-    used: usize,
+pub(crate) struct Arena {
+    blocks: Vec<Block>,
+    /// How far each block is filled; blocks after `cur` are kept for reuse and read as empty.
+    filled: Vec<usize>,
+    /// The block being filled.
+    cur: usize,
 }
 
 impl Arena {
-    pub fn new(capacity: usize) -> Arena {
+    /// One block of `capacity` bytes (at least 64) to start with; later blocks are as large, or as large as the
+    /// string that needs them.
+    pub(crate) fn new(capacity: usize) -> Arena {
         let block = Block::zeroed(capacity.max(64)).expect("string arena allocation");
-        Arena { block, used: 1 }
+        Arena { blocks: vec![block], filled: vec![1], cur: 0 }
     }
 
-    /// `pStringBase`.
-    pub fn base(&self) -> *mut u8 {
-        self.block.ptr.as_ptr()
+    /// `pStringBase`: block 0's first byte (a NUL).
+    pub(crate) fn base(&self) -> *mut u8 {
+        self.blocks[0].ptr.as_ptr()
     }
 
-    pub fn capacity(&self) -> usize {
-        self.block.layout.size()
+    /// Bytes in use, and bytes allocated, over all blocks.
+    pub(crate) fn usage(&self) -> (usize, usize) {
+        (self.filled[..=self.cur].iter().sum(), self.blocks.iter().map(|b| b.layout.size()).sum())
     }
 
-    pub fn used(&self) -> usize {
-        self.used
+    pub(crate) fn blocks(&self) -> usize {
+        self.blocks.len()
     }
 
-    /// `SV_AllocString`: the processed text and a NUL; its offset, or `None` when the arena is full.
-    pub fn alloc(&mut self, s: &str) -> Option<u32> {
+    /// The `string_t` of an address inside a block: its difference from `pStringBase`, when a 32-bit value can
+    /// hold it (always on i686, where the difference wraps as C's does).
+    fn offset(&self, p: *const u8) -> Option<u32> {
+        let d = (p as isize).wrapping_sub(self.base() as isize);
+        i32::try_from(d).ok().map(|d| d as u32)
+    }
+
+    /// `SV_AllocString`: the processed bytes and a NUL; the `string_t`, or `None` when no block can take them
+    /// (allocation failure, or a 64-bit host's block out of a `string_t`'s reach).
+    pub(crate) fn alloc(&mut self, s: &[u8]) -> Option<u32> {
         let text = process_escapes(s);
-        let bytes = text.as_bytes();
-        let need = bytes.len() + 1;
-        if self.used + need > self.capacity() || self.used + need > i32::MAX as usize {
-            return None;
+        let need = text.len() + 1;
+        loop {
+            let (b, used) = (&self.blocks[self.cur], self.filled[self.cur]);
+            if used + need <= b.layout.size() {
+                let p = b.ptr.as_ptr().wrapping_add(used);
+                let off = self.offset(p)?;
+                // SAFETY: `used + need` is inside the block; no reference to it exists (C does not run now, and the
+                // store's readers hold `&` borrows that end before any `&mut` call such as this one).
+                unsafe {
+                    core::ptr::copy_nonoverlapping(text.as_ptr(), p, text.len());
+                    *p.add(text.len()) = 0;
+                }
+                self.filled[self.cur] = used + need;
+                return Some(off);
+            }
+            // The current block is full: the first block kept from an earlier map (all after `cur` are unused) that is
+            // large enough, moved up to follow the current one; else a new block. The same sequence of allocations
+            // after a `clear` therefore reuses the same blocks and allocates nothing.
+            let next = self.cur + 1;
+            if let Some(k) = (next..self.blocks.len()).find(|&k| self.blocks[k].layout.size() >= need) {
+                let b = self.blocks.remove(k);
+                self.blocks.insert(next, b);
+                self.cur = next;
+                self.filled[next] = 0;
+                continue;
+            }
+            let size = self.blocks[0].layout.size().max(need);
+            let block = Block::zeroed(size)?;
+            self.offset(block.ptr.as_ptr())?;
+            self.offset(block.ptr.as_ptr().wrapping_add(size))?;
+            self.blocks.insert(next, block);
+            self.filled.insert(next, 0);
+            self.cur = next;
         }
-        let off = self.used;
-        // SAFETY: `off + need` is inside the block; no reference to the block exists (C does not run now).
-        unsafe {
-            core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.base().add(off), bytes.len());
-            *self.base().add(off + bytes.len()) = 0;
-        }
-        self.used += need;
-        Some(off as u32)
     }
 
-    /// Every string dropped (map change). The memory stays where it is: a `string_t` C kept from the previous map
-    /// reads whatever is there now, never freed memory.
-    pub fn clear(&mut self) {
-        self.used = 1;
-        // SAFETY: offset 0 is inside the block.
+    /// Every string dropped (map change): the fill mark back to block 0's start, every block kept for reuse.
+    pub(crate) fn clear(&mut self) {
+        self.cur = 0;
+        self.filled.iter_mut().for_each(|f| *f = 0);
+        self.filled[0] = 1;
+        // SAFETY: offset 0 is inside block 0.
         unsafe { *self.base() = 0 };
     }
 
-    /// The bytes from `off` to the next NUL, when `off` is inside the used part.
-    pub fn at(&self, off: isize) -> Option<&[u8]> {
-        let off = usize::try_from(off).ok().filter(|&o| o < self.used)?;
-        // SAFETY: `off..used` is inside the block and initialised (zeroed, then written by `alloc`).
-        let tail = unsafe { core::slice::from_raw_parts(self.base().add(off), self.used - off) };
-        Some(until_nul(tail))
+    /// For a `string_t`: a pointer to its first byte, with the provenance of the block that holds it, and the bytes
+    /// filled from there to the end of that block; `None` when it is outside every filled part.
+    pub(crate) fn at(&self, off: i32) -> Option<(*const u8, usize)> {
+        let addr = (self.base() as usize).wrapping_add(off as isize as usize);
+        for (b, &used) in self.blocks[..=self.cur].iter().zip(&self.filled) {
+            let start = b.ptr.as_ptr() as usize;
+            if let Some(o) = addr.checked_sub(start).filter(|&o| o < used) {
+                return Some((b.ptr.as_ptr().wrapping_add(o) as *const u8, used - o));
+            }
+        }
+        None
     }
 }
 
 /// The bytes before the first NUL (all of them when there is none).
-pub fn until_nul(b: &[u8]) -> &[u8] {
+pub(crate) fn until_nul(b: &[u8]) -> &[u8] {
     b.iter().position(|&c| c == 0).map_or(b, |n| &b[..n])
 }
 
@@ -119,7 +168,7 @@ struct Span {
 /// Private data, lent files and known-readable spans. Shared (`Rc`) by the store, whose slot hooks free private
 /// data, and the adapter, whose trampolines allocate it. Borrows of the inner cells never span a call into C.
 #[derive(Debug, Default)]
-pub struct CMemory {
+pub(crate) struct CMemory {
     private: RefCell<BTreeMap<usize, Block>>,
     files: RefCell<BTreeMap<usize, Block>>,
     /// Blocks of the engine's own that the game may `MAKE_STRING` (the map name, as `globalvars_t::mapname`): never
@@ -131,7 +180,7 @@ pub struct CMemory {
 impl CMemory {
     /// `pfnPvAllocEntPrivateData`'s allocation: `(size + 15) & ~15` zeroed bytes (`sv_game.c:2923-2936`), or null
     /// for a size that is not positive.
-    pub fn alloc_private(&self, size: i64) -> *mut c_void {
+    pub(crate) fn alloc_private(&self, size: i64) -> *mut c_void {
         let Ok(size) = usize::try_from(size) else { return core::ptr::null_mut() };
         if size == 0 {
             return core::ptr::null_mut();
@@ -143,17 +192,17 @@ impl CMemory {
     }
 
     /// Frees a private data block of ours; `false` for a pointer that is not one (`Mem_IsAllocatedExt` in C).
-    pub fn free_private(&self, p: *mut c_void) -> bool {
+    pub(crate) fn free_private(&self, p: *mut c_void) -> bool {
         self.private.borrow_mut().remove(&(p as usize)).is_some()
     }
 
     /// The private data blocks still allocated.
-    pub fn private_count(&self) -> usize {
+    pub(crate) fn private_count(&self) -> usize {
         self.private.borrow().len()
     }
 
     /// `COM_LoadFile`'s buffer: the bytes and a NUL after them (`FS_LoadFileFromArchive`, `filesystem/io.c:656-665`).
-    pub fn lend_file(&self, bytes: &[u8]) -> *mut u8 {
+    pub(crate) fn lend_file(&self, bytes: &[u8]) -> *mut u8 {
         let Some(b) = Block::zeroed(bytes.len() + 1) else { return core::ptr::null_mut() };
         let p = b.ptr.as_ptr();
         // SAFETY: the block holds `len + 1` zeroed bytes.
@@ -163,16 +212,16 @@ impl CMemory {
     }
 
     /// `COM_FreeFile`; `false` for a pointer that is not a lent file.
-    pub fn return_file(&self, p: *mut c_void) -> bool {
+    pub(crate) fn return_file(&self, p: *mut c_void) -> bool {
         self.files.borrow_mut().remove(&(p as usize)).is_some()
     }
 
-    pub fn file_count(&self) -> usize {
+    pub(crate) fn file_count(&self) -> usize {
         self.files.borrow().len()
     }
 
     /// A zeroed block of `size` bytes that stays allocated, and readable for strings, as long as this memory.
-    pub fn alloc_fixed(&self, size: usize) -> *mut u8 {
+    pub(crate) fn alloc_fixed(&self, size: usize) -> *mut u8 {
         let Some(b) = Block::zeroed(size.max(1)) else { return core::ptr::null_mut() };
         let p = b.ptr.as_ptr();
         self.fixed.borrow_mut().insert(p as usize, b);
@@ -180,13 +229,13 @@ impl CMemory {
     }
 
     /// Declares `len` bytes at `ptr` readable for strings (the library's mapped segments; a test's statics).
-    pub fn add_readable(&self, ptr: *const u8, len: usize) {
+    pub(crate) fn add_readable(&self, ptr: *const u8, len: usize) {
         self.segments.borrow_mut().push(Span { ptr, len });
     }
 
     /// For an address C made into a `string_t`: a pointer to it with the provenance of the region that holds it,
     /// and the bytes left in that region. `None` when no known region holds it.
-    pub fn readable(&self, addr: usize) -> Option<(*const u8, usize)> {
+    pub(crate) fn readable(&self, addr: usize) -> Option<(*const u8, usize)> {
         let find = |m: &BTreeMap<usize, Block>| {
             let (&start, b) = m.range(..=addr).next_back()?;
             let off = addr - start;
@@ -215,18 +264,40 @@ mod tests {
     #[test]
     fn the_arena_hands_out_offsets_and_processes_escapes() {
         let mut a = Arena::new(64);
-        assert_eq!(a.at(0), Some(&b""[..]));
-        let x = a.alloc("ab\\nc").unwrap();
+        let text = |a: &Arena, off: u32| a.at(off as i32).map(|(p, n)| until_nul(unsafe { core::slice::from_raw_parts(p, n) }).to_vec());
+        assert_eq!(text(&a, 0), Some(vec![]));
+        let x = a.alloc(b"ab\\nc").unwrap();
         assert_eq!(x, 1);
-        assert_eq!(a.at(x as isize), Some(&b"ab\nc"[..]));
-        let y = a.alloc("").unwrap();
+        assert_eq!(text(&a, x).as_deref(), Some(&b"ab\nc"[..]));
+        let y = a.alloc(b"").unwrap();
         assert_ne!(y, 0, "an empty allocation is a new string, as in C");
-        assert_eq!(a.at(y as isize), Some(&b""[..]));
-        assert!(a.alloc(&"x".repeat(100)).is_none(), "full: refused, not grown");
+        assert_eq!(text(&a, y).as_deref(), Some(&b""[..]));
         assert_eq!(a.at(-1), None);
-        assert_eq!(a.at(a.used() as isize), None);
         a.clear();
-        assert_eq!(a.at(x as isize), None);
+        assert_eq!(a.at(x as i32), None, "cleared");
+    }
+
+    #[test]
+    fn the_arena_grows_by_blocks_that_never_move_and_reuses_them() {
+        let mut a = Arena::new(64);
+        let base = a.base();
+        let text = |a: &Arena, off: u32| a.at(off as i32).map(|(p, n)| until_nul(unsafe { core::slice::from_raw_parts(p, n) }).to_vec());
+        let ids: Vec<u32> = (0..50).map(|i| a.alloc(format!("string number {i}").as_bytes()).unwrap()).collect();
+        assert!(a.blocks() > 1, "grew");
+        assert_eq!(a.base(), base, "block 0 never moves");
+        for (i, &id) in ids.iter().enumerate() {
+            assert_eq!(text(&a, id).unwrap(), format!("string number {i}").into_bytes(), "every string still readable after growth");
+        }
+        let long = vec![b'x'; 500];
+        let l = a.alloc(&long).unwrap();
+        assert_eq!(text(&a, l).unwrap(), long, "a string longer than a block gets a block of its own");
+        let (blocks, (_, size)) = (a.blocks(), a.usage());
+        a.clear();
+        for i in 0..50 {
+            a.alloc(format!("string number {i}").as_bytes()).unwrap();
+        }
+        a.alloc(&long).unwrap();
+        assert_eq!((a.blocks(), a.usage().1), (blocks, size), "the same map again reuses the blocks: no growth");
     }
 
     #[test]

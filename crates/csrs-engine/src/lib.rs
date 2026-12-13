@@ -250,6 +250,8 @@ pub struct Engine<S: EntityStore> {
     pub(crate) messages: Vec<String>,
     pub(crate) calllog: log::CallLog,
     pub(crate) in_event: bool,
+    /// **Compatibility only**: the C game library's hooks ([`Engine::set_legacy_hooks`]); `None` for a native game.
+    pub(crate) legacy: Option<std::rc::Rc<dyn csrs_game::LegacyHooks<S>>>,
     pub(crate) touch_semaphore: bool,
     pub(crate) clients: Vec<Client>,
     pub(crate) world_errors: Vec<String>,
@@ -375,6 +377,7 @@ impl<S: EntityStore> Engine<S> {
             messages: Vec::new(),
             calllog: log::CallLog::default(),
             in_event: false,
+            legacy: None,
             touch_semaphore: false,
             clients,
             world_errors: Vec::new(),
@@ -564,8 +567,20 @@ impl<S: EntityStore> Engine<S> {
     pub fn rng(&self) -> &XashRng {
         &self.rng
     }
-    pub fn string(&self, s: StrId) -> &str {
+    pub fn string(&self, s: StrId) -> std::borrow::Cow<'_, str> {
         self.store.string(s)
+    }
+    /// The bytes of a string, losslessly.
+    pub fn string_bytes(&self, s: StrId) -> std::borrow::Cow<'_, [u8]> {
+        self.store.string_bytes(s)
+    }
+    /// **Compatibility only** (`docs/game-interface.md`, section 20): installs the hooks through which the engine
+    /// runs a C game library's code in the middle of its own work (`SV_FreePrivateData` at slot init and free,
+    /// `pfnSetAbsBox` at a link), each called with a reborrow of the engine's context. A native game never installs
+    /// any. `csrs-gamedll`'s `CGame::legacy_hooks` gives the ones ReGameDLL needs.
+    pub fn set_legacy_hooks(&mut self, hooks: std::rc::Rc<dyn csrs_game::LegacyHooks<S>>) {
+        hooks.attached();
+        self.legacy = Some(hooks);
     }
     pub fn models(&self) -> &[String] {
         &self.models
@@ -648,7 +663,14 @@ impl<S: EntityStore> Engine<S> {
     }
     pub(crate) fn class_of(&self, i: usize) -> Option<String> {
         let c = self.store.string(self.rec(i).classname());
-        (!c.is_empty()).then(|| c.to_owned())
+        (!c.is_empty()).then(|| c.into_owned())
+    }
+
+    /// `SV_FreePrivateData` through the legacy hooks, with a reborrow of the engine's context (section 20).
+    fn legacy_free_private(&mut self, i: usize) {
+        if let Some(h) = self.legacy.clone() {
+            h.free_private(&mut Cx::new(self), i);
+        }
     }
     pub(crate) fn note_world_error(&mut self, what: &str, e: &csrs_world::Error) {
         if self.world_errors.len() < 100 {
@@ -727,6 +749,8 @@ impl<S: EntityStore> Engine<S> {
 
     /// `SV_InitEdict` (`sv_game.c:969-982`): the slot in use, its record cleared. The serial is kept.
     pub(crate) fn init_edict(&mut self, i: usize) {
+        // `SV_FreePrivateData` first, as C does (data left on the slot), while the slot still reads as free.
+        self.legacy_free_private(i);
         self.store.slot_init(i, self.slots[i].serial);
         self.rec_mut(i).reset();
         self.slots[i].free = false;
@@ -743,13 +767,19 @@ impl<S: EntityStore> Engine<S> {
             w.unlink(i as u32);
         }
         self.calllog.push("eng.free", Some(old), self.class_of(i), self.time);
+        // `SV_FreePrivateData` (`sv_game.c:1001`): the game's hook on the record as it is, with the slot still in use
+        // and its serial unchanged, as in C. A legacy hook may re-enter the engine (section 20), so the slot is read
+        // again afterwards: if a nested call already freed it, there is nothing left to do.
+        self.legacy_free_private(i);
+        if self.slots[i].free || self.slots[i].serial != old.serial() {
+            return;
+        }
         let s = &mut self.slots[i];
         s.freetime = self.time as f32;
         s.serial = s.serial.wrapping_add(1);
         s.free = true;
         let (serial, freetime) = (s.serial, s.freetime);
-        // `SV_FreePrivateData` comes here in C, before the fields are cleared: a C store runs the game's
-        // `OnFreeEntPrivateData` on the record as it was.
+        // The slot state the C engine keeps in the `edict_t` (data only).
         self.store.slot_free(i, serial, freetime);
         let r = self.store.get_mut(i).expect("slot without a record");
         r.set_solid(Solid::NOT);
@@ -785,9 +815,17 @@ impl<S: EntityStore> Engine<S> {
         if i == 0 || !self.in_use(i) {
             return;
         }
-        // `pfnSetAbsBox` (`sv_world.c:636`): the C game's own, nested, when the store holds C records; otherwise the
-        // record's rule.
-        if !self.store.link_abs_box(i) {
+        // `pfnSetAbsBox` (`sv_world.c:636`): the C game's own, nested, through the legacy hooks; otherwise the record's
+        // rule. The hook may re-enter the engine (section 20): a slot it freed is not linked, and a nested relink is
+        // replaced by this one (`link` unlinks first).
+        let mut by_game = false;
+        if let Some(h) = self.legacy.clone() {
+            by_game = h.abs_box(&mut Cx::new(self), i);
+            if !self.in_use(i) || self.world.is_none() {
+                return;
+            }
+        }
+        if !by_game {
             let r = self.store.get_mut(i).expect("slot without a record");
             let (lo, hi) = r.abs_box_rule().compute(r.solid(), r.origin(), r.angles(), r.mins(), r.maxs());
             r.set_absmin(lo);
@@ -922,8 +960,11 @@ impl<S: EntityStore> Engine<S> {
         r.set_modelindex(ModelIndex::WORLD);
         r.set_solid(Solid::BSP);
         r.set_movetype(MoveType::PUSH);
-        self.globals_time = self.time;
+        // The game's time stays the previous one through `ResetGlobalState` (run by `SV_ShutdownGame`, before the
+        // spawn) and `GetGameDescription` (`sv_init.c:966`); `sv.time = svgame.globals->time = 1.0f` follows
+        // (`sv_init.c:978`). 0 before the first map, as the C reference log records (task 6b-R, review M3).
         self.event(game, "dll.ResetGlobalState", None, |g, cx| g.map_start(cx));
+        self.globals_time = self.time;
         lump::load_entities(self, game, &lump)?;
         let r = self.rec_mut(0);
         r.set_origin([0.0; 3]);

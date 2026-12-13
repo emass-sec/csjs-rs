@@ -599,6 +599,11 @@ Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 censu
      *Exit:* a finding-by-finding remediation matrix (finding, change, regression test, verification, remaining limit,
      commit) that separates confirmed remediation from unverified assumptions, in `docs/s4-results.md` 6b-R. Then
      stop at the 6b-R review checkpoint. **6c does not start without approval.**
+
+     *Status 2026-12-13: implemented and at the review checkpoint* (`docs/s4-results.md` 6b-R). C1, C2, C3, H1, H2, H3
+     and M1-M7 confirmed by tests and runs. Partly met: D24's two-map acceptance (`de_dust2` three times in one hosting
+     under both fills; a distinct second map needs four engine slots, carried to 6c). Not run: the browser join (host
+     memory).
 7. **Milestones against the unmodified client**, each a measured check:
    - **M0-native (reached 2026-12-12, task 5c, accepted):** the unmodified browser client joins a server that is
      entirely Rust (engine core, network stack, WebSocket host and the synthetic native game), receives continuous

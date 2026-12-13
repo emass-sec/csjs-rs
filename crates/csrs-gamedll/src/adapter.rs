@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The adapter's state that the trampolines reach: the library, the C structures the engine owns for the game
 //! (`globalvars_t`, `enginefuncs_t`, `playermove_t`, the `cvar_t`s), the user message being built, the info
-//! buffers. One per thread (rule 6), installed when [`crate::CGame`] is made and removed when it is dropped.
+//! buffers. One per thread (rule 6), installed when [`crate::CGame`] is made and removed when it is dropped; under a
+//! real library it is then leaked, not freed, because the library keeps pointers into it (rule 7).
 //!
 //! **Borrow rule.** [`with`] lends the state for a closure; the closure never calls into C and never calls an engine
 //! service, because both can come back into a trampoline that needs the state again. Trampolines copy out what they
@@ -24,9 +25,8 @@ use csrs_abi::tables::EngineFuncs;
 use csrs_abi::types::{Cvar, Edict, GlobalVars};
 use csrs_game::{MsgArg, Vec3};
 
-use crate::cmem::CMemory;
+use crate::heap::CHeap;
 use crate::library::{c_name, ClassFn, GameLibrary};
-use crate::store::GameHooks;
 
 /// How the adapter answers questions the C engine answers from its command line and build.
 #[derive(Clone, Debug)]
@@ -41,11 +41,26 @@ pub struct Config {
     pub call_log: bool,
     /// Print the call log to stderr as it happens.
     pub trace: bool,
+    /// What an engine function the adapter does not implement does (review M1).
+    pub on_unsupported: OnUnsupported,
+}
+
+/// What an unsupported engine function does when the game calls it (section 20.2; review M1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnUnsupported {
+    /// Write the report line, then abort the process: returning would let C read out-parameters that were never
+    /// written, which is undefined behaviour inside the process instead of a clean stop. The default.
+    #[default]
+    Stop,
+    /// Exploration only: count and report the call, zero-fill the out-parameters of the slots that have them (the
+    /// traces, `GetAimVector`, `VecToAngles`, `GetBonePosition`, `GetAttachment`, `GetPlayerStats`, `CRC32_Init`),
+    /// and return zero.
+    Continue,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { game_dir: "cstrike".into(), dedicated: true, command_line: Vec::new(), call_log: false, trace: false }
+        Config { game_dir: "cstrike".into(), dedicated: true, command_line: Vec::new(), call_log: false, trace: false, on_unsupported: OnUnsupported::Stop }
     }
 }
 
@@ -188,9 +203,10 @@ pub(crate) const MAP_NAME_SIZE: usize = 64;
 
 pub(crate) struct Adapter {
     pub lib: Rc<dyn GameLibrary>,
-    pub mem: Rc<CMemory>,
-    /// The store's hook cell (`CEdictStore::hooks`).
-    pub hooks: Rc<core::cell::Cell<GameHooks>>,
+    /// The C-visible memory, shared with the store (rule 7).
+    pub heap: Rc<CHeap>,
+    /// `NEW_DLL_FUNCTIONS::pfnOnFreeEntPrivateData`, for the two trampolines that free private data.
+    pub on_free: Option<unsafe extern "C" fn(*mut csrs_abi::types::Edict)>,
     pub string_base: *const c_char,
     pub globals: CBox<GlobalVars>,
     pub engfuncs: CBox<EngineFuncs>,
@@ -200,7 +216,7 @@ pub(crate) struct Adapter {
     pub max_clients: usize,
     /// The command line as C strings, for `CheckParm`'s `ppnext`.
     pub argv: Vec<CText>,
-    pub classes: HashMap<String, Option<ClassFn>>,
+    pub classes: HashMap<Vec<u8>, Option<ClassFn>>,
     pub cvars: Vec<CvarLink>,
     /// `CVarGetString` results for variables the game holds no struct for: valid until the value changes.
     pub cvar_strings: HashMap<String, CText>,
@@ -242,6 +258,7 @@ pub(crate) fn install(a: Adapter) {
         assert!(slot.is_none(), "one adapter per thread");
         *slot = Some(a);
     });
+    crate::report::clear_poison();
 }
 
 pub(crate) fn uninstall() -> Option<Adapter> {
@@ -249,13 +266,14 @@ pub(crate) fn uninstall() -> Option<Adapter> {
 }
 
 impl Adapter {
-    pub(crate) fn new(lib: Rc<dyn GameLibrary>, mem: Rc<CMemory>, string_base: *const c_char, engfuncs: CBox<EngineFuncs>, config: Config) -> Adapter {
-        let map_name = mem.alloc_fixed(MAP_NAME_SIZE);
+    pub(crate) fn new(lib: Rc<dyn GameLibrary>, heap: Rc<CHeap>, engfuncs: CBox<EngineFuncs>, config: Config) -> Adapter {
+        let map_name = heap.mem.alloc_fixed(MAP_NAME_SIZE);
         let argv = config.command_line.iter().map(|s| CText::new(s)).collect();
+        let string_base = heap.string_base() as *const c_char;
         Adapter {
             lib,
-            mem,
-            hooks: Rc::default(),
+            heap,
+            on_free: None,
             string_base,
             globals: CBox::zeroed(),
             engfuncs,
@@ -280,8 +298,8 @@ impl Adapter {
         }
     }
 
-    /// The class function for a name, cached (`dlsym` once per name).
-    pub(crate) fn class(&mut self, name: &str) -> Option<ClassFn> {
+    /// The class function for a name (its bytes, losslessly), cached (`dlsym` once per name).
+    pub(crate) fn class(&mut self, name: &[u8]) -> Option<ClassFn> {
         if let Some(&f) = self.classes.get(name) {
             return f;
         }
@@ -359,8 +377,9 @@ pub(crate) fn info_get(text: &str, key: &str) -> String {
 #[cfg(test)]
 pub(crate) struct NoLibrary;
 
+// SAFETY: no readable spans, and nothing of it runs.
 #[cfg(test)]
-impl GameLibrary for NoLibrary {
+unsafe impl GameLibrary for NoLibrary {
     unsafe fn give_fnptrs(&self, _: *mut EngineFuncs, _: *mut GlobalVars) -> bool {
         false
     }
@@ -381,16 +400,16 @@ impl GameLibrary for NoLibrary {
     }
 }
 
-/// Installs a bare adapter for a unit test; removed when the guard drops.
+/// Installs a bare adapter over `heap` for a unit test; removed when the guard drops.
 #[cfg(test)]
-pub(crate) fn test_install(mem: Rc<CMemory>) -> impl Drop {
+pub(crate) fn test_install(heap: Rc<CHeap>, config: Config) -> impl Drop {
     struct Guard;
     impl Drop for Guard {
         fn drop(&mut self) {
             uninstall();
         }
     }
-    install(Adapter::new(Rc::new(NoLibrary), mem, core::ptr::null(), CBox::zeroed(), Config::default()));
+    install(Adapter::new(Rc::new(NoLibrary), heap, CBox::zeroed(), config));
     Guard
 }
 

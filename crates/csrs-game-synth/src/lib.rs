@@ -345,7 +345,7 @@ impl Synth {
     }
 
     fn brush<C: Context>(cx: &mut C, e: EntityId, solid: Solid, movetype: MoveType) {
-        let model = cx.ent(e).map(|r| cx.string(r.model()).to_owned()).unwrap_or_default();
+        let model = cx.ent(e).map(|r| cx.string(r.model()).into_owned()).unwrap_or_default();
         if let Some(r) = cx.ent_mut(e) {
             r.set_solid(solid);
             r.set_movetype(movetype);
@@ -494,7 +494,7 @@ impl<C: Context> Game<C> for Synth {
         self.note(|| format!("spawn {e}"));
         let Some(ent) = self.slot(e).cloned() else { return Spawned::Reject };
         self.stats.spawned += 1;
-        let classname = cx.ent(e).map(|r| cx.string(r.classname()).to_owned()).unwrap_or_default();
+        let classname = cx.ent(e).map(|r| cx.string(r.classname()).into_owned()).unwrap_or_default();
         match ent.class {
             Class::World => {
                 for s in ["doors/doormove1.wav", "doors/doorstop1.wav"] {

@@ -282,7 +282,7 @@ pub fn default_add_to_full_pack<Q: Query + ?Sized>(q: &mut Q, c: &PackCandidate,
     let maxc = i32::from(q.max_clients());
     let index_of = |e: Option<EntityId>| e.filter(|&e| q.resolve(e)).map_or(0, |e| i32::from(e.index()));
     let owner_index = index_of(r.owner());
-    let weaponmodel = q.model_index(q.string(r.weaponmodel())).map_or(0, |m| i32::from(m.0));
+    let weaponmodel = q.model_index(&q.string(r.weaponmodel())).map_or(0, |m| i32::from(m.0));
     let mut s = EntityState {
         entity_type: if r.flags().contains(EntFlags::CUSTOMENTITY) { ENTITY_BEAM } else { ENTITY_NORMAL },
         animtime: ((1000.0 * f64::from(r.animtime())) as i32) as f32 / 1000.0,
@@ -376,7 +376,7 @@ pub fn default_baseline<R: Record + ?Sized>(r: &R, index: u16, player: bool, pla
 /// as an index, the movement state the client predicts from.
 pub fn default_client_data<Q: Query + ?Sized>(q: &Q, c: ClientId) -> ClientData {
     let Some(r) = q.client_entity(c).and_then(|e| q.ent(e)) else { return ClientData::default() };
-    let viewmodel = q.model_index(q.string(r.viewmodel())).map_or(0, |m| i32::from(m.0));
+    let viewmodel = q.model_index(&q.string(r.viewmodel())).map_or(0, |m| i32::from(m.0));
     let iuser = r.iuser();
     let fuser = r.fuser();
     ClientData {

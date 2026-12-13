@@ -78,11 +78,14 @@ impl EntityStore for ChunkedStore {
     fn get_mut(&mut self, i: usize) -> Option<&mut NativeRecord> {
         (i < self.len).then(|| &mut self.chunks[i / CHUNK][i % CHUNK])
     }
-    fn alloc_string(&mut self, s: &str) -> csrs_game::StrId {
+}
+
+impl csrs_game::StringStore for ChunkedStore {
+    fn alloc_bytes(&mut self, s: &[u8]) -> csrs_game::StrId {
         self.strings.alloc(s)
     }
-    fn string(&self, s: csrs_game::StrId) -> &str {
-        self.strings.get(s)
+    fn string_bytes(&self, s: csrs_game::StrId) -> std::borrow::Cow<'_, [u8]> {
+        std::borrow::Cow::Borrowed(self.strings.get(s))
     }
     fn clear_strings(&mut self) {
         self.strings.clear();

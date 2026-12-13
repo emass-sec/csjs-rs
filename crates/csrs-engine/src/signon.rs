@@ -347,7 +347,8 @@ impl<S: EntityStore> Engine<S> {
             let banner = format!("\n^3BUILD {} SERVER (0 CRC)\nServer #{}\n", self.settings.build_number, self.spawncount);
             svc::write(w, t, &Svc::Print(Text::new(banner.as_bytes())));
         }
-        let title = self.store.string(self.rec(0).message()).to_owned();
+        // The map title as the world's bytes (D24: lossless; the client gets them as C sends them).
+        let title = self.store.string_bytes(self.rec(0).message()).into_owned();
         let d = ServerData {
             protocol: csrs_signon::oob::PROTOCOL_VERSION,
             spawncount: self.spawncount,
@@ -358,7 +359,7 @@ impl<S: EntityStore> Engine<S> {
             // `MAX_MODELS` (`protocol.h:109-110`, 12 bits), the protocol's limit, not the precache table's size.
             max_models: MAX_MODELS,
             map: Text::new(self.map_name.as_bytes()),
-            title: Text::new(title.as_bytes()),
+            title: Text::new(&title),
             background: false,
             gamefolder: Text::new(self.settings.game_folder.as_bytes()),
             features: self.settings.host_features,

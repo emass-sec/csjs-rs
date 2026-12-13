@@ -1,31 +1,38 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! [`CGame`]: the native `Game` events as calls through ReGameDLL's `DLL_FUNCTIONS` and `NEW_DLL_FUNCTIONS`.
 //!
-//! Each top-level call follows the C engine's preparation (`globalvars_t::time` and `frametime` written, the
-//! game's `cvar_t`s brought in step), publishes the engine context for exactly that call (rule 4), and logs it under
-//! the reference name (`dll.<name>`), with what it causes nested one level deeper. The class functions are called
-//! unlogged, as the reference log does not see them.
+//! Each top-level call checks that the context's store is the one the game was hosted on, follows the C engine's
+//! preparation (`globalvars_t::time` and `frametime` written, the game's `cvar_t`s brought in step), lends the engine
+//! context for exactly that call (rule 4), logs it under the reference name (`dll.<name>`) with what it causes
+//! nested one level deeper, and re-raises a panic a trampoline caught during it once C has returned (rule 5). The
+//! class functions are called unlogged, as the reference log does not see them.
+//!
+//! The game's `SetAbsBox` and `OnFreeEntPrivateData` run nested inside engine services through the legacy hooks
+//! ([`CGame::legacy_hooks`]), which the host installs on the engine (section 20).
 //!
 //! Scope of S4 task 6b: loading the library, `init`, the map load (`map_start`, the class step, `KeyValue`, `Spawn`,
 //! `ServerActivate`), the frames without clients (`StartFrame`, `Think`, `Touch`, `Blocked`) and `ServerDeactivate`.
 //! Player movement, the client events and the network events go through C in task 6c; until then `player_move`
 //! reports itself and the client and network events keep the native defaults.
 
+use core::cell::Cell;
 use core::ffi::{c_char, c_int};
 use core::ptr;
 use std::rc::Rc;
 
 use csrs_abi::tables::{DllFunctions, NewDllFunctions};
 use csrs_abi::types::KeyValueData;
-use csrs_game::{ClientId, Context, EntityId, EntityStore, Game, PlayerMoveState, Record, Spawned, TraceResult, Vec3};
+use csrs_game::{ClientId, Context, EntityId, Game, LegacyHooks, PlayerMoveState, Record, Spawned, TraceResult, Vec3};
 
 use crate::active;
 use crate::adapter::{self, Adapter, CText, Config};
 use crate::engfuncs::{self, guard, pm_free_file, pm_load_file, pm_memfgets, sync_cvar};
+use crate::heap::CHeap;
+use crate::legacy::CLegacy;
 use crate::library::{c_str_lossy, GameLibrary, OpenError, SharedObject};
 use crate::region;
 use crate::report;
-use crate::store::{CEdictStore, GameHooks};
+use crate::store::CEdictStore;
 
 /// Why the game library could not be hosted.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,7 +62,12 @@ pub struct CGame {
     lib: Rc<dyn GameLibrary>,
     dll: DllFunctions,
     new_dll: NewDllFunctions,
-    hooks: Rc<core::cell::Cell<GameHooks>>,
+    /// The C-visible memory the game was hosted on, shared with the store (rule 7).
+    heap: Rc<CHeap>,
+    legacy: Rc<CLegacy>,
+    /// The library lives as long as the process: what it has seen is leaked, never freed, when this game goes.
+    process_global: bool,
+    shut_down: Cell<bool>,
     hulls: [Option<(Vec3, Vec3)>; 4],
     max_clients: u8,
 }
@@ -75,57 +87,72 @@ impl CGame {
 
     /// Hosts `lib` with `store` as its edicts: the engine table and globals made, then `GiveFnptrsToDll`,
     /// `GetNewDLLFunctions` and `GetEntityAPI2`, in the C engine's order (`SV_LoadProgs`, `sv_game.c:5232-5310`).
-    /// The store's slot hooks start calling the game's `SetAbsBox` and `OnFreeEntPrivateData`.
+    /// Install [`CGame::legacy_hooks`] on the engine before the first event: the game refuses to run without them.
+    ///
+    /// The game shares the store's memory: it stays allocated, and the thread's region installed, until both are
+    /// gone; under a real library ([`GameLibrary::process_global`]) it is never freed (rule 7).
     pub fn new(lib: Rc<dyn GameLibrary>, store: &mut CEdictStore, config: Config) -> Result<CGame, LoadError> {
         if adapter::installed() {
             return Err(LoadError::InUse);
         }
+        let process_global = lib.process_global();
         let (engfuncs, _) = engfuncs::build();
-        let mem = store.memory();
+        let heap = Rc::clone(store.heap());
         for (p, n) in lib.readable_spans() {
-            mem.add_readable(p, n);
+            heap.mem.add_readable(p, n);
         }
         report::set_log(config.call_log);
         report::set_trace(config.trace);
         report::trace(&format!("hosting {}", lib.describe()));
-        let mut a = Adapter::new(Rc::clone(&lib), mem, store.string_base(), engfuncs, config);
-        a.hooks = store.hooks();
+        let a = Adapter::new(Rc::clone(&lib), Rc::clone(&heap), engfuncs, config);
         let globals = a.globals();
         let eng = a.engfuncs.as_ptr();
         let pm = a.pmove.as_ptr();
         // SAFETY: the adapter's own zeroed structs, from their raw allocations; C has not seen them yet.
         unsafe {
-            (*globals).pStringBase = store.string_base();
-            (*globals).maxEntities = store.capacity() as c_int;
+            (*globals).pStringBase = heap.string_base() as *const c_char;
+            (*globals).maxEntities = heap.capacity() as c_int;
             (*pm).server = 1;
             (*pm).COM_LoadFile = Some(pm_load_file);
             (*pm).COM_FreeFile = Some(pm_free_file);
             (*pm).memfgets = Some(pm_memfgets);
         }
         adapter::install(a);
+        // A failed load after `GiveFnptrsToDll` leaves the library holding `gpGlobals` and the engine table: under a
+        // real library the adapter and the memory are leaked, never freed (rule 7, review C1).
         let fail = |e| {
-            adapter::uninstall();
+            let a = adapter::uninstall();
+            if process_global {
+                core::mem::forget(a);
+                core::mem::forget(Rc::clone(&heap));
+            }
             Err(e)
         };
         // SAFETY: zeroed tables are valid (every slot `None`).
         let mut dll: DllFunctions = unsafe { core::mem::zeroed() };
         let mut new_dll: NewDllFunctions = unsafe { core::mem::zeroed() };
-        // SAFETY: the table and globals live in the adapter for as long as the library may run; the library's own
-        // loading calls do not call the engine.
+        // SAFETY: the table and globals live in the adapter for as long as the library may run (leaked under a real
+        // library); the library's own loading calls do not call the engine, and nothing is lent to them.
         report::trace("GiveFnptrsToDll");
-        if !unsafe { lib.give_fnptrs(eng, globals) } {
+        if !active::nothing_lent(|| unsafe { lib.give_fnptrs(eng, globals) }) {
             return fail(LoadError::Missing("GiveFnptrsToDll"));
         }
         report::trace("GetNewDLLFunctions");
         // SAFETY: writable tables of the C layout, copied into by the library.
-        unsafe { lib.new_dll_functions(ptr::addr_of_mut!(new_dll)) };
+        active::nothing_lent(|| unsafe { lib.new_dll_functions(ptr::addr_of_mut!(new_dll)) });
         report::trace("GetEntityAPI2");
-        if !unsafe { lib.entity_api(ptr::addr_of_mut!(dll)) } {
+        if !active::nothing_lent(|| unsafe { lib.entity_api(ptr::addr_of_mut!(dll)) }) {
             return fail(LoadError::Missing("DLL_FUNCTIONS (GetEntityAPI2)"));
         }
-        let hooks = store.hooks();
-        hooks.set(GameHooks { set_abs_box: dll.pfnSetAbsBox, on_free: new_dll.pfnOnFreeEntPrivateData });
-        Ok(CGame { lib, dll, new_dll, hooks, hulls: [None; 4], max_clients: 0 })
+        adapter::with(|a| a.on_free = new_dll.pfnOnFreeEntPrivateData);
+        let legacy = Rc::new(CLegacy { set_abs_box: dll.pfnSetAbsBox, on_free: new_dll.pfnOnFreeEntPrivateData, live: Cell::new(true), attached: Cell::new(false) });
+        Ok(CGame { lib, dll, new_dll, heap, legacy, process_global, shut_down: Cell::new(false), hulls: [None; 4], max_clients: 0 })
+    }
+
+    /// **Compatibility only** (section 20): the game library's `OnFreeEntPrivateData` and `SetAbsBox`, which the engine
+    /// must run nested where the C engine does. Install them with `Engine::set_legacy_hooks` before the first event.
+    pub fn legacy_hooks(&self) -> Rc<dyn LegacyHooks<CEdictStore>> {
+        self.legacy.clone()
     }
 
     /// What `GetHullBounds` answered for a hull at `init` (`None`: the engine's default stays).
@@ -162,21 +189,43 @@ impl CGame {
     /// most once, after the last map was deactivated, with no engine context published: an engine call from it is
     /// refused and counted (ReGameDLL's only shuts its file system down, `cbase.cpp:1612-1615`). Not called by
     /// `Drop`: the library is never unloaded, and a drop during a panic should not run more C.
+    ///
+    /// After it, every top-level call is refused (review L7).
     pub fn shutdown(&mut self) {
+        self.shut_down.set(true);
         if let Some(f) = self.new_dll.pfnGameShutdown.take() {
             report::enter("new.GameShutdown", None, None);
             // SAFETY: the game's own no-argument function; nothing of the engine is lent while it runs.
-            active::withdrawn(|| unsafe { f() });
+            active::nothing_lent(|| unsafe { f() });
             report::exit();
+            report::reraise_if_poisoned();
         }
+    }
+
+    /// The checks before every top-level call. A failure is a host error, so it panics in Rust, before any C frame:
+    /// - the context's store must be the one the game was hosted on (review C1): the thread's region is the heap's;
+    /// - the legacy hooks must be installed on the engine;
+    /// - the game must not be shut down (review L7);
+    /// - the adapter must not be poisoned by an earlier panic (rule 5).
+    fn check(&self) {
+        assert!(!report::is_poisoned(), "the game library adapter is poisoned by an earlier panic");
+        assert!(region::current().base() == self.heap.region().base(), "CGame called with a context whose store is not the one it was hosted on");
+        assert!(self.legacy.attached.get(), "CGame::legacy_hooks() must be installed on the engine (Engine::set_legacy_hooks) before the first event");
+        assert!(!self.shut_down.get(), "CGame called after shutdown()");
     }
 }
 
 impl Drop for CGame {
     fn drop(&mut self) {
-        // The store may outlive the game: it must not call into it any more.
-        self.hooks.set(GameHooks::default());
-        adapter::uninstall();
+        // An engine that outlives the game must not call into it any more.
+        self.legacy.live.set(false);
+        let a = adapter::uninstall();
+        if self.process_global {
+            // The library keeps `gpGlobals`, `pStringBase`, `pmove`, its `cvar_t` pointers and its static `cvar_t.string`
+            // redirections for the rest of the process: everything it has seen is leaked on purpose (rule 7).
+            core::mem::forget(a);
+            core::mem::forget(Rc::clone(&self.heap));
+        }
     }
 }
 
@@ -190,42 +239,58 @@ fn tag(e: EntityId) -> Option<(u16, u32)> {
 }
 
 /// The C engine's preparation before a call into the game: the time globals, and the `cvar_t`s the game holds
-/// brought in step with the engine (in C they are the engine's own variables).
+/// brought in step with the engine (in C they are the engine's own variables). The engine is asked outside the
+/// adapter's borrow, as its borrow rule requires (review L5).
 fn prepare<C: Context<Store = CEdictStore>>(cx: &C) {
     let (time, frametime) = (cx.time() as f32, cx.frame_time() as f32);
-    adapter::with(|a| {
+    let names = adapter::with(|a| {
         let g = a.globals();
         // SAFETY: the adapter's own globals, from its raw allocation; C does not run.
         unsafe {
             (*g).time = time;
             (*g).frametime = frametime;
         }
-        for l in &mut a.cvars {
-            if let Some(v) = cx.cvar(&l.name) {
+        a.cvars.iter().map(|l| l.name.clone()).collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+    let values: Vec<_> = names.iter().map(|n| cx.cvar(n)).collect();
+    adapter::with(|a| {
+        for (l, v) in a.cvars.iter_mut().zip(values) {
+            if let Some(v) = v {
                 sync_cvar(l, &v.string, v.value);
             }
         }
     });
 }
 
-/// A logged top-level call into the game.
-fn call<C: Context<Store = CEdictStore>, R>(cx: &mut C, name: &str, ent: Option<(u16, u32)>, f: impl FnOnce() -> R) -> R {
-    call_arg(cx, name, ent, None, f)
-}
+impl CGame {
+    /// A logged top-level call into the game.
+    fn call<C: Context<Store = CEdictStore>, R>(&self, cx: &mut C, name: &str, ent: Option<(u16, u32)>, f: impl FnOnce() -> R) -> R {
+        self.call_arg(cx, name, ent, None, f)
+    }
 
-/// [`call`] with the main argument in the log.
-fn call_arg<C: Context<Store = CEdictStore>, R>(cx: &mut C, name: &str, ent: Option<(u16, u32)>, arg: Option<&str>, f: impl FnOnce() -> R) -> R {
-    prepare(cx);
-    report::enter(name, ent, arg);
-    let r = active::with_active(cx, f);
-    report::exit();
-    r
-}
+    /// [`CGame::call`] with the main argument in the log.
+    fn call_arg<C: Context<Store = CEdictStore>, R>(&self, cx: &mut C, name: &str, ent: Option<(u16, u32)>, arg: Option<&str>, f: impl FnOnce() -> R) -> R {
+        self.check();
+        prepare(cx);
+        report::enter(name, ent, arg);
+        if report::logging() {
+            report::fact("t", report::num(cx.time() as f32));
+        }
+        let r = active::with_active(cx, f);
+        report::exit();
+        report::reraise_if_poisoned();
+        r
+    }
 
-/// An unlogged call into the game with the context published (a class function).
-fn quiet<C: Context<Store = CEdictStore>, R>(cx: &mut C, f: impl FnOnce() -> R) -> R {
-    prepare(cx);
-    active::with_active(cx, f)
+    /// An unlogged call into the game with the context lent (a class function).
+    fn quiet<C: Context<Store = CEdictStore>, R>(&self, cx: &mut C, f: impl FnOnce() -> R) -> R {
+        self.check();
+        prepare(cx);
+        let r = active::with_active(cx, f);
+        report::reraise_if_poisoned();
+        r
+    }
 }
 
 impl CGame {
@@ -245,14 +310,15 @@ impl CGame {
         };
         let kp = ptr::addr_of_mut!(kvd);
         // SAFETY: the game's KeyValue on a live record and a `KeyValueData` that outlives the call.
-        call_arg(cx, "dll.KeyValue", tag(e), Some(&format!("{key}={value}")), || unsafe { f(p, kp) });
+        self.call_arg(cx, "dll.KeyValue", tag(e), Some(&format!("{key}={value}")), || unsafe { f(p, kp) });
+        report::set_fact(report::last_exited(), "r.handled", kvd.fHandled.to_string());
         kvd.fHandled != 0
     }
 
     fn simple<C: Context<Store = CEdictStore>>(&self, cx: &mut C, name: &str, f: Option<unsafe extern "C" fn()>) {
         if let Some(f) = f {
             // SAFETY: a no-argument function of the game's table.
-            call(cx, name, None, || unsafe { f() });
+            self.call(cx, name, None, || unsafe { f() });
         }
     }
 
@@ -260,7 +326,7 @@ impl CGame {
         let p = ed(e);
         if let (Some(f), false) = (f, p.is_null()) {
             // SAFETY: the game's function on a live record of the block.
-            call(cx, name, tag(e), || unsafe { f(p) });
+            self.call(cx, name, tag(e), || unsafe { f(p) });
         }
     }
 
@@ -268,14 +334,14 @@ impl CGame {
         let (p, q) = (ed(e), ed(other));
         if let (Some(f), false, false) = (f, p.is_null(), q.is_null()) {
             // SAFETY: the game's function on two live records of the block.
-            call(cx, name, tag(e), || unsafe { f(p, q) });
+            self.call(cx, name, tag(e), || unsafe { f(p, q) });
         }
     }
 
     fn description<C: Context<Store = CEdictStore>>(&self, cx: &mut C) {
         if let Some(f) = self.dll.pfnGetGameDescription {
             // SAFETY: returns the game's static string.
-            let d = call(cx, "dll.GetGameDescription", None, || unsafe { c_str_lossy(f()) });
+            let d = self.call(cx, "dll.GetGameDescription", None, || unsafe { c_str_lossy(f()) });
             report::note(format!("GetGameDescription: {}", d.unwrap_or_default()));
         }
     }
@@ -295,15 +361,17 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
         self.description(cx);
         self.simple(cx, "dll.GameInit", self.dll.pfnGameInit);
         if let Some(f) = self.dll.pfnGetHullBounds {
-            for (h, hull) in self.hulls.iter_mut().enumerate() {
+            let mut hulls = self.hulls;
+            for (h, hull) in hulls.iter_mut().enumerate() {
                 let (mut mins, mut maxs) = ([0f32; 3], [0f32; 3]);
                 let (pmin, pmax) = (mins.as_mut_ptr(), maxs.as_mut_ptr());
                 // SAFETY: two writable `vec3_t`s for the call. C passes its defaults in the arrays and keeps whatever
                 // the game writes; here they start at zero and a hull the game does not answer (0) keeps the
                 // engine's default (`None`). ReGameDLL writes only the hulls it answers.
-                let r = call(cx, "dll.GetHullBounds", None, || unsafe { f(h as c_int, pmin, pmax) });
+                let r = self.call(cx, "dll.GetHullBounds", None, || unsafe { f(h as c_int, pmin, pmax) });
                 *hull = (r != 0).then_some((mins, maxs));
             }
+            self.hulls = hulls;
         }
         if let Some(f) = self.dll.pfnPM_Init {
             let hulls = self.hulls;
@@ -323,7 +391,7 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
             if let Some(pm) = pm {
                 // SAFETY: the game keeps the pointer (`pmove`); the struct lives as long as the adapter, and the game
                 // is not called after the adapter is gone.
-                call(cx, "dll.PM_Init", None, || unsafe { f(pm) });
+                self.call(cx, "dll.PM_Init", None, || unsafe { f(pm) });
             }
         }
         self.simple(cx, "dll.RegisterEncoders", self.dll.pfnRegisterEncoders);
@@ -337,8 +405,12 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
     /// (`sv_init.c:1006-1008`: `deathmatch` is 1 with more than one client and no `coop`) and
     /// `GetGameDescription` (`sv_init.c:966`), and `SV_SpawnEntities`' `mapname` (`sv_game.c:5138-5140`).
     ///
-    /// The reference run calls `ResetGlobalState` twice here; why is not determined (S4 task 6b), and the call is a
-    /// no-op on an empty game state.
+    /// The reference run calls `ResetGlobalState` twice here, and this once. Explained by the independent review
+    /// (8.1, from Xash's host state machine): `map` runs `COM_LoadLevel`, which calls `SV_ShutdownGame` itself
+    /// (`host_state.c:88`) → `SV_ClearGameState` → `pfnResetGlobalState` (`sv_init.c:761-764`, `sv_save.c:2023-2029`);
+    /// the frame loop's `STATE_GAME_SHUTDOWN` then runs `Host_ShutdownGame` → `SV_ShutdownGame` again
+    /// (`host_state.c:169-170`, `:222-223`), the second call; then `SV_SpawnServer`. ReGameDLL's function clears its
+    /// global-state list and sets one flag (`dlls/saverestore.cpp:1101-1107`): twice equals once.
     fn map_start(&mut self, cx: &mut C) {
         let name = cx.map_name().to_owned();
         let mc = cx.max_clients();
@@ -367,22 +439,22 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
             report::note(format!("the game did not handle the classname \"{classname}\" (Host_Error in C)"));
             return false;
         }
-        let cls = cx.ent(e).map(|r| cx.string(r.classname()).to_owned()).unwrap_or_default();
+        let cls = cx.ent(e).map(|r| cx.string_bytes(r.classname()).into_owned()).unwrap_or_default();
         let i = usize::from(e.index());
-        if quiet(cx, || guard("class", false, || engfuncs::run_class(i, &cls))) {
+        if self.quiet(cx, || guard("class", false, || engfuncs::run_class(i, &cls))) {
             return true;
         }
-        if quiet(cx, || guard("class", false, || engfuncs::run_class(i, "custom"))) {
-            self.key_value_c(cx, e, Some("custom"), "customclass", &cls);
+        if self.quiet(cx, || guard("class", false, || engfuncs::run_class(i, b"custom"))) {
+            self.key_value_c(cx, e, Some("custom"), "customclass", &String::from_utf8_lossy(&cls));
             return true;
         }
-        report::note(format!("no spawn function for \"{cls}\""));
+        report::note(format!("no spawn function for \"{}\"", String::from_utf8_lossy(&cls)));
         false
     }
 
     /// `pfnKeyValue` for one map key, with the class name the record has now.
     fn key_value(&mut self, cx: &mut C, e: EntityId, key: &str, value: &str) -> bool {
-        let cls = cx.ent(e).map(|r| cx.string(r.classname()).to_owned()).unwrap_or_default();
+        let cls = cx.ent(e).map(|r| cx.string(r.classname()).into_owned()).unwrap_or_default();
         self.key_value_c(cx, e, Some(&cls), key, value)
     }
 
@@ -394,7 +466,10 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
             return Spawned::Keep;
         }
         // SAFETY: the game's Spawn on a live record.
-        let r = call(cx, "dll.Spawn", tag(e), || unsafe { f(p) });
+        let r = self.call(cx, "dll.Spawn", tag(e), || unsafe { f(p) });
+        let at = report::last_exited();
+        report::set_fact(at, "r.r", r.to_string());
+        report::state_facts(at, "r.st.", &*cx, e, &report::SPAWN_STATE);
         if r == -1 {
             Spawned::Reject
         } else {
@@ -414,7 +489,10 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
         let base = region::current().base();
         let count = (last + 1) as c_int;
         // SAFETY: the block's base and the number of slots in play, as C passes them.
-        call(cx, "dll.ServerActivate", None, || unsafe { f(base, count, c_int::from(max_clients)) });
+        self.call(cx, "dll.ServerActivate", None, || unsafe { f(base, count, c_int::from(max_clients)) });
+        let at = report::last_exited();
+        report::set_fact(at, "a.count", count.to_string());
+        report::set_fact(at, "a.maxclients", max_clients.to_string());
     }
 
     fn deactivate(&mut self, cx: &mut C) {
@@ -430,10 +508,11 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
     }
 
     /// `SV_Impact`: the contact copied to the trace globals (`SV_CopyTraceToGlobal`; no entity reads as the world),
-    /// then `pfnTouch`.
+    /// then `pfnTouch`. C always passes an edict as `trace_ent`, the hit slot's even if it was freed since; so does this
+    /// (review L6), rather than null.
     fn touch(&mut self, cx: &mut C, e: EntityId, other: EntityId, contact: &TraceResult) {
         let r = region::current();
-        let hit = contact.hit.map_or(r.ptr(0), |h| r.ptr_for(Some(h)));
+        let hit = contact.hit.map_or(r.ptr(0), |h| r.ptr(usize::from(h.index())));
         let c = *contact;
         adapter::with(|a| {
             let g = a.globals();

@@ -2,13 +2,17 @@
 //! The adapter's C boundary without the real library: a stand-in written in Rust with C's shapes (exported
 //! `extern "C"` functions, a copy of the engine table pointer, `MAKE_STRING` of its own static data, `pStringBase`
 //! arithmetic, writes through edict pointers), driven by the real engine on the testkit map. Runs natively and under
-//! Miri (`experiments/miri/run.sh`'s image), which checks the pointer rules of `docs/game-interface.md` section 17.4
-//! on every path the stand-in takes:
+//! Miri, with Stacked Borrows and with Tree Borrows (`experiments/miri/run.sh`), which checks the pointer rules of
+//! `docs/game-interface.md` section 20.3 on every path the stand-in takes:
 //!
-//! - class functions that allocate private data through the table while the context is published;
+//! - class functions that allocate private data through the table while the context is lent;
 //! - `Spawn` creating, moving and removing entities: `SetAbsBox` and `OnFreeEntPrivateData` run nested inside
-//!   engine services, with the context withdrawn;
-//! - a hook that tries to re-enter the engine and is refused;
+//!   engine services, with the context lent on (section 20.2);
+//! - nested callbacks re-entering the engine (review H2): `SetAbsBox` allocating a string, and moving another entity
+//!   (its `SetAbsBox` nested again); `OnFreeEntPrivateData` allocating a string, sending a message and removing a
+//!   second entity (its `OnFreeEntPrivateData` nested again);
+//! - a panic in a nested trampoline: contained, the adapter poisoned, every later call refused, the panic re-raised
+//!   in Rust once C returned (review M2);
 //! - strings the game made from its own memory, resolved by the engine;
 //! - cvars, user messages, info buffers, the map's deactivation freeing every private block through the game.
 //!
@@ -23,9 +27,12 @@ use std::rc::Rc;
 use csrs_abi::tables::{DllFunctions, EngineFuncs, NewDllFunctions};
 use csrs_abi::types::{Cvar, Edict, EntVars, GlobalVars, KeyValueData};
 use csrs_engine::{Engine, Settings};
-use csrs_game::{EntityStore, Record};
-use csrs_gamedll::library::ClassFn;
-use csrs_gamedll::{report, CEdictStore, CGame, Config, GameLibrary, LoadError};
+use csrs_game::{EntityStore, Record, StringStore};
+use csrs_gamedll::{report, CEdictStore, CGame, ClassFn, Config, GameLibrary, LoadError};
+
+/// Marks on `spawnflags` that select a chained callback.
+const CHAIN_ON_FREE: c_int = 512;
+const CHAIN_ABS_BOX: c_int = 1024;
 
 // ---- the stand-in's "globals" (per thread: tests run in parallel, one adapter per thread) ----
 
@@ -40,6 +47,13 @@ thread_local! {
     static TEST_MSG: Cell<c_int> = const { Cell::new(0) };
     static KEPT: Cell<*mut Edict> = const { Cell::new(ptr::null_mut()) };
     static RODATA: Cell<*mut [u8; 40]> = const { Cell::new(ptr::null_mut()) };
+    /// The second entity a chained `OnFreeEntPrivateData` removes, and the one a chained `SetAbsBox` moves.
+    static PARTNER: Cell<*mut Edict> = const { Cell::new(ptr::null_mut()) };
+    static MOVED: Cell<*mut Edict> = const { Cell::new(ptr::null_mut()) };
+    /// The stand-in's behaviour: the full map load, or the panic case.
+    static PANIC_CASE: Cell<bool> = const { Cell::new(false) };
+    /// What the chained `OnFreeEntPrivateData` saw: the string it made, and whether its nested removal ran.
+    static CHAIN: Cell<(c_int, bool)> = const { Cell::new((0, false)) };
     /// Checks that failed inside the stand-in (a panic cannot leave an `extern "C"` function).
     static FAILS: core::cell::RefCell<Vec<String>> = const { core::cell::RefCell::new(Vec::new()) };
 }
@@ -106,6 +120,11 @@ unsafe fn string(s: c_int) -> &'static CStr {
     };
     // SAFETY: by the caller.
     unsafe { CStr::from_ptr(p) }
+}
+
+/// A panic's text, whether it was a literal or formatted.
+fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
+    p.downcast_ref::<&str>().map(|s| (*s).to_owned()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default()
 }
 
 fn ed_of(pev: *mut EntVars) -> *mut Edict {
@@ -199,6 +218,10 @@ unsafe extern "C" fn class_spawner(pev: *mut EntVars) {
     // SAFETY: as above.
     unsafe { alloc_private(pev, 16) };
 }
+unsafe extern "C" fn class_chain(pev: *mut EntVars) {
+    // SAFETY: as above.
+    unsafe { alloc_private(pev, 16) };
+}
 unsafe extern "C" fn class_rejectme(pev: *mut EntVars) {
     // SAFETY: as above.
     unsafe { alloc_private(pev, 8) };
@@ -209,6 +232,9 @@ unsafe extern "C" fn spawn(ed: *mut Edict) -> c_int {
     // SAFETY: a live record; the table's functions with valid arguments.
     unsafe {
         let cls = string((*ed).v.classname).to_bytes();
+        if cls == b"spawner" && PANIC_CASE.get() {
+            return panic_case();
+        }
         match cls {
             b"info_target" => {
                 // `UTIL_SetOrigin`: the relink runs SetAbsBox nested.
@@ -244,6 +270,8 @@ unsafe extern "C" fn spawn(ed: *mut Edict) -> c_int {
                 // Strings round trip through the arena.
                 let s = e.pfnAllocString.unwrap()(c"a\\nb".as_ptr());
                 check_eq!(string(s), c"a\nb", "escapes processed as SV_AllocString does");
+                chained_on_free();
+                chained_abs_box();
             }
             b"rejectme" => return -1,
             _ => {}
@@ -252,8 +280,79 @@ unsafe extern "C" fn spawn(ed: *mut Edict) -> c_int {
     0
 }
 
+/// `OnFreeEntPrivateData` re-entering the engine (review H2): two entities of class `chain`, the first marked; its
+/// removal runs `OnFreeEntPrivateData`, which allocates a string, sends a message and removes the second, whose own
+/// `OnFreeEntPrivateData` runs nested in that.
+unsafe fn chained_on_free() {
+    let e = eng();
+    // SAFETY: the table's functions with valid arguments, on records the engine made.
+    unsafe {
+        let a = e.pfnCreateNamedEntity.unwrap()(e.pfnAllocString.unwrap()(c"chain".as_ptr()));
+        let b = e.pfnCreateNamedEntity.unwrap()(e.pfnAllocString.unwrap()(c"chain".as_ptr()));
+        check!(!a.is_null() && !b.is_null());
+        if a.is_null() || b.is_null() {
+            return;
+        }
+        (*a).v.spawnflags = CHAIN_ON_FREE;
+        PARTNER.set(b);
+        e.pfnRemoveEntity.unwrap()(a);
+        check!((*a).pvPrivateData.is_null(), "the first freed after its OnFree returned");
+        check!((*b).pvPrivateData.is_null(), "the second freed inside the first's OnFree");
+        check!((*b).free != 0, "and removed");
+        let (s, nested) = CHAIN.get();
+        check!(nested, "the nested removal ran");
+        check_eq!(string(s), c"made in OnFree", "a string made inside OnFree, still readable");
+    }
+}
+
+/// `SetAbsBox` re-entering the engine (review H2): a marked entity's `SetAbsBox` moves another entity, whose own
+/// `SetAbsBox` runs nested in that `SetOrigin`.
+unsafe fn chained_abs_box() {
+    let e = eng();
+    // SAFETY: the table's functions with valid arguments, on records the engine made.
+    unsafe {
+        let moved = e.pfnCreateNamedEntity.unwrap()(make_string(INFO_TARGET));
+        let mover = e.pfnCreateNamedEntity.unwrap()(make_string(INFO_TARGET));
+        check!(!moved.is_null() && !mover.is_null());
+        if moved.is_null() || mover.is_null() {
+            return;
+        }
+        MOVED.set(moved);
+        (*mover).v.spawnflags = CHAIN_ABS_BOX;
+        let org = [0.0f32, 32.0, 8.0];
+        e.pfnSetOrigin.unwrap()(mover, org.as_ptr());
+        check_eq!((*moved).v.origin, [64.0, 0.0, 8.0], "moved from inside the mover's SetAbsBox");
+        check_eq!((*moved).v.absmin, [63.0, -1.0, 7.0], "its own SetAbsBox ran, nested");
+        check_eq!((*mover).v.absmin, [-1.0, 31.0, 7.0], "and the mover's box is its own");
+    }
+}
+
+/// The panic case: a chained `OnFreeEntPrivateData` whose `AllocString` panics inside the adapter (injected). The
+/// panic must not cross into C: the call returns 0, the adapter is poisoned, the nested removal and every later
+/// engine call are refused, and the panic is re-raised once C has returned to Rust.
+unsafe fn panic_case() -> c_int {
+    let e = eng();
+    // SAFETY: the table's functions with valid arguments, on records the engine made.
+    unsafe {
+        let a = e.pfnCreateNamedEntity.unwrap()(make_string(INFO_TARGET));
+        let b = e.pfnCreateNamedEntity.unwrap()(make_string(INFO_TARGET));
+        check!(!a.is_null() && !b.is_null());
+        if a.is_null() || b.is_null() {
+            return 0;
+        }
+        (*a).v.spawnflags = CHAIN_ON_FREE;
+        PARTNER.set(b);
+        report::testkit::panic_at_next(67);
+        e.pfnRemoveEntity.unwrap()(a);
+        check!(!(*b).pvPrivateData.is_null() && (*b).free == 0, "the nested removal was refused: b is untouched");
+        check!(e.pfnCreateNamedEntity.unwrap()(make_string(INFO_TARGET)).is_null(), "refused while poisoned");
+    }
+    0
+}
+
 /// `SetAbsBox` (as ReGameDLL's `SetObjectCollisionBox` for a point entity): one unit around the bounds. With
-/// spawnflag 256 it also tries to allocate a string, which the engine refuses during a hook.
+/// spawnflag 256 it also allocates a string (the engine context is lent on, so it may: section 20.2); with
+/// [`CHAIN_ABS_BOX`] it moves another entity.
 unsafe extern "C" fn set_abs_box(ed: *mut Edict) {
     // SAFETY: a live record; the engine holds no reference to it during the hook.
     unsafe {
@@ -262,8 +361,15 @@ unsafe extern "C" fn set_abs_box(ed: *mut Edict) {
             v.absmin[i] = v.origin[i] + v.mins[i] - 1.0;
             v.absmax[i] = v.origin[i] + v.maxs[i] + 1.0;
         }
-        if v.spawnflags & 256 != 0 {
-            check_eq!(eng().pfnAllocString.unwrap()(c"refused".as_ptr()), 0, "no engine call from a hook");
+        let flags = v.spawnflags;
+        if flags & 256 != 0 {
+            let s = eng().pfnAllocString.unwrap()(c"made in SetAbsBox".as_ptr());
+            check!(s != 0, "an engine call from SetAbsBox works on the lent context");
+            check_eq!(string(s), c"made in SetAbsBox");
+        }
+        if flags & CHAIN_ABS_BOX != 0 {
+            let org = [64.0f32, 0.0, 8.0];
+            eng().pfnSetOrigin.unwrap()(MOVED.get(), org.as_ptr());
         }
     }
 }
@@ -273,6 +379,24 @@ unsafe extern "C" fn on_free(ed: *mut Edict) {
     // SAFETY: a live record, before the engine frees its block.
     if !unsafe { (*ed).pvPrivateData }.is_null() {
         FREED_WITH_DATA.set(FREED_WITH_DATA.get() + 1);
+    }
+    // SAFETY: as above.
+    if unsafe { (*ed).v.spawnflags } & CHAIN_ON_FREE != 0 {
+        let e = eng();
+        // SAFETY: the table's functions with valid arguments; the partner is a record the engine made.
+        unsafe {
+            check!(!(*ed).pvPrivateData.is_null(), "OnFree runs before the engine frees the block");
+            let s = e.pfnAllocString.unwrap()(c"made in OnFree".as_ptr());
+            if PANIC_CASE.get() {
+                check_eq!(s, 0, "the panicking call returns its failure value to C");
+            }
+            e.pfnMessageBegin.unwrap()(3, TEST_MSG.get(), ptr::null(), ptr::null_mut());
+            e.pfnWriteByte.unwrap()(9);
+            e.pfnMessageEnd.unwrap()();
+            let b = PARTNER.get();
+            e.pfnRemoveEntity.unwrap()(b);
+            CHAIN.set((s, (*b).pvPrivateData.is_null()));
+        }
     }
 }
 
@@ -320,7 +444,9 @@ impl StandIn {
     }
 }
 
-impl GameLibrary for StandIn {
+// SAFETY: the readable span is the stand-in's block, freed only after the game is dropped; not process-global: no code
+// reaches the stand-in once its `CGame` is gone.
+unsafe impl GameLibrary for StandIn {
     unsafe fn give_fnptrs(&self, eng: *mut EngineFuncs, globals: *mut GlobalVars) -> bool {
         // SAFETY: by the trait's contract.
         unsafe { give_fnptrs(eng, globals) };
@@ -352,6 +478,7 @@ impl GameLibrary for StandIn {
             b"info_target" => Some(class_info_target),
             b"spawner" => Some(class_spawner),
             b"rejectme" => Some(class_rejectme),
+            b"chain" => Some(class_chain),
             _ => None,
         }
     }
@@ -383,6 +510,7 @@ fn the_stand_in_loads_a_map_through_the_c_boundary() {
     let mut game = CGame::new(Rc::new(StandIn::new()), &mut store, Config { call_log: true, ..Config::default() }).unwrap();
     assert_eq!(CGame::new(Rc::new(StandIn), &mut store, Config::default()).unwrap_err(), LoadError::InUse, "one game per thread");
     let mut e = Engine::new(store, Settings { max_clients: 1, max_edicts: 64, ..Settings::default() }, 1);
+    e.set_legacy_hooks(game.legacy_hooks());
     e.init(&mut game);
     assert_eq!(game.hull(0), Some(([-16.0, -16.0, -36.0], [16.0, 16.0, 36.0])));
     e.load_map(&mut game, "boundary", &map()).unwrap();
@@ -395,7 +523,8 @@ fn the_stand_in_loads_a_map_through_the_c_boundary() {
     assert!(r.panics.is_empty(), "{:?}", r.panics);
     assert_eq!(r.unsupported.iter().sum::<u64>(), 0, "{:?}", r.notes);
     assert_eq!(r.bad_args.iter().sum::<u64>(), 0, "{:?}", r.notes);
-    assert_eq!((r.refused[67], r.refused_total), (1, 1), "only the hook's AllocString was refused");
+    assert_eq!(r.refused_total, 0, "nothing refused: every nested call had the lent context ({:?})", r.notes);
+    assert_eq!(r.refused_poisoned, 0);
     assert_eq!(r.unresolved_strings + r.non_utf8_strings + r.arena_full, 0, "{:?}", r.notes);
     assert!(FRAMES.get() >= 2);
     let (count, maxclients) = ACTIVATED.get();
@@ -410,33 +539,110 @@ fn the_stand_in_loads_a_map_through_the_c_boundary() {
     assert!(nested_under("eng.CreateNamedEntity", "eng.PvAllocEntPrivateData"));
     assert!(nested_under("eng.SetOrigin", "dll.SetAbsBox"));
     assert!(log.iter().any(|l| l.name == "dll.KeyValue" && l.depth == 0));
+    // The chains (review H2): each step one level inside the one before, with nothing in between returning.
+    let chain = |names: &[&str]| {
+        (0..log.len()).any(|i| {
+            let mut at = i;
+            log[i].name == names[0]
+                && names[1..].iter().all(|n| {
+                    let d = log[at].depth;
+                    match (at + 1..log.len()).take_while(|&k| log[k].depth > d).find(|&k| log[k].name == *n && log[k].depth == d + 1) {
+                        Some(k) => {
+                            at = k;
+                            true
+                        }
+                        None => false,
+                    }
+                })
+        })
+    };
+    assert!(chain(&["eng.RemoveEntity", "new.OnFreeEntPrivateData", "eng.AllocString"]), "a string made in OnFree");
+    assert!(chain(&["eng.RemoveEntity", "new.OnFreeEntPrivateData", "eng.MessageBegin"]), "a message sent from OnFree");
+    assert!(
+        chain(&["eng.RemoveEntity", "new.OnFreeEntPrivateData", "eng.RemoveEntity", "new.OnFreeEntPrivateData"]),
+        "a removal from OnFree, its OnFree nested"
+    );
+    assert!(chain(&["eng.SetOrigin", "dll.SetAbsBox", "eng.AllocString"]), "a string made in SetAbsBox");
+    assert!(chain(&["eng.SetOrigin", "dll.SetAbsBox", "eng.SetOrigin", "dll.SetAbsBox"]), "a move from SetAbsBox, nested");
 
     // The engine reads what the game wrote: its strings (the arena's and its own), its records.
     let store = e.store();
     let world = store.get(0).unwrap();
     assert_eq!(store.string(world.classname()), "worldspawn");
-    let kept = csrs_gamedll::region::current().index_of(KEPT.get()).expect("the kept entity is a record");
+    let kept = store.slot_of(KEPT.get()).expect("the kept entity is a record");
     assert_eq!(store.string(store.get(kept).unwrap().classname()), "info_target", "MAKE_STRING of the game's data");
     // Slots in play: the last live one + 1 (the kept entity reused the removed temporary's slot: C allows reuse
     // while loading, `freetime < 2`).
-    let region = csrs_gamedll::region::current();
-    let last_live = (0..64).filter(|&i| region.is_valid(i)).max().unwrap();
+    let last_live = (0..64).filter(|&i| store.slot_in_use(i)).max().unwrap();
     assert_eq!(count as usize, last_live + 1, "ServerActivate counts the slots in play");
     assert_eq!(kept, 4, "the removed temporary's slot, reused");
     assert_eq!(game.serverinfo(), "\\pmove\\1.0");
-    let mem = store.memory();
-    let live = mem.private_count();
-    assert!(live >= 4, "world, two info_targets, spawner, the kept one: {live}");
+    let live = store.private_blocks();
+    assert!(live >= 6, "world, two info_targets, spawner, the kept one, the moved and the mover: {live}");
 
     // Deactivation frees every slot through the game.
     let before = FREED_WITH_DATA.get();
     e.deactivate(&mut game);
-    assert_eq!(mem.private_count(), 0, "every private block freed");
+    assert_eq!(e.store().private_blocks(), 0, "every private block freed");
     assert_eq!(FREED_WITH_DATA.get() - before, live as u32, "each one through OnFreeEntPrivateData, before the free");
     assert_eq!(report::snapshot().panics.len(), 0);
     drop(game);
     drop(e);
     // SAFETY: the stand-in's cvar, no longer linked.
     drop(unsafe { Box::from_raw(TEST_CVAR.get()) });
+    StandIn::free();
+}
+
+/// A panic in a trampoline nested two calls deep (engine → `Spawn` → `RemoveEntity` → `OnFreeEntPrivateData` →
+/// `AllocString`) is contained (review M2): C sees the slot's failure value, every later call from C is refused,
+/// and the panic surfaces in Rust, from the call into the game, once C has returned.
+#[test]
+fn a_panic_in_a_nested_trampoline_poisons_and_is_re_raised_in_rust() {
+    let _ = report::take();
+    PANIC_CASE.set(true);
+    let mut store = CEdictStore::new(64, 4096).unwrap();
+    let mut game = CGame::new(Rc::new(StandIn::new()), &mut store, Config { call_log: true, ..Config::default() }).unwrap();
+    let mut e = Engine::new(store, Settings { max_clients: 1, max_edicts: 64, ..Settings::default() }, 1);
+    e.set_legacy_hooks(game.legacy_hooks());
+    e.init(&mut game);
+    let freed_before = FREED.get();
+    let got = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| e.load_map(&mut game, "boundary", &map())));
+    let payload = got.expect_err("the panic reaches the Rust caller");
+    let text = panic_text(&*payload);
+    assert!(text.contains("injected panic in engine slot 67"), "the original panic, re-raised: {text:?}");
+    let r = report::snapshot();
+    let fails = FAILS.take();
+    assert!(fails.is_empty(), "stand-in checks failed: {fails:#?}\nnotes: {:#?}", r.notes);
+    assert_eq!(r.panics.len(), 1, "reported once, though it passed through two guards: {:?}", r.panics);
+    assert!(r.refused_poisoned >= 2, "the nested removal and the later create were refused: {}", r.refused_poisoned);
+    assert_eq!(FREED.get() - freed_before, 1, "only the first OnFree ran; the second removal never happened");
+    assert!(report::is_poisoned());
+    // Every later call into the game is refused in Rust, before any C frame. (After a panic has unwound through it
+    // the engine itself is not usable either: its debug build refuses first, with its re-entry check. The server
+    // stops; nothing more is expected to work.)
+    let logged = report::snapshot().log.len();
+    let again = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| e.load_map(&mut game, "boundary", &map())));
+    let text = panic_text(&*again.expect_err("a poisoned adapter refuses further calls"));
+    assert!(text.contains("poisoned") || text.contains("re-entry"), "{text}");
+    assert_eq!(report::snapshot().log.len(), logged, "no call reached C");
+    drop(game);
+    drop(e);
+    // SAFETY: the stand-in's cvar, no longer linked.
+    drop(unsafe { Box::from_raw(TEST_CVAR.get()) });
+    StandIn::free();
+}
+
+/// The game carries C behaviour the engine must run (`SetAbsBox`, `OnFreeEntPrivateData`): it refuses to run until
+/// its legacy hooks are installed on the engine.
+#[test]
+fn the_game_refuses_to_run_without_its_legacy_hooks() {
+    let mut store = CEdictStore::new(64, 4096).unwrap();
+    let mut game = CGame::new(Rc::new(StandIn::new()), &mut store, Config::default()).unwrap();
+    let mut e = Engine::new(store, Settings { max_clients: 1, max_edicts: 64, ..Settings::default() }, 1);
+    let got = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| e.init(&mut game)));
+    let text = panic_text(&*got.expect_err("refused"));
+    assert!(text.contains("legacy_hooks"), "{text}");
+    drop(game);
+    drop(e);
     StandIn::free();
 }
