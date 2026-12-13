@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! S4 M3 (task 6d): two of S3's headless clients join ReGameDLL hosted by the Rust engine, one as a
-//! counter-terrorist and one as a terrorist; once both have spawned the terrorist is placed at another
-//! counter-terrorist spawn point (an operator's `setpos`, [`Engine::place_entity`]) and the counter-terrorist aims at
-//! it and fires its pistol until it dies.
+//! counter-terrorist and one as a terrorist. Once the game has commenced, the counter-terrorist buys a rifle in the
+//! buy zone and fires at the floor; then, twice, the terrorist is placed at another counter-terrorist spawn point (an
+//! operator's `setpos`, [`Engine::place_entity`]) and the counter-terrorist aims and fires until it dies: at its body
+//! in the first round, at its head in the second.
 //!
 //! The bullets are the game's own (`CBaseEntity::FireBullets3`, `TraceLine` through the engine), so they reach the
 //! terrorist through the engine's hitbox trace, whose bones come from the game's blending interface
-//! (`Server_GetBlendingInterface`, `csrs_gamedll::GameBones`); the texture under a miss through `TraceTexture`. The
-//! check: the terrorist takes damage and dies, both clients read the `DeathMsg`, every bone setup went through the
-//! game, the engine recorded no failed world query, and the adapter refused or did not implement nothing.
+//! (`Server_GetBlendingInterface`, `csrs_gamedll::GameBones`); a bullet that hits the world asks its texture
+//! (`TraceTexture`, `UTIL_TextureHit`). The checks: the purchase (the kills are with the rifle); the terrorist takes
+//! damage and dies each round, and one bullet to the head kills with the headshot flag; both clients read each
+//! `DeathMsg`; each round ends (`#CTs_Win`, the score) and the next respawns the target; every bone setup went
+//! through the game; the engine recorded no failed world query; the adapter refused and lacked nothing.
 //!
 //! Inputs: `CSRS_GAMEDLL`, `GAME_DATA` (as M1). i686 Linux only; its own process (one hosting per process).
 #![cfg(all(target_os = "linux", target_arch = "x86"))]
@@ -59,6 +62,16 @@ fn user_messages(p: &Probe) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
+/// One round of the scenario: when the target was placed and died, its health after each change, the presses.
+#[derive(Debug, Default)]
+struct Round {
+    placed_at: u32,
+    died_at: Option<u32>,
+    respawned_at: Option<u32>,
+    health: Vec<f32>,
+    shots: u32,
+}
+
 #[test]
 fn a_counter_terrorist_shoots_a_terrorist_dead_through_the_game_bones() {
     let required = std::env::var_os("CSRS_REQUIRE_INPUTS").is_some();
@@ -106,17 +119,15 @@ fn a_counter_terrorist_shoots_a_terrorist_dead_through_the_game_bones() {
     let mut clock = ManualClock(50.0);
     let mut timer = HostTimer::new(clock.now(), 100.0);
     let mut joined = [false; 2];
-    // Entity numbers of the two players, found by name once they are in the game.
+    // Entity numbers of the two players (the order they connected).
     let (shooter, target) = (1usize, 2usize);
-    let mut placed_at: Option<u32> = None;
-    let mut health_seen: Vec<f32> = Vec::new();
-    let mut died_at = None;
-    let mut shots = 0;
+    // Round 0 aims at the target's origin (the body), round 1 at its head: one bullet must then kill with the
+    // headshot flag, which needs the game's bones placed where the model, angles and origin say.
+    let mut rounds: Vec<Round> = Vec::new();
     let mut floor_shot: Option<u32> = None;
     let mut commenced_at: Option<u32> = None;
-    let mut respawned_at = None;
     let (mut texture_calls_before, mut texture_after_floor) = (0u64, 0u64);
-    for frame in 0..6000u32 {
+    for frame in 0..9000u32 {
         for (k, p) in probes.iter_mut().enumerate() {
             if p.active() && !joined[k] {
                 p.queue_command(if k == 0 { "jointeam 2" } else { "jointeam 1" });
@@ -125,7 +136,20 @@ fn a_counter_terrorist_shoots_a_terrorist_dead_through_the_game_bones() {
             }
         }
         let alive = |e: &Engine<CEdictStore>, i: usize| e.store().get(i).is_some_and(|r| r.movetype().0 == 3 && r.deadflag() == 0 && r.health() > 0.0);
-        if placed_at.is_none() && alive(&e, shooter) && alive(&e, target) && floor_shot.is_some_and(|f| frame > f + 160) {
+        // The scenario starts once the game has commenced: the second player's join restarts the game after 3 s
+        // (`#Game_Commencing`), and a round before that does not count.
+        if commenced_at.is_none() && user_messages(&probes[0]).iter().any(|(n, b)| n == "TextMsg" && b.windows(15).any(|w| w == b"#Game_Commencin")) {
+            commenced_at = Some(frame);
+        }
+        if floor_shot.is_none() && commenced_at.is_some_and(|c| frame > c + 400) && alive(&e, shooter) && alive(&e, target) {
+            floor_shot = Some(frame);
+        }
+        // A new round: after the floor shots, or once the previous round's target has respawned.
+        let ready = match rounds.last() {
+            None => floor_shot.is_some_and(|f| frame > f + 160),
+            Some(r) => r.respawned_at.is_some_and(|t| frame > t + 60) && rounds.len() < 2,
+        };
+        if ready && alive(&e, shooter) && alive(&e, target) {
             let at = e.store().get(shooter).unwrap().origin();
             let spot = ct_spots
                 .iter()
@@ -136,25 +160,18 @@ fn a_counter_terrorist_shoots_a_terrorist_dead_through_the_game_bones() {
                 .expect("another counter-terrorist spawn point near the shooter")
                 .0;
             assert!(e.place_entity(target, [spot[0], spot[1], spot[2] + 1.0]));
-            placed_at = Some(frame);
-            eprintln!("combat: frame {frame}: shooter at {at:?}, target placed at {spot:?}");
+            eprintln!("combat: round {}: frame {frame}: shooter at {at:?}, target placed at {spot:?}", rounds.len());
+            rounds.push(Round { placed_at: frame, ..Round::default() });
         }
         let mut cmds = [Command { msec: 10, ..Command::default() }, Command { msec: 10, ..Command::default() }];
-        // First one shot straight down at the floor, before the target is placed: the game asks the texture it hit.
-        // The scenario starts once the game has commenced: the second player's join restarts the game after 3 s
-        // (`#Game_Commencing`), and a round before that does not count.
-        if commenced_at.is_none() && user_messages(&probes[0]).iter().any(|(n, b)| n == "TextMsg" && b.windows(15).any(|w| w == b"#Game_Commencin")) {
-            commenced_at = Some(frame);
-        }
-        if placed_at.is_none() && floor_shot.is_none() && commenced_at.is_some_and(|c| frame > c + 400) && alive(&e, shooter) && alive(&e, target) {
-            floor_shot = Some(frame);
-        }
-        if placed_at.is_none() && floor_shot.is_some() {
+        // Before the first round: a rifle bought, then shots straight down at the floor (the game asks the texture
+        // it hit).
+        if rounds.is_empty() && floor_shot.is_some() {
             if floor_shot.is_some_and(|f| frame == f + 5) {
                 // In the buy zone at the spawn: the rifle the C reference session killed with.
                 probes[0].queue_command("m4a1");
             }
-            // A press every 25 frames for a second (the pistol may not be ready at once after the spawn).
+            // A press every 25 frames for a second (the weapon is not ready at once after the purchase).
             let fire = floor_shot.is_some_and(|f| frame > f + 25 && frame <= f + 125 && (frame - f) % 25 == 0);
             cmds[0] = Command { msec: 10, viewangles: [89.0, 0.0, 0.0], buttons: if fire { IN_ATTACK } else { 0 }, ..Command::default() };
             if floor_shot == Some(frame) {
@@ -164,17 +181,21 @@ fn a_counter_terrorist_shoots_a_terrorist_dead_through_the_game_bones() {
                 texture_after_floor = report::snapshot().calls[36] - texture_calls_before;
             }
         }
-        if let (Some(t0), None) = (placed_at, died_at) {
+        let head = rounds.len() == 2;
+        if let Some(round) = rounds.last_mut().filter(|r| r.died_at.is_none()) {
             let (a, b) = (e.store().get(shooter).unwrap(), e.store().get(target).unwrap());
             let eye = [a.origin()[0] + a.view_ofs()[0], a.origin()[1] + a.view_ofs()[1], a.origin()[2] + a.view_ofs()[2]];
-            let aim = b.origin();
+            // The head: 24 units above the origin. The game's bones put the head bone 20 units up on a standing
+            // player (its feet 36.7 down, at the hull's bottom), and the head hitbox reaches above it; a line at eye
+            // height (+17) passes under the head's centre and takes the chest.
+            let aim = if head { [b.origin()[0], b.origin()[1], b.origin()[2] + 24.0] } else { b.origin() };
             let (dx, dy, dz) = (aim[0] - eye[0], aim[1] - eye[1], aim[2] - eye[2]);
             let yaw = dy.atan2(dx).to_degrees();
             let pitch = -dz.atan2((dx * dx + dy * dy).sqrt()).to_degrees();
-            // Semi-automatic: one press every 25 frames, after a moment to settle.
-            let fire = frame > t0 + 50 && (frame - t0) % 25 == 0;
+            // One press every 25 frames, after a moment to settle (the first shot of a burst is the accurate one).
+            let fire = frame > round.placed_at + 50 && (frame - round.placed_at) % 25 == 0;
             if fire {
-                shots += 1;
+                round.shots += 1;
             }
             cmds[0] = Command { msec: 10, viewangles: [pitch, yaw, 0.0], buttons: if fire { IN_ATTACK } else { 0 }, ..Command::default() };
         }
@@ -198,27 +219,30 @@ fn a_counter_terrorist_shoots_a_terrorist_dead_through_the_game_bones() {
                 tr.inbox.push_back((to, reply));
             }
         }
-        if placed_at.is_some() && died_at.is_none() {
-            let h = e.store().get(target).map_or(0.0, |r| r.health());
-            if health_seen.last() != Some(&h) {
-                health_seen.push(h);
-            }
-            if e.store().get(target).is_some_and(|r| r.deadflag() != 0 || r.health() <= 0.0) {
-                died_at = Some(frame);
+        if let Some(round) = rounds.last_mut() {
+            if round.died_at.is_none() {
+                let h = e.store().get(target).map_or(0.0, |r| r.health());
+                if round.health.last() != Some(&h) {
+                    round.health.push(h);
+                }
+                if e.store().get(target).is_some_and(|r| r.deadflag() != 0 || r.health() <= 0.0) {
+                    round.died_at = Some(frame);
+                }
+            } else if round.respawned_at.is_none() && alive(&e, target) {
+                // The round ends with the terrorists eliminated; the next round respawns the target.
+                round.respawned_at = Some(frame);
             }
         }
-        // The round ends with the terrorists eliminated; the next round respawns the target.
-        if died_at.is_some() && respawned_at.is_none() && alive(&e, target) {
-            respawned_at = Some(frame);
-        }
-        if respawned_at.is_some_and(|d| frame > d + 50) {
+        if rounds.len() == 2 && rounds[1].respawned_at.is_some_and(|t| frame > t + 50) {
             break;
         }
     }
     let r = report::snapshot();
     let refused: Vec<_> = r.refused.iter().enumerate().filter(|(_, &n)| n > 0).map(|(i, n)| (csrs_abi::names::ENGINE_FUNCS[i], *n)).collect();
     let unsupported: Vec<_> = r.unsupported.iter().enumerate().filter(|(_, &n)| n > 0).map(|(i, n)| (csrs_abi::names::ENGINE_FUNCS[i], *n)).collect();
-    eprintln!("combat: placed {placed_at:?}, died {died_at:?}, respawned {respawned_at:?}, shots {shots}, target health {health_seen:?}");
+    for (k, r) in rounds.iter().enumerate() {
+        eprintln!("combat: round {k}: {r:?}");
+    }
     let text = |k: usize, name: &str| user_messages(&probes[k]).into_iter().filter(|(n, _)| n == name).map(|(_, b)| String::from_utf8_lossy(&b).replace('\0', "|")).collect::<Vec<_>>();
     eprintln!("combat: shooter TeamScore {:?}", text(0, "TeamScore"));
     eprintln!("combat: shooter TextMsg {:?}", text(0, "TextMsg"));
@@ -235,21 +259,28 @@ fn a_counter_terrorist_shoots_a_terrorist_dead_through_the_game_bones() {
     assert_eq!(r.refused_total + r.refused_poisoned, 0, "refused calls {:?}", r.notes);
     assert_eq!(r.bad_args.iter().sum::<u64>(), 0, "bad arguments {:?}", r.notes);
     assert!(e.world_errors().is_empty(), "world errors {:?}", e.world_errors());
-    assert!(placed_at.is_some(), "the two players never both spawned");
-    assert!(health_seen.len() >= 2, "the target never took damage: {health_seen:?}");
-    assert!(died_at.is_some(), "the target did not die: {health_seen:?}");
+    assert_eq!(rounds.len(), 2, "two rounds: {rounds:?}");
+    for (k, r) in rounds.iter().enumerate() {
+        assert!(r.health.len() >= 2, "round {k}: the target never took damage: {r:?}");
+        assert!(r.died_at.is_some(), "round {k}: the target did not die: {r:?}");
+        assert!(r.respawned_at.is_some(), "round {k}: the next round never respawned the target: {r:?}");
+    }
     assert!(r.bone_setups > 0, "no hitbox trace asked the game for bones");
     assert!(texture_after_floor > 0, "the floor shot asked no texture (TraceTexture)");
-    // `Damage` (`player.cpp`, `MESSAGE_BEGIN(MSG_ONE, gmsgDamage)`): armour, health taken, damage bits, origin; one per
-    // hit the target survived or died of.
-    assert!(damage.len() >= health_seen.len() - 1, "{} Damage messages for {} health changes", damage.len(), health_seen.len() - 1);
-    // DeathMsg: killer 1, victim 2, no headshot flag needed, the weapon name ("usp").
-    let d = deaths.first().unwrap_or_else(|| panic!("no DeathMsg; the shooter read {:?}", names(0)));
-    assert_eq!((d.1[0], d.1[1]), (shooter as u8, target as u8), "DeathMsg {:?}", d.1);
-    assert_eq!(&d.1[3..8], b"m4a1\0", "the kill was with the rifle bought: DeathMsg {:?}", d.1);
-    assert!(text(0, "TextMsg").iter().any(|t| t.contains("#CTs_Win")), "no #CTs_Win: {:?}", text(0, "TextMsg"));
-    assert!(text(0, "TeamScore").iter().any(|t| t.starts_with("CT|") && t.as_bytes().get(3) == Some(&1)), "the CT score never became 1");
-    assert!(respawned_at.is_some(), "the next round never respawned the target");
+    // `Damage` (`player.cpp`, `MESSAGE_BEGIN(MSG_ONE, gmsgDamage)`): one per hit the target took.
+    let hits: usize = rounds.iter().map(|r| r.health.len() - 1).sum();
+    assert!(damage.len() >= hits, "{} Damage messages for {hits} health changes", damage.len());
+    // DeathMsg: killer, victim, the headshot flag, the weapon name, then ReGameDLL's extended fields.
+    assert_eq!(deaths.len(), 2, "{deaths:?}");
+    for d in &deaths {
+        assert_eq!((d.1[0], d.1[1]), (shooter as u8, target as u8), "DeathMsg {:?}", d.1);
+        assert_eq!(&d.1[3..8], b"m4a1\0", "the kill was with the rifle bought: DeathMsg {:?}", d.1);
+    }
+    assert_eq!(deaths[0].1[2], 0, "round 0 aimed at the body: DeathMsg {:?}", deaths[0].1);
+    assert_eq!(deaths[1].1[2], 1, "round 1 aimed at the head: no headshot flag in DeathMsg {:?}", deaths[1].1);
+    assert_eq!(rounds[1].health.len(), 2, "one bullet to the head kills: {:?}", rounds[1]);
+    assert!(text(0, "TextMsg").iter().filter(|t| t.contains("#CTs_Win")).count() == 2, "two #CTs_Win: {:?}", text(0, "TextMsg"));
+    assert!(text(0, "TeamScore").iter().any(|t| t.starts_with("CT|") && t.as_bytes().get(3) == Some(&2)), "the CT score never became 2");
     assert!(names(1).iter().any(|n| n == "DeathMsg"), "the target read no DeathMsg");
     for p in &probes {
         assert!(p.read_errors.is_empty(), "{:?}", p.read_errors);
