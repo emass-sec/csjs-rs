@@ -24,7 +24,10 @@
 
 pub mod script;
 
-use csrs_game::{AbsBoxRule, ClientId, Context, EntFlags, EntityId, ForceType, Game, MoveType, PlayerMoveState, Record, Solid, Spawned, TraceResult, Vec3};
+use csrs_game::{AbsBoxRule, ClientId, Context, EntFlags, EntityId, ForceType, Game, HullKind, MoveType, PlayerMoveState, Record, Solid, Spawned, TraceOptions, TraceResult, Vec3};
+
+/// `human_hull` (HLSDK `util.h`): a standing player's box.
+const HUMAN_HULL: HullKind = HullKind(1);
 use csrs_pmove_world::PlayerMover;
 
 /// `EF_NODRAW`.
@@ -162,6 +165,12 @@ pub struct Synth {
     mover: PlayerMover,
     doors_used: bool,
     spawn_point: Option<(Vec3, Vec3)>,
+    /// Every spawn point, `info_player_start` then `info_player_deathmatch`, each in map order; clients are placed
+    /// at them in turn (S4-CF: with one point for all, the second client spawned inside the first and neither could
+    /// move). The first client gets the first `info_player_start`, as before.
+    starts: Vec<(Vec3, Vec3)>,
+    deathmatch_starts: Vec<(Vec3, Vec3)>,
+    next_spawn: usize,
     gone: Vec<EntityId>,
     /// Files worldspawn forces unmodified (`ForceUnmodified`), after its precaches: kind, box, path.
     pub forced: Vec<(ForceType, Option<Vec3>, Option<Vec3>, String)>,
@@ -178,6 +187,9 @@ impl Default for Synth {
             mover: PlayerMover::default(),
             doors_used: false,
             spawn_point: None,
+            starts: Vec::new(),
+            deathmatch_starts: Vec::new(),
+            next_spawn: 0,
             gone: Vec::new(),
             forced: Vec::new(),
         }
@@ -345,6 +357,28 @@ impl Synth {
         cx.set_origin(e, origin);
     }
 
+    /// The next spawn point in turn that a standing player fits at (a player-hull trace there does not start in
+    /// solid: the world, another player, or one of the props `activate` drops near the first point); if none does,
+    /// the next in turn anyway. With no points, the first `info_player_start` or the origin.
+    fn next_spawn_point<C: Context>(&mut self, cx: &mut C) -> (Vec3, Vec3) {
+        let points: Vec<(Vec3, Vec3)> = self.starts.iter().chain(&self.deathmatch_starts).copied().collect();
+        if points.is_empty() {
+            return self.spawn_point.unwrap_or(([0.0; 3], [0.0; 3]));
+        }
+        let first = self.next_spawn % points.len();
+        let mut pick = first;
+        for step in 0..points.len() {
+            let k = (first + step) % points.len();
+            let at = add(points[k].0, [0.0, 0.0, 1.0]);
+            if !cx.trace_hull(at, at, HUMAN_HULL, TraceOptions::default()).start_solid {
+                pick = k;
+                break;
+            }
+        }
+        self.next_spawn = pick + 1;
+        points[pick]
+    }
+
     fn spawn_crate<C: Context>(&mut self, cx: &mut C, origin: Vec3, movetype: MoveType, velocity: Vec3) -> Option<EntityId> {
         let e = cx.create().ok()?;
         let cls = cx.alloc_string("synth_crate");
@@ -499,8 +533,16 @@ impl<C: Context> Game<C> for Synth {
             }
             Class::Start => {
                 let r = cx.ent(e);
+                let point = r.map(|r| (r.origin(), r.angles()));
                 if self.spawn_point.is_none() && classname == "info_player_start" {
-                    self.spawn_point = r.map(|r| (r.origin(), r.angles()));
+                    self.spawn_point = point;
+                }
+                if let Some(p) = point {
+                    if classname == "info_player_start" {
+                        self.starts.push(p);
+                    } else {
+                        self.deathmatch_starts.push(p);
+                    }
                 }
             }
             Class::Door(mut d) => {
@@ -750,11 +792,14 @@ impl<C: Context> Game<C> for Synth {
         self.note(|| "deactivate".into());
         self.doors_used = false;
         self.spawn_point = None;
+        self.starts.clear();
+        self.deathmatch_starts.clear();
+        self.next_spawn = 0;
     }
 
     fn client_put_in_server(&mut self, cx: &mut C, c: ClientId) {
         let Some(e) = cx.client_entity(c) else { return };
-        let (o, a) = self.spawn_point.unwrap_or(([0.0; 3], [0.0; 3]));
+        let (o, a) = self.next_spawn_point(cx);
         let cls = cx.alloc_string("player");
         if let Some(r) = cx.ent_mut(e) {
             r.set_classname(cls);
