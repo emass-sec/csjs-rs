@@ -87,6 +87,11 @@ pub struct Settings {
     pub host_features: u32,
     /// `Q_buildnum()` for the sign-on banner (`svc_print`), which the client only prints.
     pub build_number: i32,
+    /// Stop the process when a world query fails (an unsupported case such as a hitbox trace without a bone source
+    /// or `SOLID_CUSTOM`, or a malformed map), as the adapter stops on an engine function it does not implement. Off,
+    /// the failure is recorded in [`Engine::world_errors`] and the query answers as if nothing was hit, which a game
+    /// would take for a miss: for tests that look at the record. A server turns it on (S4 M3).
+    pub stop_on_world_error: bool,
 }
 
 impl Default for Settings {
@@ -128,6 +133,7 @@ impl Default for Settings {
             game_folder: "cstrike".into(),
             host_features: 1 << 31,
             build_number: 0,
+            stop_on_world_error: false,
         }
     }
 }
@@ -684,6 +690,17 @@ impl<S: EntityStore> Engine<S> {
         self.link_no_touch(index);
         true
     }
+    /// Diagnostics: puts entity `index` at `origin` as [`Engine::nudge_entity`] moves it (the engine's `SetOrigin`:
+    /// the origin, then a link without touches), between frames. Places two players in sight of each other for the
+    /// combat tests, as an operator's `setpos` would. False when the slot is not in use.
+    pub fn place_entity(&mut self, index: usize, origin: Vec3) -> bool {
+        if !self.in_use(index) {
+            return false;
+        }
+        self.rec_mut(index).set_origin(origin);
+        self.link_no_touch(index);
+        true
+    }
     pub fn messages(&self) -> &[String] {
         &self.messages
     }
@@ -703,9 +720,16 @@ impl<S: EntityStore> Engine<S> {
     pub fn set_calllog(&mut self, on: bool) {
         self.calllog.enabled = on;
     }
-    /// The game's bone setup for hitbox traces (a stateless object, decision G3).
+    /// The game's bone setup for hitbox traces (a stateless object, decision G3). Studio models the map already
+    /// registered are registered with it again, so it may be set at any time.
     pub fn set_bones(&mut self, b: Box<dyn Bones>) {
         self.bones = b;
+        if let Some(w) = self.world.as_ref() {
+            for (id, path) in w.studio.names.iter().enumerate() {
+                let file = if self.preloaded.iter().any(|(k, _)| k.eq_ignore_ascii_case(path)) { None } else { self.resources.load(path) };
+                self.bones.model_registered(id as u32, path, file.as_deref());
+            }
+        }
     }
     /// Where the engine's files come from. `sound/materials.txt` (the movement code's texture types) is read here;
     /// when it is missing, player movement treats every texture as concrete, which changes footstep sounds and the
@@ -798,6 +822,10 @@ impl<S: EntityStore> Engine<S> {
         }
     }
     pub(crate) fn note_world_error(&mut self, what: &str, e: &csrs_world::Error) {
+        if self.settings.stop_on_world_error {
+            eprintln!("csrs-engine: a world query failed ({what}: {e:?}); stopping (Settings::stop_on_world_error)");
+            std::process::abort();
+        }
         if self.world_errors.len() < 100 {
             self.world_errors.push(format!("{what}: {e:?}"));
         }
@@ -969,7 +997,7 @@ impl<S: EntityStore> Engine<S> {
         let mut leafs = self.slots[i].leafs;
         if let Some(w) = self.world.as_ref() {
             if let Err(e) = w.link_leafs(&mut leafs, lo, hi, has_model, follow.as_ref()) {
-                self.world_errors.push(format!("link leafs of entity {i}: {e}"));
+                self.note_world_error(&format!("link leafs of entity {i}"), &e);
             }
         }
         self.slots[i].leafs = leafs;

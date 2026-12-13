@@ -56,6 +56,11 @@ pub unsafe trait GameLibrary {
     fn process_global(&self) -> bool {
         false
     }
+    /// `Server_GetBlendingInterface` (`mod_studio.c:1250-1265`), when the library exports it: the game's bone setup
+    /// for hitbox traces. `None` for a library without one (the engine then refuses hitbox traces).
+    fn blending_interface(&self) -> Option<crate::blend::GetBlending> {
+        None
+    }
 }
 
 /// Why a library could not be opened.
@@ -247,6 +252,13 @@ mod imp {
             let p = self.sym(c"GetEntityAPI");
             // SAFETY: as above.
             !p.is_null() && unsafe { core::mem::transmute::<*mut c_void, GetApi>(p)(table, INTERFACE_VERSION) } != 0
+        }
+
+        fn blending_interface(&self) -> Option<crate::blend::GetBlending> {
+            let p = self.sym(c"Server_GetBlendingInterface");
+            // SAFETY: the export's C signature (`Server_GetBlendingInterface`, `r_studioint.h`; ReGameDLL
+            // `dlls/animation.cpp:527`).
+            (!p.is_null()).then(|| unsafe { core::mem::transmute::<*mut c_void, crate::blend::GetBlending>(p) })
         }
 
         fn class(&self, name: &CStr) -> Option<ClassFn> {

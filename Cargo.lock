@@ -156,6 +156,7 @@ dependencies = [
  "csrs-pmove-world",
  "csrs-probe",
  "csrs-signon",
+ "csrs-world",
  "serde_json",
 ]
 

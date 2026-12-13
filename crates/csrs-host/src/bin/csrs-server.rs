@@ -92,8 +92,14 @@ fn library_server(lib: &std::path::Path, files: DirResources, cfg: &Config, now:
     // The string arena grows as the library allocates (6b-R); this is its first block.
     let mut store = csrs_gamedll::CEdictStore::new(max_edicts, 1 << 16).map_err(|e| format!("store: {e:?}"))?;
     let game = csrs_gamedll::CGame::open(lib, &mut store, csrs_gamedll::Config::default()).map_err(|e| format!("{}: {e:?}", lib.display()))?;
-    let mut engine = Engine::new(store, Settings { max_clients: cfg.max_clients, max_edicts, ..Settings::default() }, cfg.seed);
+    // A failed world query stops the server, as an unimplemented engine function does (M3): a hitbox trace the engine
+    // cannot answer must not read as a miss.
+    let mut engine = Engine::new(store, Settings { max_clients: cfg.max_clients, max_edicts, stop_on_world_error: true, ..Settings::default() }, cfg.seed);
     engine.set_legacy_hooks(game.legacy_hooks());
+    // Hitbox traces use the game's bone setup, as C's do (`Mod_InitStudioAPI`); without one they stop the server.
+    if let Some(b) = game.bones() {
+        engine.set_bones(b);
+    }
     Server::start(engine, files, cfg, game, Box::new(csrs_delta::encoders::ReGame::new(-1)), now)
 }
 
