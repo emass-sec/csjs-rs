@@ -88,6 +88,8 @@ pub struct ClientNet {
     pub connection_started: f64,
     /// `cl->ignored_ents`: entities that did not fit the last snapshot.
     pub ignored_ents: usize,
+    /// `cl->events`: the events for this client's next frame (`crate::event`).
+    pub events: crate::event::EventQueue,
     /// The userinfo change penalty (`SV_ShouldUpdateUserinfo`, `sv_client.c:1665-1710`).
     pub userinfo_penalty: f32,
     pub userinfo_next_changetime: f64,
@@ -126,6 +128,7 @@ impl Default for ClientNet {
             last_loss: 0,
             connection_started: 0.0,
             ignored_ents: 0,
+            events: Vec::new(),
             userinfo_penalty: 0.0,
             userinfo_next_changetime: 0.0,
             userinfo_change_attempts: 0,

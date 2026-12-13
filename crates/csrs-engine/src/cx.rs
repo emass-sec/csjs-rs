@@ -544,6 +544,11 @@ impl<S: EntityStore> Context for Cx<'_, S> {
         self.e.start_sound(SoundEvent { ent: e, channel, sample: sample.to_owned(), volume, attenuation, flags, pitch }, current);
     }
 
+    fn playback_event(&mut self, p: &csrs_game::EventParams) {
+        self.log("eng.PlaybackEvent", p.invoker.and_then(|e| self.e.resolve(e)));
+        self.e.playback_event(p);
+    }
+
     fn emit_ambient_sound(&mut self, e: Option<EntityId>, pos: Vec3, sample: &str, volume: f32, attenuation: f32, flags: i32, pitch: i32) {
         self.e.ambient_sound(e, pos, sample, volume, attenuation, flags, pitch);
     }

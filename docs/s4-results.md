@@ -2603,3 +2603,175 @@ command's wire value.
     pointers remain at exit.
   - Either way the allocation happens once, and nothing grows per frame.
 - `scripts/hygiene.sh` over the staged files: clean.
+
+### 6c-17. Events, room types and rounds; the long-session browser memory growth [verified, ran unless marked]
+
+You accepted the re-encode explanation and the semantic parity (D29), approved `pfnPlaybackEvent` and `svc_roomtype`
+as C does them, asked for the round, event and prediction reruns, and for the browser degradation to be measured
+against C before any attribution. You then approved an 8000 MB browser limit for controlled tests, with the
+4000 MB configuration kept as the baseline, and asked for the harness fixes below before further long runs.
+
+**Events (`pfnPlaybackEvent`) [verified, code and tests].** `crates/csrs-engine/src/event.rs`, from
+`SV_PlaybackEventFull` (`sv_game.c:3999-4198`) and `SV_EmitEvents` (`sv_frame.c:365-477`); sources in
+`docs/sources.md`.
+- `FEV_CLIENT` returns at once; an index outside 1..1024 or not precached is refused with C's messages; a
+  non-`FEV_GLOBAL` event with no origin is ignored with C's message.
+- With an invoker: the PVS point is its origin plus view offset, its entity index and ducking go in the arguments,
+  and origin and angles come from it when not given. `FEV_NOTHOST`/`FEV_HOSTONLY` are cleared unless the invoker
+  is a spawned client. A negative delay becomes 0.
+- Recipients: spawned clients, not fake ones; the fat PAS unless `FEV_GLOBAL`; the group trace; the visibility test
+  when there is an invoker. `FEV_NOTHOST` skips the invoker when it predicts its weapons (`cl_lw`), `FEV_HOSTONLY`
+  sends to it alone.
+- `FEV_RELIABLE` goes out at once as `svc_event_reliable`; otherwise each client's 64-slot queue, with `FEV_UPDATE`
+  replacing the same event from the same invoker. The queue is written after the packet entities: at most 31 when
+  32 or more are queued, each with its packet index (the invoker's place in the frame, which clears the fields C
+  clears), and the whole queue is cleared, dropped events included.
+- Tests (`crates/csrs-game-synth/tests/net.rs`, against the decoded client stream): the refusals, a reliable global
+  event, a PAS event outside and inside the map's one empty leaf (delivered exactly when a `MSG_PAS` message is), a
+  host-only event, the 31-of-40 limit in order, the `FEV_UPDATE` replacement, and `FEV_NOTHOST` skipping a `cl_lw`
+  invoker.
+
+**Engine messages (`svc_roomtype` and the others) [verified, code and tests].** `pfnMessageBegin` now accepts any
+engine message number up to `svc_lastmsg` (59) with no size check, as `sv_game.c:2523-2541` does, and adds the null
+string to an empty `svc_finale`/`svc_cutscene` (`:2600-2706`). The `-bugcomp` rewrite is not applied: the C server is
+not started with it. Tested: `svc_roomtype` reaches the client once, by itself and through the PAS.
+
+**`kill` (beyond what you approved; flagged for review) [verified, code and tests].** The round sessions need a
+counter-terrorist to die. The engine ignored the `kill` client command. It now does what `SV_Kill_f` does
+(`sv_client.c:1994-2014`): "Can't suicide - not connected!" / "already dead!" as reliable prints, else the game's
+`pfnClientKill`. Tested: a dead client and a free slot do not reach the game; a live one does, once.
+
+**Rounds, Rust against C (probes) [verified, ran].** `e2e/s4/rounds.sh`: three probes on `de_dust2` with
+`mp_roundtime 1` (t1 and t2 terrorists walking, a counter-terrorist who joins later and kills himself at 80 s), for
+190 s; `e2e/s4/rounds-compare.py` compares each probe's timeline per round.
+- `s6c-rounds-rust3` against `s6c-rounds-c1`: all three verifiers "mismatches: none" on both.
+- Per round, rounds 1-4 carry the same messages to every probe (round end by time, by elimination with the death
+  message, by time, ...), the decal reset event (index 29, `events/decal_reset.sc`, played by ReGameDLL's
+  `CleanUpMap` with `FEV_GLOBAL | FEV_RELIABLE`, `multiplay_gamerules.cpp:685`) and `svc_roomtype` at every restart.
+  One difference: the bomb drop position in t2's round 4 (inferred: the walk's timing).
+- Round 0 differs only in the join messages, because the probes start 8 s after C's server and 4 s after Rust's.
+- The Rust server: 100.97 frames per second on average, minimum 100, longest gap 14.2 ms.
+- Snapshots: every differing frame is explained by redundant fields (708 Rust, 540 C), and every copy of every
+  client command decodes identically (32,558 and 32,450 command numbers).
+- **Found: firing stops the Rust server.** A shot calls `pfnTraceTexture` (engine slot 36), which the adapter does
+  not implement, and by design (M1) an unsupported function stops the server. Firing is off in `rounds.sh` by
+  default (`ATTACK=1`). Weapon events need it: M3.
+
+**Two corrections to the inventory tool** (`crates/csrs-msg/examples/support/inventory.rs`), recorded so they are not
+mistaken for findings:
+- Command copies were keyed by command number alone. Command numbers are per connection, so in a capture of
+  several clients, different clients' commands were compared as copies: 5,141 "decode differently" in the
+  three-probe capture. Keyed by connection, 0. The single-browser sessions of 6c-16 are unchanged (checked:
+  `s6c-lib-browser8`'s inventory identical).
+- An entity sent against a positive baseline offset (a slot earlier in the same frame, `snapshot.rs:12-14`) was
+  counted as "not explained". It is now reconstructed: the 3 Rust and 2 C cases are explained like the rest.
+
+**The open spawn-command case: seen with C too (nonblocking, as you classified it).** The one command per session
+that re-sends yaw with an unchanged wire value (6c-16) appears in 5 of 6 C sessions of this part and 10 of 13 Rust
+sessions, each time once at the spawn, and every copy decodes identically. It is the client's behaviour, not the
+server's. The client's raw wasm angles were not inspected: that needs more client instrumentation, and you asked
+not to delay for it.
+
+**Harness defects behind the stalled run, fixed [verified, ran].** Run `s6c-p5-rust1` (Rust, 4000 MB) froze about
+3 minutes in and was left waiting for almost two hours:
+- **`hostmem.log` stopped after 15 minutes:** the Windows sampler took a fixed 900 samples (1200 in `capture.sh`), and
+  the watchdog kept checking the host floor against the last line. The same in `capture.sh`, `browser.sh` and
+  `rounds.sh`.
+- **The cleanup aborted:** it ran under `set -e`, and `[ -n "$HOSTPS" ] && kill "$HOSTPS"` fails when the sampler has
+  already exited; POSIX `set -e` exits on a failing last command of an `&&` list (reproduced in a five-line `dash`
+  test). The server, proxy and asset containers were left running, and the run exited 1.
+- **The only deadline was inside the browser container** (a `drive.mjs` timer), which a container out of memory
+  never fires, and the metrics sampler's `docker exec` had no timeout.
+
+The fixes:
+- `e2e/lib/guard.sh`, used by all three harnesses: the host sampler runs as long as the session needs; a sample
+  older than 15 s stops the guarded containers (fails closed); cleanup runs with `set +e`; every container stop is
+  bounded and escalates to `docker kill`. The 8000 MB host start check and the floors are unchanged.
+- `e2e/lib/session-watch.sh`: an independent watchdog outside the container. It reads the container's cgroup and
+  processes from the host (no `docker exec`), writes `metrics.log` every 5 s (memory, limit, events, pressure,
+  per-process memory and CPU, the browser's threads), and stops the session at DEADLINE + 60 s, on a memory stall
+  (anonymous memory at 90 % of the limit for 20 s, or full memory pressure), or when `client.jsonl` stops growing,
+  after writing `watchdog-evidence.txt`.
+- Tested on unresponsive containers: the whole browser container frozen (`docker pause`): no progress detected 30 s
+  later, evidence kept, stopped, nothing left; the driver alone frozen (`SIGSTOP`, page metrics off): its own
+  deadline never fired, the external one stopped it at 65 s; the host sampler ending early: the guarded container
+  stopped 16 s after the last sample. In the matrix below the stall rule stopped one session; the kernel's
+  out-of-memory killer acted first in others.
+
+**The browser memory growth, measured [verified, ran].** `e2e/s4/browser-memory.sh` runs the same session (join the
+counter-terrorists, then walk 2 s, turn 1 s, wait 8 s, 14 times; `mp_roundtime 1`) per configuration;
+`e2e/s4/browser-memory.py` gives least-squares growth *rates* per kind of process, after the spawn and before
+saturation. Verbose: `developer 1`, `cl_showerror 1` and the prediction recorder. Runs: `private/s4/net/{bm4,bm8,ab4-ab7}-*`.
+
+| Server | Verbose | Limit | Browser main process | Renderer | Ended |
+|---|---|---|---:|---:|---|
+| C | on | 4000 MB | 14.1 MB/s | 3.2 | browser closed at 165 s |
+| Rust | on | 4000 MB | 16.3 MB/s | 0.2 | out-of-memory kill at 221 s |
+| C | off | 4000 MB | 28.4 MB/s | 18.6 | out-of-memory kill at 92 s (page at 0.4 fps) |
+| Rust | off | 4000 MB | 13.6 MB/s | 0.0 | watchdog (memory stall) at 257 s |
+| C | on | 8000 MB | 17.9 MB/s | 1.8 | deadline at 328 s, 7.5 GB in use |
+| Rust | on | 8000 MB | 20.8 MB/s | 8.3 | out-of-memory kill at 233 s |
+| C | off | 8000 MB | 27.8 MB/s | 16.2 | out-of-memory kill at 200 s |
+| Rust | off | 8000 MB | 24.4 MB/s | 9.8 | out-of-memory kill at 227 s |
+
+- **Not the Rust server:** C grows the same way (14-28 MB/s against 14-24 MB/s). Not the verbose diagnostics either.
+- **More memory delays, it does not resolve:** at 8000 MB the rates are the same and do not level off (60 s windows
+  rise, e.g. 10 → 21 → 35 MB/s), and exhaustion came at 200-328 s instead of 92-257 s. At 8000 MB the renderer also
+  starts to grow.
+- **Where:** the browser's main process only, from the spawn; flat in the lobby (0.3 MB/s, verbose already on). The
+  page's wasm memory stays at 256 MB and its JavaScript heap at 12 MB; node, the GPU process and the utility
+  processes stay flat. Earlier stages blamed the page's heap (S0.5, inferred from the killed process's size); per
+  process, it is the browser process.
+- **What it is not (each removed, growth stayed; Rust, verbose off, 4000 MB):**
+
+  | Removed | Browser main process |
+  |---|---:|
+  | input (idle after the spawn) | 29.2 MB/s (C: 27.2) |
+  | console output (page console methods silenced) | 16.3 MB/s |
+  | the page metrics polling (DevTools and `evaluate` every 5 s) | 16.8 MB/s |
+  | the capture proxy (direct connection) | 23.3 MB/s |
+  | Playwright's `--disable-ipc-flooding-protection` | 17.0 MB/s |
+  | three quarters of the pixels (400x300) | 28.8 MB/s |
+  | game sound (`volume 0`; Playwright already passes `--mute-audio`) | 15.4 MB/s |
+  | engine frames (`fps_max 20`) | 21.2 MB/s, then fell (-44 MB/s) |
+
+  The DevTools traffic, all of it (Playwright's protocol log), is about 9 MB per session, about 0.05 MB/s: even kept
+  whole, 500 times too little. Console output in game is about 2 characters per second.
+- **What it looks like:** in game the browser process's main thread uses 0.65 cores and its IO thread 0.33 (0.04 in
+  the lobby): it is processing traffic from the other processes. The machine has 4 cores; the GPU process
+  (SwiftShader) uses 0.1-2.0, the renderer about 1. Memory falling again in one run suggests a backlog that drains
+  rather than a leak [inferred]. The key holds stretching (2 s becoming 14-26 s) is the same process falling behind:
+  input goes through it.
+- **Not found:** which messages the browser process queues. That needs Chromium's own tracing or heap profiling of
+  the browser process, not done here. The C page sometimes starves (0.2-1 fps, renderer growing); a Rust session
+  with the small viewport did the same, so that is not server-specific either.
+- **Server timing:** Rust 99-101 frames per second in every session, longest gap 15.9-19.3 ms; the C engine does
+  not log its frames. Server CPU: C 6.8 %, Rust 2 %. Server-to-client messages at the proxy: median 59.4 ms (C) and
+  59.8 ms (Rust); the long gaps come with a starving page, on both servers.
+- **Consequence:** the headless harness cannot hold a session beyond about 3-5 minutes on this machine with either
+  server. It is a property of headless Chromium under this load, not of the server. Short sessions are reliable.
+
+**Prediction, snapshots and events across round transitions, in the browser [verified, ran].**
+`verify_capture --messages` (new) lists each server message with its capture time.
+- Both servers: each round ends by time (`#Target_Saved`), and 5 s later the restart sends the decal reset event,
+  `svc_roomtype` and `ResetHUD` (the respawn), every 65 s. C's 8000 MB session crossed four restarts, Rust's two.
+- The client's prediction teleports line up with the respawns exactly: spacing 31.1, 64.8 and 66.1 s against
+  respawns 31.0, 65.1 and 66.2 s (C); 37.3 s against 37.3 s (Rust), and 37.4, 65.1, 65.1 in the 4000 MB Rust session.
+  Prediction errors: none in any Rust session; one of 2.07 units, at a respawn, in one C session.
+- Snapshots: in all 11 captures with the inventory, every differing frame is explained by redundant fields, and no
+  command's copies decode differently. All three verifiers "mismatches: none" in every session with a capture (19 sessions, 57 verifier runs; the
+  session without the proxy has no capture).
+- Browser side: no page or engine errors in any session; the client read every event and room type message
+  (verifiers). Whether the room type changes what the client plays cannot be heard headless (audio is muted).
+
+**Checks for 6c-17 [verified, ran].**
+- Clippy clean (host, i686 and fuzz targets). Workspace tests: 98 binaries, 439 passed, 0 failed (3 new).
+- `scripts/gamedll-m1.sh`: all passed. `scripts/wasm-check.sh`: ok.
+- `experiments/synth-run`: the three targets' tick hashes identical to `2f63129`.
+- Miri on x86-64 (Stacked, Tree Borrows) and i686 (Stacked, Tree Borrows): no undefined behaviour; the kept 5a case
+  still reported under Stacked Borrows and accepted under Tree Borrows, as designed.
+- **Valgrind on `client_net`** (SSE2 library): passes; no invalid reads or writes; the same 5 uninitialised-value
+  contexts, all in the library's `CHalfLifeMultiplay::Think` under `StartFrame`. Definitely lost: 43,543 bytes in 27
+  blocks (6c-16: 43,607 in 28); possibly lost: 4,817,614 bytes in 544 blocks (6c-16: 4,814,937 in 525). The small
+  change was not traced; the session now takes event and engine-message paths that were refused before [inferred].
+- `scripts/hygiene.sh` over the staged files: clean.

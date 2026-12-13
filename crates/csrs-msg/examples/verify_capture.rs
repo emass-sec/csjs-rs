@@ -2,7 +2,7 @@
 //! Checks csrs-msg against a capture of the unmodified client and server (S3 task 5).
 //!
 //!   cargo run --release -p csrs-msg --example verify_capture -- <capture.cap> --delta-lst <delta.lst>
-//!       [--spy <pmove-v2.bin>] [--prefix] [--resources <out.tsv>] [--usercmds]
+//!       [--spy <pmove-v2.bin>] [--prefix] [--resources <out.tsv>] [--usercmds] [--messages <out.txt>]
 //!       [--inventory <out.jsonl>] [--server-frames <frames.bin>]
 //!
 //! The capture is walked with csrs-netchan as in its own verifier. Then every netchan message is
@@ -31,6 +31,10 @@
 //! `svc_resourcelist` entry (kind, index, name), decoded as above, to a file: game file names, so keep it private.
 //! Each `clc_fileconsistency` answer follows as `consistency` lines (list, resource index, then the MD5 word or
 //! the client's model mins and maxs: S4 task 6a's reference for `csrs_world::studio::studio_bounds`).
+//!
+//! `--messages <out.txt>` (S4 6c part 5) writes one line per server-to-client command: the capture time in seconds,
+//! the connection, and its name; a user message with its name and the printable characters of its body (TextMsg's
+//! round results, ResetHUD at a spawn). Player names are in it too: keep it private.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -118,6 +122,11 @@ struct Ctx {
     resources: Option<Vec<String>>,
     /// `--usercmds`: print each new client command.
     print_cmds: bool,
+    /// `--messages <file>`: one line per server-to-client command: capture time (s), connection, name (user messages
+    /// with their name and printable body), for timelines such as round ends and respawns (S4 6c part 5).
+    messages: Option<std::io::BufWriter<std::fs::File>>,
+    /// The record being read: capture time (microseconds) and connection.
+    now: (u64, u32),
     /// `--inventory` / `--server-frames`: every differing entity update and client command ([`inventory`]).
     inv: Option<inventory::Inventory>,
 }
@@ -156,6 +165,7 @@ fn main() {
     };
 
     let mut cx = Ctx { tables, spy_movevars, capture_cmds: HashMap::new(), backup_cmds: HashMap::new(), c: Counts::default(), m: Counts::default(), bad: Counts::default(), resources: opt("--resources").map(|_| Vec::new()), print_cmds,
+        messages: opt("--messages").map(|p| std::io::BufWriter::new(std::fs::File::create(p).expect("create --messages"))), now: (0, 0),
         inv: (opt("--inventory").is_some() || opt("--server-frames").is_some()).then(|| inventory::Inventory::new(opt("--inventory").as_deref(), opt("--server-frames").as_deref())) };
     let mut conns: BTreeMap<u32, Conn> = BTreeMap::new();
 
@@ -164,6 +174,10 @@ fn main() {
             continue;
         }
         let conn = conns.entry(r.conn).or_default();
+        cx.now = (r.t_us, r.conn);
+        if let Some(inv) = cx.inv.as_mut() {
+            inv.conn = r.conn;
+        }
         let di = (r.dir == Dir::ToClient) as usize;
         let mut d = r.data.clone();
         match packet::classify(&d) {
@@ -235,6 +249,10 @@ fn main() {
         println!("resources: {} lines written", lines.len());
     }
 
+    if let Some(o) = cx.messages.as_mut() {
+        use std::io::Write;
+        o.flush().expect("flush --messages");
+    }
     if let Some(inv) = cx.inv.as_mut() {
         inv.finish();
         println!("inventory (S4 6c; --inventory for each case):");
@@ -306,6 +324,17 @@ fn server_msg(data: &[u8], m: &Located<Svc>, s: &mut Session, cx: &mut Ctx) {
         Svc::User(_) => "user messages".to_string(),
         msg => msg.name(),
     };
+    if let Some(o) = cx.messages.as_mut() {
+        use std::io::Write;
+        let line = match &m.msg {
+            Svc::User(u) => {
+                let body: String = u.body.as_deref().unwrap_or(&[]).iter().map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { ' ' }).collect();
+                format!("user {} {}", String::from_utf8_lossy(&u.name), body.split_whitespace().collect::<Vec<_>>().join(" "))
+            }
+            _ => name.clone(),
+        };
+        writeln!(o, "{:.3} {} {}", cx.now.0 as f64 / 1e6, cx.now.1, line).expect("write --messages");
+    }
     if same(w, data, m.start, m.end) {
         cx.c.add(format!("s>c {name} re-encoded bit for bit"));
     } else {

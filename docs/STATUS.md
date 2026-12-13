@@ -1,13 +1,31 @@
 # STATUS (resume point)
 
-Updated: 2026-12-13, session 26 (**6c part 3 accepted (D28), the engine clearing the game's delta encoders at map
-load as Xash does; the ReGameDLL browser join passes: the unmodified browser signs on, picks a team, spawns and walks,
-and all three S3 verifiers pass; every re-encode discrepancy investigated, all explained but one spawn command in
-two sessions (6c-16). M2 provisionally accepted, its check met; found: the server stops at a round's end
-(`pfnPlaybackEvent`)**).
-**S4 in progress (D20, D21, D23, D26, D27, D28).** Work on branch `s4/task-6c-4` (from `s4/task-6c` at `d0af5aa`).
-`stage/s4` is at `4be0b05`. S3 accepted and closed; `stage/s3` merged into `main` (fast-forward, `13ef58e`). S1 and
-S2 were closed and merged earlier (D18). Nothing pushed, nothing deployed.
+Updated: 2026-12-13, session 27 (**D29: events (`pfnPlaybackEvent`) and engine messages (`svc_roomtype`) as C does
+them; rounds against C pass; prediction across round transitions teleports only at respawns; the long-session browser
+memory growth measured: the browser's own process, with C as with Rust, not resolved by 8000 MB; the harness's stale
+host sampler, aborting cleanup and in-container deadline fixed. At the M2 review checkpoint**).
+**S4 in progress (D20, D21, D23, D26-D29).** Work on branch `s4/task-6c-5` (from `s4/task-6c-4` at `be5b659`).
+`stage/s4` is at `4be0b05`. Nothing pushed, nothing deployed.
+
+Session 27 (D29; `docs/s4-results.md` 6c-17):
+- **Events and engine messages:** `pfnPlaybackEvent` (precache, flags, invoker, fat PAS, recipients, reliable path,
+  64-slot queue, the 31-event limit, packet indexes) and every engine message up to `svc_lastmsg`, tested against
+  the decoded client stream.
+- **`kill` client command (beyond the approval; for review):** `SV_Kill_f`'s refusals and `pfnClientKill`, needed
+  for a round ending by elimination.
+- **Rounds against C (three probes, 190 s):** the same messages per round, including the decal reset event and room
+  type at each restart; verifiers clean; snapshots all explained. **Firing stops the Rust server
+  (`pfnTraceTexture`, M3).**
+- **Browser across round transitions:** both servers restart every 65 s; prediction teleports line up with the
+  respawns, no prediction error on Rust.
+- **Browser memory growth:** 14-29 MB/s in the browser's main process from the spawn, with C and Rust alike; not
+  input, console, polling, proxy, flooding protection, viewport, sound or verbose diagnostics; 8000 MB only delays
+  it. Cause narrowed, not found (`docs/headless-browser-memory.md`).
+- **Harness:** `e2e/lib/guard.sh` (host sampler fails closed, robust cleanup) and `e2e/lib/session-watch.sh`
+  (external deadline, stall and progress watchdog with evidence), tested on frozen containers.
+- **Inventory tool:** command copies keyed by connection; positive baseline offsets reconstructed. The open spawn
+  command case also appears with C: client behaviour.
+- **Waiting on you:** the M2 decision; the `kill` addition; whether to pursue the browser growth further.
 
 Session 26 (you accepted part 3 and the encoder clearing, and asked for the items below; `docs/s4-results.md` 6c-15):
 - **Proxy test failure: cause found, fixed in the test, assertions unchanged.** The capture's header reaches disk

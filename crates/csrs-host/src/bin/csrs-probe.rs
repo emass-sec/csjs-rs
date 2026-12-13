@@ -3,13 +3,16 @@
 //! listener (the C engine's or `csrs-server`).
 //!
 //! Usage: `csrs-probe --connect host:port --delta <delta.lst> [--seconds 20] [--out run.jsonl] [--name probe]
-//! [--walk] [--root <game-data root>] [--cmd <text>]...`
+//! [--walk] [--root <game-data root>] [--cmd <text>]... [--cmd-at <s>:<text>]... [--attack <s0>:<s1>]...`
 //!
 //! Writes one JSON line per server message (`seq`, `frag`, `name`, `debug`), then a summary line. With `--walk`
 //! the probe walks once it is in the game: forward, then turning, then backward, then standing, in 2-second steps.
 //! With `--root` the probe answers a consistency list with its own files' hashes (without, it answers zeros).
 //! Each `--cmd` is a string command sent, in order, once the probe is in the game (`--cmd "jointeam 2" --cmd
 //! "joinclass 1"`: Counter-Strike keeps a new player an observer until it picks a team and a class).
+//! `--cmd-at 80:kill` sends a command that many seconds after the probe is in the game; `--attack 5:7` holds the
+//! attack button over that window (S4 6c part 5: rounds that end by a death, and weapon events). Each line of
+//! `--out` then also carries `t`, seconds since the probe was in the game (negative before).
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
@@ -23,12 +26,16 @@ use csrs_ws::parse::{Event, Parser, Side};
 
 const IN_FORWARD: u16 = 1 << 3;
 const IN_BACK: u16 = 1 << 4;
+const IN_ATTACK: u16 = 1 << 0;
 
 fn main() {
     let mut args = std::env::args().skip(1);
     let (mut connect, mut delta, mut seconds, mut out, mut pname, mut walk) = (String::new(), String::new(), 20.0f64, None::<String>, "probe".to_owned(), false);
     let mut root: Option<String> = None;
     let mut cmds: Vec<String> = Vec::new();
+    let mut timed: Vec<(f64, String)> = Vec::new();
+    let mut attack: Vec<(f64, f64)> = Vec::new();
+    let mut times: Vec<f64> = Vec::new();
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| die(&format!("{a} needs a value")));
         match a.as_str() {
@@ -40,6 +47,16 @@ fn main() {
             "--walk" => walk = true,
             "--root" => root = Some(val()),
             "--cmd" => cmds.push(val()),
+            "--cmd-at" => {
+                let v = val();
+                let (t, c) = v.split_once(':').unwrap_or_else(|| die("--cmd-at wants <seconds>:<command>"));
+                timed.push((t.parse().unwrap_or_else(|_| die("bad --cmd-at time")), c.to_owned()));
+            }
+            "--attack" => {
+                let v = val();
+                let (a, b) = v.split_once(':').unwrap_or_else(|| die("--attack wants <s0>:<s1>"));
+                attack.push((a.parse().unwrap_or_else(|_| die("bad --attack")), b.parse().unwrap_or_else(|_| die("bad --attack"))));
+            }
             _ => die(&format!("unknown argument {a}")),
         }
     }
@@ -137,11 +154,21 @@ fn main() {
                 send(&mut s, d);
             }
         }
+        times.resize(p.log.len(), now);
         if p.active() && active_at.is_none() {
             active_at = Some(now);
             for c in &cmds {
                 p.queue_command(c);
             }
+        }
+        if let Some(t0) = active_at {
+            timed.retain(|(t, c)| {
+                let due = now - t0 >= *t;
+                if due {
+                    p.queue_command(c);
+                }
+                !due
+            });
         }
         if let (true, Some(o)) = (p.active(), p.clientdata_origin()) {
             if let Some(l) = last_origin {
@@ -165,6 +192,8 @@ fn main() {
                     2 => (-250.0, IN_BACK),
                     _ => (0.0, 0),
                 };
+                let firing = attack.iter().any(|&(a, b)| (a..b).contains(&(now - t0)));
+                let buttons = if firing { buttons | IN_ATTACK } else { buttons };
                 p.set_command(Command { msec: (dt * 1000.0).round().clamp(1.0, 255.0) as u8, viewangles: [0.0, yaw, 0.0], forwardmove: fwd, buttons, ..Command::default() });
             } else {
                 p.set_command(Command { msec: (dt * 1000.0).round().clamp(1.0, 255.0) as u8, ..Command::default() });
@@ -179,9 +208,12 @@ fn main() {
         Some(path) => Box::new(std::io::BufWriter::new(std::fs::File::create(path).unwrap_or_else(|e| die(&format!("{path}: {e}"))))),
         None => Box::new(std::io::sink()),
     };
-    for r in &p.log {
+    let t0 = active_at.unwrap_or(f64::INFINITY);
+    for (k, r) in p.log.iter().enumerate() {
         let debug = format!("{:?}", r.msg).replace('\\', "\\\\").replace('"', "\\\"");
-        writeln!(w, "{{\"seq\":{},\"frag\":{},\"name\":\"{}\",\"debug\":\"{}\"}}", r.sequence, r.fragment, name(&r.msg), debug).unwrap();
+        let t = times.get(k).map_or(0.0, |t| t - t0);
+        let t = if t.is_finite() { format!("{t:.3}") } else { "null".into() };
+        writeln!(w, "{{\"seq\":{},\"frag\":{},\"t\":{t},\"name\":\"{}\",\"debug\":\"{}\"}}", r.sequence, r.fragment, name(&r.msg), debug).unwrap();
     }
     let ents = p.entities();
     let names = p.names();

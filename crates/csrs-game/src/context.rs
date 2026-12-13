@@ -270,6 +270,9 @@ pub trait Context: Query {
     /// `EmitSound`: queued, then sent to the clients that can hear it at the end of the frame.
     #[allow(clippy::too_many_arguments)]
     fn emit_sound(&mut self, e: EntityId, channel: i32, sample: &str, volume: f32, attenuation: f32, flags: i32, pitch: i32);
+    /// `PlaybackEvent` (`SV_PlaybackEventFull`): a precached event, reliable at once or queued for each receiving
+    /// client's next frame.
+    fn playback_event(&mut self, p: &crate::EventParams);
     /// `EmitAmbientSound` (`sv_game.c:2072-2089`): a `CHAN_STATIC` sound at `pos`, on the entity's slot (the world's
     /// for `None` or a stale handle); in the sign-on while the map loads, else to every client.
     #[allow(clippy::too_many_arguments)]

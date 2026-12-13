@@ -126,6 +126,9 @@ impl<'a> Game<Cx<'a, NativeStore>> for FnGame {
     fn client_disconnect(&mut self, _cx: &mut Cx<'a, NativeStore>, c: ClientId) {
         self.log.push(format!("disconnect {}", c.0));
     }
+    fn client_kill(&mut self, _cx: &mut Cx<'a, NativeStore>, c: ClientId) {
+        self.log.push(format!("kill {}", c.0));
+    }
     fn start_frame(&mut self, cx: &mut Cx<'a, NativeStore>) {
         self.log.push("start_frame".into());
         if let Some(f) = self.on_frame.as_mut() {

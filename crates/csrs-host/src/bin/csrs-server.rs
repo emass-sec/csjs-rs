@@ -114,7 +114,13 @@ where
     let start = clock.now();
     let mut next_status = start + 1.0;
     let mut clock2 = *clock;
+    // Frame timing for the status line (S4 6c part 5): frames since the last line, and the longest gap between two.
+    let (mut frames, mut last_frame, mut max_gap) = (0u32, start, 0.0f64);
     s.run(t, clock, |s| {
+        let at = clock2.now();
+        frames += 1;
+        max_gap = max_gap.max(at - last_frame);
+        last_frame = at;
         for m in s.engine.take_messages() {
             eprintln!("engine: {m}");
         }
@@ -169,7 +175,8 @@ where
                     format!("{i}:{}:{:?}{at}", c.name, c.net.state)
                 })
                 .collect();
-            println!("t {:.1} sv.time {:.2} clients [{}]", now - start, s.engine.time(), names.join(" "));
+            println!("t {:.1} sv.time {:.2} frames {frames} max_gap_ms {:.1} clients [{}]", now - start, s.engine.time(), max_gap * 1000.0, names.join(" "));
+            (frames, max_gap) = (0, 0.0);
         }
         seconds.is_some_and(|d| now - start >= d)
     });

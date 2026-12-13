@@ -140,10 +140,13 @@ pub struct Inventory {
     out: Option<std::io::BufWriter<std::fs::File>>,
     server: Option<HashMap<(u8, u32), ServerFrame>>,
     pub counts: BTreeMap<String, u64>,
-    /// Every decoded copy of each client command, by command number.
-    cmd_copies: HashMap<u32, Vec<Vec<u8>>>,
-    /// The command numbers whose re-encode differed (each copy).
-    cmd_differing: Vec<u32>,
+    /// Every decoded copy of each client command, by connection and command number (command numbers are per
+    /// netchan: in a capture of several clients they repeat across connections).
+    cmd_copies: HashMap<(u32, u32), Vec<Vec<u8>>>,
+    /// The commands whose re-encode differed (each copy).
+    cmd_differing: Vec<(u32, u32)>,
+    /// The capture connection of the record being read (`verify_capture` sets it).
+    pub conn: u32,
 }
 
 /// A frame as `verify_capture` reconstructed it.
@@ -247,8 +250,14 @@ impl Inventory {
             let (reference, refstate) = match (baseline, in_old) {
                 (None, Some(o)) => ("old frame", o.clone()),
                 (None, None) | (Some(0), _) => ("baseline", (f.baseline)(*n)),
+                // A positive offset: the state that many slots earlier in this frame (`MSG_ReadDeltaEntity`'s `from`;
+                // csrs-delta `snapshot.rs:12-14`), already decoded when this one is read.
+                (Some(k), _) if *k > 0 && f.to.iter().position(|s| num(s) == *n).is_some_and(|p| p >= *k as usize) => {
+                    let p = f.to.iter().position(|s| num(s) == *n).unwrap();
+                    ("baseline offset", f.to[p - *k as usize].clone())
+                }
                 (Some(_), _) => {
-                    self.add("entities: baseline offset (reference not reconstructed here; offsets checked apart)");
+                    self.add("entities: instanced baseline (reference not reconstructed here; offsets checked apart)");
                     continue;
                 }
             };
@@ -388,11 +397,11 @@ impl Inventory {
     /// from the newest command).
     #[allow(clippy::too_many_arguments)]
     pub fn usercmd(&mut self, t: &Tables, sequence: u32, index: usize, number: u32, from: &[u8], to: &[u8], sent: &[Sent], equal: bool) {
-        self.cmd_copies.entry(number).or_default().push(to.to_vec());
+        self.cmd_copies.entry((self.conn, number)).or_default().push(to.to_vec());
         if equal {
             return;
         }
-        self.cmd_differing.push(number);
+        self.cmd_differing.push((self.conn, number));
         let tb = &t[TableId::UserCmd];
         let ours: Vec<usize> = tb.fields.iter().enumerate().filter(|(_, fl)| !field::equal(fl, from, to)).map(|(i, _)| i).collect();
         let captured: Vec<usize> = sent.iter().map(|s| s.index).collect();
@@ -431,7 +440,8 @@ impl Inventory {
         }
         let names = |v: &[usize]| v.iter().map(|&i| q(tb.fields[i].name)).collect::<Vec<_>>().join(",");
         let line = format!(
-            "{{\"kind\":\"usercmd\",\"sequence\":{sequence},\"index\":{index},\"command\":{number},\"from\":{},\"sent_mask\":[{}],\"our_mask\":[{}],\"sent_values_reconstruct\":{values_ok},\"fields\":[{}]}}",
+            "{{\"kind\":\"usercmd\",\"conn\":{},\"sequence\":{sequence},\"index\":{index},\"command\":{number},\"from\":{},\"sent_mask\":[{}],\"our_mask\":[{}],\"sent_values_reconstruct\":{values_ok},\"fields\":[{}]}}",
+            self.conn,
             q(if index == 0 { "null command" } else { "previous command in the packet" }),
             names(&captured),
             names(&ours),
@@ -462,7 +472,7 @@ impl Inventory {
         differing.dedup();
         for n in differing {
             let copies = self.cmd_copies.get(&n).map_or(0, |c| c.len());
-            let line = format!("{{\"kind\":\"usercmd_copies\",\"command\":{n},\"copies\":{copies},\"copies_decode_equal\":{}}}", !varied.contains(&n));
+            let line = format!("{{\"kind\":\"usercmd_copies\",\"conn\":{},\"command\":{},\"copies\":{copies},\"copies_decode_equal\":{}}}", n.0, n.1, !varied.contains(&n));
             self.line(line);
         }
         if let Some(o) = self.out.as_mut() {

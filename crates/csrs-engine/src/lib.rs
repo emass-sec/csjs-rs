@@ -26,6 +26,7 @@ mod cx;
 pub mod client;
 pub mod consistency;
 pub mod cvar;
+pub mod event;
 mod hash;
 pub mod info;
 mod lump;
@@ -1506,6 +1507,35 @@ impl<S: EntityStore> Engine<S> {
             self.current_client = old;
             self.deliver_freed(game);
         }
+    }
+
+    /// `SV_Kill_f` (`sv_client.c:1994-2014`): a spawned client still alive gets the game's `ClientKill`; otherwise the
+    /// client is told why not.
+    pub fn client_kill<G>(&mut self, game: &mut G, c: ClientId)
+    where
+        G: for<'a> Game<Cx<'a, S>>,
+    {
+        let i = c.entity_index() as usize;
+        if !self.in_use(i) {
+            return;
+        }
+        let why = if self.clients[usize::from(c.0)].net.state != msg::NetState::Spawned {
+            Some("Can't suicide - not connected!\n")
+        } else if self.rec(i).health() <= 0.0 {
+            Some("Can't suicide - already dead!\n")
+        } else {
+            None
+        };
+        if let Some(text) = why {
+            if let Some(t) = self.tables.as_ref() {
+                csrs_msg::svc::write(&mut self.clients[usize::from(c.0)].net.reliable, t, &csrs_msg::svc::Svc::Print(csrs_msg::Text::new(text.as_bytes())));
+            }
+            return;
+        }
+        let old = self.current_client.replace(c);
+        self.event(game, "dll.ClientKill", Some(i), |g, cx| g.client_kill(cx, c));
+        self.current_client = old;
+        self.deliver_freed(game);
     }
 
     /// `SV_WaterMove`'s sounds (`sv_move.c:151-156`, `:186-191`): a random `pl_wade` on `CHAN_BODY`.

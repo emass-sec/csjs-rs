@@ -15,6 +15,21 @@
 # strictly, sign-on) then read the capture.
 #
 # PREDICTION=1 records the client's own prediction corrections (cl_showerror 1; e2e/a0/drive.mjs) in client.jsonl.
+# GAME=c (S4 6c part 5): the C reference instead (the Xash engine of target/refs/engine-sse2 hosting the same game
+# library, as e2e/s4/library-probe.sh SERVER=c starts it), for sessions to compare with GAME=library.
+# Session guards (S4 6c part 5, e2e/lib/session-watch.sh and e2e/lib/guard.sh): an independent watchdog outside the
+# browser container writes metrics.log every 5 s (the container's cgroup memory, limit, events and pressure, the
+# resident memory of each kind of process in it, the server's CPU and memory) and stops the session, keeping its
+# evidence in watchdog-evidence.txt, at DEADLINE + DEADLINE_GRACE seconds (60), on a memory stall, or, with page
+# metrics, when client.jsonl stops growing for PROGRESS_S seconds (60). The VM and host memory floors and the 8000 MB
+# host start check stay (guard.sh), and a stale host sample now stops the browser instead of being trusted.
+# METRICS=1: the page's own metrics in client.jsonl every 5 s (e2e/a0/drive.mjs; PAGE_METRICS=0 turns them off).
+# BROWSER_MEM: the browser container's memory limit (4000m; 8000m approved for controlled tests).
+# Ablation knobs (S4 6c part 5): CONSOLE_MUTE=1 (the page's console methods do nothing once it is playable, so no
+# console traffic reaches the DevTools protocol; drive.mjs counts the calls either way), PROXY=0 (the browser connects
+# to the server directly, without the capture proxy: no capture and no verifiers), PW_DEBUG=pw:protocol (Playwright's
+# protocol log in client.err, for a census of the DevTools messages), VIEWPORT=WxH (800x600), CHROME_ARGS (extra
+# Chromium flags), IGNORE_DEFAULT_ARGS (Playwright default flags to leave out).
 #
 # Usage: GAME_DATA=... STAGE=... VALVE_ZIP=... [GAME=synth|library] [GAMELIB=...] [ACTIONS=...] [CONSOLE_ALL=1]
 #        e2e/s4/browser.sh <run-name>
@@ -32,9 +47,9 @@ set -e
 RUN="${1:?run name}"
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"; A0="$ROOT/e2e/a0"
 OUT="$ROOT/private/s4/net/$RUN"; NET=csrs-s4b; BIN="$ROOT/target/release"
-BROWSER_MEM="${BROWSER_MEM:-4000m}"; WATCH_FLOOR_MB="${WATCH_FLOOR_MB:-2000}"; STAY="${STAY:-10}"
-HOST_FLOOR_MB="${HOST_FLOOR_MB:-3000}"; HOST_START_MB="${HOST_START_MB:-8000}"; HOST_WATCH="${HOST_WATCH:-1}"
-SERVER_ARGS="${SERVER_ARGS:-}"; GAME="${GAME:-synth}"
+BROWSER_MEM="${BROWSER_MEM:-4000m}"; STAY="${STAY:-10}"; DEADLINE="${DEADLINE:-300}"; DEADLINE_GRACE="${DEADLINE_GRACE:-60}"
+SERVER_ARGS="${SERVER_ARGS:-}"; GAME="${GAME:-synth}"; PROXY="${PROXY:-1}"; PAGE_METRICS="${PAGE_METRICS:-${METRICS:-0}}"
+. "$ROOT/e2e/lib/guard.sh"
 [ -e "$OUT" ] && { echo "$OUT exists: choose another run name" >&2; exit 1; }
 for b in csrs-server csrs-capture csrs-assets; do [ -x "$BIN/$b" ] || { echo "build first: $b" >&2; exit 1; }; done
 case "$GAME" in
@@ -47,50 +62,50 @@ case "$GAME" in
       "--bin csrs-server --target i686-unknown-linux-gnu" >&2; exit 1; }
     [ -f "$GAMELIB" ] || { echo "no game library at $GAMELIB (GAMELIB; scripts/build-ref.sh)" >&2; exit 1; }
     SERVER_DESC="csrs-server --game library (i686), game library sha256 $(sha256sum "$GAMELIB" | cut -c1-64) $SERVER_ARGS" ;;
-  *) echo "GAME is synth or library, not $GAME" >&2; exit 1 ;;
+  c)
+    GAMELIB="$(realpath "${GAMELIB:-$ROOT/target/refs/regamedll-sse2/cs_server.so}")"
+    ENGINE="$(realpath "${ENGINE:-$ROOT/target/refs/engine-sse2/xash}")"
+    SERVER_DESC="C engine $(sha256sum "$ENGINE" | cut -c1-16), game library sha256 $(sha256sum "$GAMELIB" | cut -c1-64) $SERVER_ARGS" ;;
+  *) echo "GAME is synth, library or c, not $GAME" >&2; exit 1 ;;
 esac
-host_free() { tail -n 1 "$OUT/hostmem.log" 2>/dev/null | tr -d '\r' | awk 'NF == 3 {print $2}'; }
-HOSTPS_CMD='$ErrorActionPreference="Stop"; for($i=0;$i -lt 900;$i++){ $o=Get-CimInstance Win32_OperatingSystem; "{0} {1} {2}" -f [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(),[int]($o.FreeVirtualMemory/1024),[int]($o.FreePhysicalMemory/1024); Start-Sleep -Milliseconds 1000 }'
 mkdir -p "$OUT/client"
-if [ "$HOST_WATCH" = 0 ]; then
-  echo "HOST_WATCH=0: host commit watchdog off" >&2
-elif command -v powershell.exe >/dev/null 2>&1; then
-  powershell.exe -NoProfile -Command "$HOSTPS_CMD" > "$OUT/hostmem.log" 2>/dev/null & HOSTPS=$!
-  sleep 3; h=$(host_free)
-  [ -n "$h" ] || { echo "host memory sampler gave no value" >&2; kill "$HOSTPS"; exit 1; }
-  if [ "$h" -lt "$HOST_START_MB" ]; then
-    echo "host free commit $h MB is below HOST_START_MB=$HOST_START_MB" >&2; kill "$HOSTPS"; exit 1
-  fi
-else
-  echo "no powershell.exe: host commit watchdog off" >&2
-fi
-printf 'server=%s\ngit_head=%s\nbrowser_mem=%s\nwatch_floor_mb=%s\nhost_watch=%s\nhost_free_at_start_mb=%s\n' \
-  "$SERVER_DESC" "$(git -C "$ROOT" rev-parse --short HEAD)" "$BROWSER_MEM" "$WATCH_FLOOR_MB" "$HOST_WATCH" "${h:-none}" > "$OUT/run.txt"
+# The host is sampled while the server starts and the browser runs (the client is stopped by DEADLINE + grace).
+guard_host_start $((DEADLINE + DEADLINE_GRACE + 180))
+printf 'server=%s\ngit_head=%s\nbrowser_mem=%s\nwatch_floor_mb=%s\nhost_watch=%s\nhost_floor_mb=%s\nhost_free_at_start_mb=%s\ndeadline=%s+%s\nproxy=%s\npage_metrics=%s\nprediction=%s\nconsole_mute=%s\npw_debug=%s\nframe_dump=%s\nviewport=%s\nchrome_args=%s\nignore_default_args=%s\n' \
+  "$SERVER_DESC" "$(git -C "$ROOT" rev-parse --short HEAD)" "$BROWSER_MEM" "$WATCH_FLOOR_MB" "$HOST_WATCH" "$HOST_FLOOR_MB" "${h:-none}" \
+  "$DEADLINE" "$DEADLINE_GRACE" "$PROXY" "$PAGE_METRICS" "${PREDICTION:-0}" "${CONSOLE_MUTE:-0}" "${PW_DEBUG:-}" "${FRAME_DUMP:-0}" "${VIEWPORT:-800x600}" "${CHROME_ARGS:-}" "${IGNORE_DEFAULT_ARGS:-}" > "$OUT/run.txt"
 
 docker network inspect "$NET" >/dev/null 2>&1 || docker network create --internal "$NET" >/dev/null
+CONTAINERS="csrs-s4-client csrs-s4-proxy csrs-s4-server csrs-s4-assets"
+# Runs with set +e: one failing step must not skip the rest (it did in s6c-p5-rust1). Every docker call is bounded.
 cleanup() {
-  [ -n "${WATCH:-}" ] && kill "$WATCH" 2>/dev/null
-  [ -n "${HOSTPS:-}" ] && kill "$HOSTPS" 2>/dev/null
-  docker stop -t 3 csrs-s4-client csrs-s4-proxy csrs-s4-server csrs-s4-assets >/dev/null 2>&1 || true
-  docker rm -f csrs-s4-server >/dev/null 2>&1 || true
-  docker network rm "$NET" >/dev/null 2>&1 || true
+  set +e
+  guard_stop_samplers
+  [ -n "${SW:-}" ] && kill "$SW" 2>/dev/null
+  [ -n "${CPID:-}" ] && kill "$CPID" 2>/dev/null
+  stop_containers $CONTAINERS
+  timeout 20 docker rm -f csrs-s4-server >/dev/null 2>&1
+  left=$(timeout 10 docker ps -a --format '{{.Names}}' | grep -x -F "$(echo $CONTAINERS | tr ' ' '\n')")
+  [ -z "$left" ] || guard_log "cleanup: containers still present: $left"
+  timeout 20 docker network rm "$NET" >/dev/null 2>&1
+  return 0
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
-( while :; do
-    a=$(awk '/^MemAvailable/ {print int($2 / 1024)}' /proc/meminfo); h=$(host_free)
-    echo "$(date +%s) $a ${h:--}" >> "$OUT/mem.log"
-    if [ "$a" -lt "$WATCH_FLOOR_MB" ] || { [ -n "$h" ] && [ "$h" -lt "$HOST_FLOOR_MB" ]; }; then
-      echo "watchdog: VM MemAvailable $a MB, host free commit ${h:--} MB: stopping the browser" | tee -a "$OUT/watchdog.log" >&2
-      docker stop -t 1 csrs-s4-client >/dev/null 2>&1 || true
-    fi
-    sync
-    sleep 1
-  done ) & WATCH=$!
+guard_watch_start csrs-s4-client
 
 DUMP_MOUNT=""; DUMP_ARG=""
 [ "$GAME" = library ] && [ "${FRAME_DUMP:-0}" = 1 ] && { DUMP_MOUNT="-v $OUT:/out"; DUMP_ARG="--frame-dump /out/frames.bin"; }
-if [ "$GAME" = library ]; then
+if [ "$GAME" = c ]; then
+  # SERVER_ARGS are the C engine's own (+cvar value ...).
+  docker run -d --name csrs-s4-server --network "$NET" --memory 1g -u "$(id -u):$(id -g)" \
+    --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" \
+    --mount "type=bind,src=$ENGINE,dst=/csjs/xash,readonly" --mount "type=bind,src=$GAMELIB,dst=/csjs/cs_server.so,readonly" \
+    --entrypoint /csjs/xash csjs-public-server \
+    -game cstrike -rodir /data -dll /csjs/cs_server.so -console +maxplayers 4 +sys_ticrate 100 +mp_freezetime 0 \
+    $SERVER_ARGS +map de_dust2 > /dev/null
+  sleep 6
+elif [ "$GAME" = library ]; then
   docker run -d --name csrs-s4-server $DUMP_MOUNT --network "$NET" --memory 1g -u "$(id -u):$(id -g)" \
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$LIB_SERVER,dst=/csrs-server,readonly" \
     --mount "type=bind,src=$GAMELIB,dst=/lib/cs_server.so,readonly" --entrypoint /csrs-server csrs-rust-i686 \
@@ -101,7 +116,8 @@ else
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$BIN/csrs-server,dst=/csrs-server,readonly" \
     rust:1-bookworm /csrs-server --root /data --map de_dust2 --listen 0.0.0.0:27016 --maxplayers 4 --game synth $SERVER_ARGS >/dev/null
 fi
-docker run -d --rm --name csrs-s4-proxy --network "$NET" -u "$(id -u):$(id -g)" -v "$OUT:/out" \
+WS_HOST=csrs-s4-proxy; [ "$PROXY" = 0 ] && WS_HOST=csrs-s4-server
+[ "$PROXY" = 0 ] || docker run -d --rm --name csrs-s4-proxy --network "$NET" -u "$(id -u):$(id -g)" -v "$OUT:/out" \
   --mount "type=bind,src=$BIN/csrs-capture,dst=/csrs-capture,readonly" \
   rust:1-bookworm /csrs-capture proxy --listen 0.0.0.0:27016 --upstream csrs-s4-server:27016 -o /out/capture.cap >/dev/null
 docker run -d --rm --name csrs-s4-assets --network "$NET" -u "$(id -u):$(id -g)" \
@@ -115,21 +131,34 @@ sleep 2
 # With the game library the player first picks a team and a class, as a player does: the number keys on the team menu
 # (2, the counter-terrorists) and then on the class menu (1). Console commands cannot do it: the console does not open
 # while the team menu is up (seen in run s6c-lib-browser1, where `con:jointeam_2` reported the console not visible).
-JOIN=""; [ "$GAME" = library ] && JOIN="shot:team-menu key:Digit2 wait:2 shot:class-menu key:Digit1 wait:3 shot:spawned "
+JOIN=""; [ "$GAME" != synth ] && JOIN="shot:team-menu key:Digit2 wait:2 shot:class-menu key:Digit1 wait:3 shot:spawned "
 ACTIONS="${ACTIONS:-wait:4 shot:joined ${JOIN}con:+forward wait:3 con:-forward shot:after-forward con:+moveright wait:2 con:-moveright con:+back wait:2 con:-back shot:after-walk hold:KeyW:2 shot:after-key mark:walked}"
+# The client runs in the background; e2e/lib/session-watch.sh, outside its container, enforces the deadline and stops a
+# stalled session. drive.mjs keeps its own DEADLINE too, but a timer inside a container that has run out of memory
+# may never fire.
 docker run --rm --name csrs-s4-client --network "$NET" -u "$(id -u):$(id -g)" -e HOME=/tmp \
   --memory "$BROWSER_MEM" --memory-swap "$BROWSER_MEM" --shm-size 1g \
-  -e VISIT=client -e QUERY="ws=ws://csrs-s4-proxy:27016/ws&assets=http://csrs-s4-assets:8081/&name=rustclient" \
-  -e ACTIONS="$ACTIONS" -e STAY="$STAY" -e CONSOLE_ALL="${CONSOLE_ALL:-0}" -e PREDICTION="${PREDICTION:-0}" -e DEADLINE=300 -e PROFILE=/out/profile \
+  -e VISIT=client -e QUERY="ws=ws://$WS_HOST:27016/ws&assets=http://csrs-s4-assets:8081/&name=rustclient" \
+  -e ACTIONS="$ACTIONS" -e STAY="$STAY" -e CONSOLE_ALL="${CONSOLE_ALL:-0}" -e PREDICTION="${PREDICTION:-0}" -e METRICS="$PAGE_METRICS" \
+  -e CONSOLE_MUTE="${CONSOLE_MUTE:-0}" -e DEBUG="${PW_DEBUG:-}" -e VIEWPORT="${VIEWPORT:-}" -e CHROME_ARGS="${CHROME_ARGS:-}" -e IGNORE_DEFAULT_ARGS="${IGNORE_DEFAULT_ARGS:-}" -e DEADLINE="$DEADLINE" -e PROFILE=/out/profile \
   -v "$A0:/harness:ro" -v "$A0/work:/work:ro" -v "$VALVE_ZIP:/zip/valve.zip:ro" -v "$OUT/client:/out" \
-  mcr.microsoft.com/playwright:v1.65.1-noble node /harness/drive.mjs > "$OUT/client.jsonl" 2> "$OUT/client.err" || true
+  mcr.microsoft.com/playwright:v1.65.1-noble node /harness/drive.mjs > "$OUT/client.jsonl" 2> "$OUT/client.err" & CPID=$!
+PROGRESS=0; [ "$PAGE_METRICS" = 1 ] && PROGRESS="${PROGRESS_S:-60}"
+PROGRESS_S="$PROGRESS" PROGRESS_FILE="$OUT/client.jsonl" sh "$ROOT/e2e/lib/session-watch.sh" csrs-s4-client "$OUT" \
+  $((DEADLINE + DEADLINE_GRACE)) "$CPID" csrs-s4-server & SW=$!
+wait "$CPID" || echo "client: exit $?" >> "$OUT/run.txt"
+CPID=""
+# The watchdog ends when the container is gone; give it time to finish a stop it started.
+i=0; while kill -0 "$SW" 2>/dev/null && [ "$i" -lt 45 ]; do sleep 1; i=$((i + 1)); done
+kill "$SW" 2>/dev/null || true; SW=""
+guard_stop_samplers
 sleep 2
-docker logs csrs-s4-proxy > "$OUT/proxy.log" 2>&1 || true
-docker logs csrs-s4-server > "$OUT/server.log" 2>&1 || true
+[ "$PROXY" = 0 ] || timeout 30 docker logs csrs-s4-proxy > "$OUT/proxy.log" 2>&1 || true
+timeout 60 docker logs csrs-s4-server > "$OUT/server.log" 2>&1 || true
 # The server container is kept (no --rm) so that a server which exited still has its log and exit code.
-echo "server: $(docker inspect -f '{{.State.Status}} exit {{.State.ExitCode}}' csrs-s4-server 2>/dev/null)" | tee -a "$OUT/run.txt"
+echo "server: $(timeout 10 docker inspect -f '{{.State.Status}} exit {{.State.ExitCode}}' csrs-s4-server 2>/dev/null)" | tee -a "$OUT/run.txt"
 rm -rf "$OUT/client/profile"
-if [ "$GAME" = library ]; then
+if [ "$GAME" != synth ] && [ "$PROXY" != 0 ]; then
   # S3's verifiers, as e2e/s4/library-probe.sh runs them (scripts/cargo.sh's container: the repository at /src).
   for v in netchan msg signon; do
     case $v in

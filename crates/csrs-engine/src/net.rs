@@ -554,9 +554,10 @@ impl NetServer {
                 let word = |i: usize| toks.get(i).map(|t| String::from_utf8_lossy(&t.text).into_owned()).unwrap_or_default();
                 match word(0).as_str() {
                     "setinfo" => e.net_setinfo(c, &word(1), &word(2)),
-                    // The engine's other commands (`ucmds`, `sv_client.c:3073-3099`): no game here needs them, and
-                    // `kill` calls a game function (`ClientKill`) the native interface does not have yet.
-                    "_sv_build_info" | "dlfile" | "god" | "info" | "kill" | "noclip" | "notarget" | "pause" | "status" => {}
+                    // `kill`: `SV_Kill_f` (S4 6c part 5). The engine's other commands (`ucmds`, `sv_client.c:3073-3099`):
+                    // no game here needs them.
+                    "kill" => e.client_kill(game, c),
+                    "_sv_build_info" | "dlfile" | "god" | "info" | "noclip" | "notarget" | "pause" | "status" => {}
                     _ => e.client_command(game, c, &text),
                 }
             }
