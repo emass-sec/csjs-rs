@@ -1491,7 +1491,8 @@ The offset between the two clocks is constant within a run (spread at most 1.0 m
 window; the last 0.8 % is the sub-millisecond drift crossing those steps. C's outcome therefore depends on how long
 the machine has been up (past 2^19 s, about six days, the float step is 62.5 ms, longer than the window itself).
 **Decision: the Rust engine keeps simulation time** (deterministic, the same on every target and for replays; a
-pushed player may come free one frame earlier or later than on a given C server). The strict movement replays are
+pushed player may come free one frame earlier or later than on a given C server). *Accepted 2026-12-12 as a
+deliberate behavioural deviation (decision D23); stuck-player behaviour is to be judged in manual playtesting (PT).* The strict movement replays are
 unaffected: they answer `Sys_FloatTime` from the recording (`pm_adapter_replay.rs:105-108`). Regression check:
 `pm_time_source` on new recordings must keep the first row at 100 %.
 
@@ -1520,11 +1521,37 @@ a missing or broken model stops the load).
   on 3,001 tick hashes. `cmd_replay` on both S3 captures: equal. Clippy clean (host, i686, fuzz). `wasm-check` ok.
   Miri: the new studio tests (no new `unsafe` anywhere in 6a). Hygiene clean.
 - **Not run:** the browser join (`e2e/s4/browser.sh`): its own guard refused to start with 5.4 GB of host memory free
-  (it needs 8 GB). The headless probe joins over the same WebSocket path passed. `world_parity`, `vis_parity` and the
+  (it needs 8 GB). *(Rerun after the review: passed, 6b-0b.)* The headless probe joins over the same WebSocket path passed. `world_parity`, `vis_parity` and the
   movement corpus were not rerun: no code on their paths changed (`csrs-world` only gained a function).
 
 ### 6a-5. Open after 6a (for review)
 
 - 6b: nested callbacks (`StartFrame` → `pfnRunPlayerMove`), fake client drop, the adapter foundation.
 - The browser join rerun when memory allows.
+
+---
+
+## Task 6 after the 6a review (D23)
+
+### 6b-0. The synthetic game's spawn points, from S4-CF [verified, ran]
+
+Taken from `exp/s4-cf` (`e1d8f28`) unchanged: `csrs-game-synth` places clients at the map's spawn points in turn
+(`info_player_start`, then `info_player_deathmatch`, each in map order), passing over a point where a standing
+player's hull would start in solid (the world, another player, or the props `activate` drops near the first point).
+Before, every client got the first `info_player_start`, so a second client spawned inside the first and neither
+could move. Tests: `tests/spawns.rs` (in turn with wrap-around; a blocked point passed over).
+
+**Expected state-hash changes:** none for a single-client run, because the first client still gets the first
+`info_player_start` and the free-spot test is a trace that changes no state. Measured: `experiments/synth-run`'s 3,001
+tick hashes and its summary are identical to the run before the change on x86_64, i686 and wasm32, and the three
+targets still agree. Runs with several clients change from the second client on (it now starts at the next free
+point). No test pins such hashes; `tests/spawns.rs` pins the placements.
+
+### 6b-0b. The browser join, rerun [verified, ran]
+
+`e2e/s4/browser.sh s6b-join` with the code above (6a plus the spawn fix), once memory allowed (14.1 GB free at the
+start; the run's minimum was 11.9 GB). The unmodified client was playable at 9.5 s, loaded 591 asset files with no
+failed fetch, and walked: the server's once-a-second samples show 2,130 units of path (forward, right, back, then W),
+as in 5c's demo8. The capture (1,281 records) decodes strictly in both directions, "mismatches: none": 3 full and
+531 delta packet-entity frames, 14 light styles, 1 `setangle`. No client console errors.
 

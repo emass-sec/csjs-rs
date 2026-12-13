@@ -447,6 +447,9 @@ impl<S: EntityStore> Context for Cx<'_, S> {
             bones: e.bones.as_ref(),
             features: e.settings.features,
             rng: &mut e.rng,
+            // `Sys_FloatTime` for `PM_CheckStuck`'s 0.05 s throttle. C passes machine uptime (`Sys_DoubleTime`, rounded
+            // to float by the caller, so its decisions depend on how long the machine has been up); this engine passes
+            // simulation time on purpose: a deliberate deviation, decision D23 (S4 task 6a, `s4-results.md` 6a-2).
             real_time: e.time,
             sounds: &mut e.move_sounds,
             materials: e.materials.as_deref(),
