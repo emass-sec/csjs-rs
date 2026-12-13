@@ -897,3 +897,24 @@ No web sources were used.
   (`SV_Kill_f`: the refusals and `pfnClientKill`), `:3081` (the `kill` client command).
 - ReGameDLL in the client tree: `regamedll/dlls/multiplay_gamerules.cpp:685` (the round's `CleanUpMap` plays
   `m_usResetDecals`, `FEV_GLOBAL | FEV_RELIABLE`), `dlls/util.h:93-96` (`PLAYBACK_EVENT`).
+- S4 6d (M3, combat), read 2026-12-13 at csjs `f648675` (`docs/s4-results.md` 6d):
+  `game/engine/engine/server/sv_game.c:2219-2225` (`pfnTraceTexture`), `:5301` (`Mod_InitStudioAPI` after the entity
+  API); `server/sv_world.c:1387-1437` (`SV_TraceSurface`, `SV_TraceTexture`); `common/mod_studio.c:47-50` (the
+  transform and bone arrays given to the game), `:239-244` (`Mod_StudioExtradata`), `:400` (the game's bone setup
+  called with the entity's fields), `:1250-1265` (`Mod_InitStudioAPI`); `common/model.c:544-570` (`Mod_Calloc`,
+  `Mod_CacheCheck`), `:578-598` (`Mod_LoadCacheFile`); `server/sv_pmove.c:928`, `:944`, `:993` (`SV_RunCmd`: frametime
+  from the command's msec, the client's timebase as `globals->time`); `server/sv_client.c:3425-3439` (commands run
+  with their sequence numbers as random seeds).
+- ReGameDLL in the same tree (`game/cs16-client/3rdparty/ReGameDLL_CS/regamedll/`), read 2026-12-13:
+  `dlls/animation.cpp:527-544` (`Server_GetBlendingInterface`), `:702` (`Mem_Calloc` for sequence groups, "leak"),
+  `:983` (`SV_StudioSetupBones`); `dlls/cbase.cpp:1378` and `dlls/util.cpp:1565` (`FireBullets3` asks
+  `UTIL_TextureHit`, which calls `TRACE_TEXTURE`); `dlls/gamerules.h:233-257` (DeathMsg extended flags and kill
+  rarity); `dlls/player.cpp:4187-4188` (a spawn sets angles, `v_angle` and `fixangle`), `:5459-5480` (weapon timers
+  decay by `gpGlobals->frametime`); `dlls/client.cpp:5168` (`m_fInZoom` carries `m_iShotsFired` in `weapon_data`);
+  `dlls/weapons.cpp:1755-1795` (`GetNextAttackDelay`, the creep only under `REGAMEDLL_BUILD_6153`);
+  `dlls/wpn_shared/wpn_m4a1.cpp:104-127`, `:203` (cycle 0.0875 s); `regamedll/CMakeLists.txt:379-388` (the compile
+  definitions: `BUILD_LATEST`, `CLIENT_WEAPONS`, no `REGAMEDLL_BUILD_6153`), checked against the hosted library's
+  `target/refs/regamedll-sse2/compile_commands.json`.
+- `cstrike/delta.lst` `weapon_data` (the field order `e2e/s4/weapons-compare.py` reads), and
+  `cstrike/models/player/gign/gign.mdl` hitbox table (head hitbox on bone 7), from the user's own game files, read
+  2026-12-13; not in the repository.

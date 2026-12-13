@@ -1,11 +1,33 @@
 # STATUS (resume point)
 
-Updated: 2026-12-13, session 27 (**D29: events (`pfnPlaybackEvent`) and engine messages (`svc_roomtype`) as C does
-them; rounds against C pass; prediction across round transitions teleports only at respawns; the long-session browser
-memory growth measured: the browser's own process, with C as with Rust, not resolved by 8000 MB; the harness's stale
-host sampler, aborting cleanup and in-container deadline fixed. At the M2 review checkpoint**).
-**S4 in progress (D20, D21, D23, D26-D29).** Work on branch `s4/task-6c-5` (from `s4/task-6c-4` at `be5b659`).
-`stage/s4` is at `4be0b05`. Nothing pushed, nothing deployed.
+Updated: 2026-12-13, session 28 (**M3: two unmodified browsers buy, shoot, damage and kill each other on the Rust
+server, and the rounds end. `pfnTraceTexture` and the game's bone setup for hitbox traces; combat against C over the
+network; weapon prediction's input matches C; playtesting with a live monitor. At the M3 review checkpoint**).
+**S4 in progress (D20, D21, D23, D26-D30).** Work on branch `s4/task-6d` (from `stage/s4` at `5a50f66`, D30 at
+`4495d9f`). `stage/s4` is at `5a50f66` (task 6c integrated by fast-forward). Nothing pushed, nothing deployed.
+
+Session 28 (D30; `docs/s4-results.md` 6d):
+- **`pfnTraceTexture`** (6d-1): the texture name of the brush face a shot crosses, as `SV_TraceTexture`; tested on
+  de_dust2 (`-0sand`).
+- **The game's bone setup** (6d-2): `Server_GetBlendingInterface` and the four `server_studio_api_t` callbacks as C;
+  hitbox traces now use the game's animated bones. Animation files (`Mod_LoadCacheFile`, only `hostage.mdl` needs
+  them) fail stop. Unit tests drive the FFI path under Miri with a fake library.
+- **World errors stop the server** in `--game library` (6d-3), so a failed trace is never a silent miss.
+- **Kills in process** (6d-4): three body hits, then one headshot (DeathMsg headshot 1, extended fields as ReGameDLL).
+- **Combat over the network, Rust against C** (6d-5): money, hits (8 × 13, 3 × 43), deaths, friendly-fire messages,
+  round end and event delivery identical; verifiers clean.
+- **M3** (6d-7): `e2e/s4/browser-duel.sh`, two browsers at 4000 MB each with their watchdogs; the server arranges
+  each duel (`csrs-server --duel`: placement and view only, the game is not told). Ten kills, alternately each
+  browser's, ten round ends, verifiers clean, no page errors. Repeated with prediction recording.
+- **Weapon prediction** (6d-8, 6d-9): `weapon_data` discrete fields identical to C's; a shot-count difference traced
+  to the client's command msec (`e2e/s4/shots-check.py` predicts every press of five runs). Prediction corrections
+  in the browsers only at a death, as on C (reference runs on both servers).
+- **Found and explained, not engine faults:** a head aim that missed a pistol-pose victim (inferred geometry; head
+  hits register elsewhere); the bomb given by join order; hits that differ between runs (spread seeded by command
+  sequence numbers, C differs from itself too).
+- **Playtesting** (6d-10): `SERVER=rust scripts/play-local.sh local`, and `scripts/play-monitor.sh` in a second
+  terminal (fail-stops, panics, frame gaps, kills, rounds, players). Smoke-tested; playing in a real browser is yours.
+- **Waiting on you:** the M3 decision; a manual playtest if you want one before it.
 
 Session 27 (D29; `docs/s4-results.md` 6c-17):
 - **Events and engine messages:** `pfnPlaybackEvent` (precache, flags, invoker, fat PAS, recipients, reliable path,

@@ -632,7 +632,11 @@ Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 censu
      the same day (run `s6c-lib-browser2`, `docs/s4-results.md` 6c-15), and every re-encode discrepancy was
      investigated, all explained but one spawn command in two sessions (6c-16). Found then: the server stops when a round ends (`pfnPlaybackEvent` is not
      implemented). Marking M2 complete is the owner's call;* **Complete at `5a50f66` (D30), integrated into `stage/s4` by fast-forward.**
-   - M3: two browsers buy, shoot, damage and kill each other, and the round ends;
+   - M3: two browsers buy, shoot, damage and kill each other, and the round ends; *Met 2026-12-13 on branch
+     `s4/task-6d` (runs `s6d-duel-browser1` and `s6d-duel-browser3`: ten kills, ten round ends, verifiers clean;
+     `docs/s4-results.md` 6d-7), with combat against C over the network (6d-5) and weapon prediction's input against C
+     (6d-8). The duels are arranged by the server (`csrs-server --duel`: placement and view only), because headless
+     browsers cannot aim. Marking M3 complete is the owner's call;*
    - M4: 10 minutes with no prediction errors (`cl_showerror 1`).
 8. Coverage table, results doc, closing replay.
 

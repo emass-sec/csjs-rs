@@ -287,3 +287,137 @@ unsafe extern "C" fn mod_extradata(model: *mut c_void) -> *mut c_void {
             .unwrap_or(core::ptr::null_mut())
     })
 }
+
+#[cfg(test)]
+mod tests {
+    //! The blending path without a library (so Miri runs it): a fake `Server_GetBlendingInterface` keeps the adapter's
+    //! table and bone array as ReGameDLL does, and a fake bone setup calls back into the table during the call (as
+    //! `StudioCalcRotations` does through `IEngineStudio`), then writes the bones.
+    use super::*;
+    use core::cell::{Cell, RefCell};
+
+    thread_local! {
+        static STUDIO: Cell<*mut ServerStudioApi> = const { Cell::new(core::ptr::null_mut()) };
+        static BONES: Cell<*mut f32> = const { Cell::new(core::ptr::null_mut()) };
+        static SEEN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+    static API: BlendApi = BlendApi { version: 1, setup_bones: Some(fake_setup_bones) };
+
+    unsafe extern "C" fn fake_get(version: c_int, out: *mut *mut BlendApi, studio: *mut ServerStudioApi, _rotation: *mut f32, bones: *mut f32) -> c_int {
+        STUDIO.set(studio);
+        BONES.set(bones);
+        // SAFETY: the engine's out pointer; the table is this test's static, which the engine only reads.
+        unsafe { out.write((&raw const API).cast_mut()) };
+        c_int::from(version == VERSION)
+    }
+
+    unsafe extern "C" fn fake_setup_bones(model: *mut c_void, frame: f32, sequence: c_int, angles: *const f32, origin: *const f32, _c: *const u8, blending: *const u8, ibone: c_int, edict: *const Edict) {
+        // SAFETY: the engine's table and arrays, kept by `fake_get`; the vectors are three floats, the blends two bytes.
+        unsafe {
+            let s = &*STUDIO.get();
+            let data = s.mod_extradata.unwrap()(model);
+            let block = s.mem_calloc.unwrap()(2, 8);
+            let cached = s.cache_check.unwrap()(block.cast());
+            let yaw = *angles.add(1);
+            let z = *origin.add(2);
+            SEEN.with_borrow_mut(|v| {
+                v.push(format!(
+                    "frame {frame} sequence {sequence} yaw {yaw} z {z} blend {} ibone {ibone} edict null {} extradata {} cache {}",
+                    *blending,
+                    edict.is_null(),
+                    !data.is_null(),
+                    cached == block && !block.is_null()
+                ))
+            });
+            let bones = BONES.get();
+            for b in 0..3 {
+                for k in 0..12 {
+                    bones.add(b * 12 + k).write((b * 100 + k) as f32);
+                }
+            }
+        }
+    }
+
+    /// A studio file `studio_extradata` accepts: `IDST` version 10, 256 bytes long, with `numbones` bones.
+    fn studio_file(numbones: i32) -> Vec<u8> {
+        let mut f = vec![0u8; 256];
+        f[..4].copy_from_slice(b"IDST");
+        f[4..8].copy_from_slice(&10i32.to_le_bytes());
+        f[72..76].copy_from_slice(&256i32.to_le_bytes());
+        f[HDR_NUMBONES..HDR_NUMBONES + 4].copy_from_slice(&numbones.to_le_bytes());
+        f
+    }
+
+    fn request(id: u32) -> BoneRequest {
+        BoneRequest {
+            model: csrs_world::studio::StudioRef { id, flags: 0 },
+            frame: 1.5,
+            sequence: 7,
+            angles: [0.0, 90.0, 0.0],
+            origin: [1.0, 2.0, 3.0],
+            controller: [0; 4],
+            blending: [127, 0],
+            ibone: -1,
+            edict: None,
+        }
+    }
+
+    #[test]
+    fn the_games_bone_setup_runs_through_the_adapters_tables() {
+        let heap = crate::heap::CHeap::new(4, 64).unwrap();
+        let _a = adapter::test_install(heap, crate::Config::default());
+        assert!(init(fake_get));
+        GameBones.model_registered(5, "models/Player/x.mdl", Some(&studio_file(3)));
+        let bones = GameBones.setup_bones(&request(5)).expect("bones");
+        assert_eq!(bones.len(), 3, "numbones from the header");
+        assert_eq!(bones[2][0], [200.0, 201.0, 202.0, 203.0]);
+        assert_eq!(bones[1][2], [108.0, 109.0, 110.0, 111.0]);
+        // The game called back into the table during its call: no adapter borrow was held.
+        assert_eq!(SEEN.with_borrow(|v| v.clone()), ["frame 1.5 sequence 7 yaw 90 z 3 blend 127 ibone -1 edict null true extradata true cache true"]);
+        // The same path in another case registers the same model block again.
+        GameBones.model_registered(6, "models/player/X.MDL", None);
+        assert_eq!(GameBones.setup_bones(&request(6)).expect("bones").len(), 3);
+    }
+
+    #[test]
+    fn without_an_interface_or_a_model_file_there_are_no_bones() {
+        assert!(GameBones.setup_bones(&request(1)).is_err(), "no adapter");
+        let heap = crate::heap::CHeap::new(4, 64).unwrap();
+        let _a = adapter::test_install(heap, crate::Config::default());
+        GameBones.model_registered(1, "models/a.mdl", Some(&studio_file(3)));
+        assert!(matches!(GameBones.setup_bones(&request(1)), Err(Error::Unsupported(_))), "no interface");
+        assert!(init(fake_get));
+        GameBones.model_registered(2, "models/b.mdl", Some(b"not a studio model"));
+        GameBones.model_registered(3, "models/c.mdl", None);
+        for id in [2, 3, 9] {
+            assert!(matches!(GameBones.setup_bones(&request(id)), Err(Error::Unsupported(_))), "model {id}");
+        }
+        assert!(SEEN.with_borrow(|v| v.is_empty()), "the game is never asked without the model's file");
+    }
+
+    #[test]
+    fn the_studio_callbacks_answer_as_c() {
+        let heap = crate::heap::CHeap::new(4, 64).unwrap();
+        let _a = adapter::test_install(heap, crate::Config::default());
+        // SAFETY: the adapter's callbacks, called as the game calls them.
+        unsafe {
+            assert!(mem_calloc(0, 8).is_null());
+            assert!(mem_calloc(-1, 8).is_null());
+            assert!(mem_calloc(1, 0).is_null());
+            assert!(mem_calloc(2, usize::MAX).is_null(), "overflow");
+            let p = mem_calloc(3, 4);
+            assert!(!p.is_null() && (p as usize) % 16 == 0);
+            assert_eq!((*p.cast::<CacheUser>()).data, p, "data points at the block");
+            let after = core::slice::from_raw_parts(p.cast::<u8>().add(core::mem::size_of::<CacheUser>()), 12);
+            assert!(after.iter().all(|&b| b == 0), "zeroed");
+            assert_eq!(cache_check(p.cast()), p);
+            let mut other = CacheUser { data: (&raw mut *after.as_ptr().cast_mut()).cast() };
+            assert!(cache_check(&mut other).is_null(), "not a block start");
+            let mut none = CacheUser { data: core::ptr::null_mut() };
+            assert!(cache_check(&mut none).is_null());
+            assert!(cache_check(core::ptr::null_mut()).is_null());
+            let mut not_a_model = [0u8; 8];
+            assert!(mod_extradata(not_a_model.as_mut_ptr().cast()).is_null());
+        }
+    }
+}
