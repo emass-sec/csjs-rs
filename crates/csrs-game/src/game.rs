@@ -66,6 +66,8 @@ pub trait Game<C: Context> {
         Some(format!("Server is enforcing file consistency for {file}\n"))
     }
     fn client_disconnect(&mut self, _cx: &mut C, _c: ClientId) {}
+    /// `ClientKill`: the client's `kill` command, once the engine has checked it may die (`SV_Kill_f`).
+    fn client_kill(&mut self, _cx: &mut C, _c: ClientId) {}
     /// `ClientCommand`: a client's string command that is not one of the engine's (`SV_ExecuteClientCommand`).
     fn client_command(&mut self, _cx: &mut C, _c: ClientId, _text: &str) {}
     /// `ClientUserInfoChanged`, after the engine read the name, rate and update rate (`SV_UserinfoChanged`).

@@ -55,7 +55,7 @@ pub struct Frame {
     pub first_entity: u64,
 }
 
-fn zero(id: StructId) -> Vec<u8> {
+pub(crate) fn zero(id: StructId) -> Vec<u8> {
     vec![0; layout(id).size]
 }
 
@@ -272,6 +272,8 @@ impl<S: EntityStore> Engine<S> {
         if let Err(e) = r {
             self.messages.push(format!("packet entities: {e:?}"));
         }
+        let numbers: Vec<i32> = to.iter().map(number).collect();
+        self.emit_events(ci, &numbers, w);
         if self.clients[ci].lastcmd.buttons & IN_SCORE != 0 {
             let pings = self.pings();
             svc::write(w, t, &Svc::Pings(pings));

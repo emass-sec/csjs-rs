@@ -188,6 +188,25 @@ pub enum MsgArg {
     Entity(u16),
 }
 
+/// `pfnPlaybackEvent`'s arguments (`SV_PlaybackEventFull`, `sv_game.c:3999-4198`). `flags` are the `FEV_*` bits
+/// (`common/event_flags.h`); `invoker` is `None` for a null or free edict; a null pointer for `origin` or `angles`
+/// is `None`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EventParams {
+    pub flags: i32,
+    pub invoker: Option<crate::EntityId>,
+    pub index: u16,
+    pub delay: f32,
+    pub origin: Option<Vec3>,
+    pub angles: Option<Vec3>,
+    pub fparam1: f32,
+    pub fparam2: f32,
+    pub iparam1: i32,
+    pub iparam2: i32,
+    pub bparam1: i32,
+    pub bparam2: i32,
+}
+
 /// `MSG_*` destinations (`common/const.h`), with their reliable variants.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Dest {

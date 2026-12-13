@@ -45,26 +45,14 @@ OUT="$ROOT/private/s3/$RUN"; NET=csrs-s3; LIB="$ROOT/target/i686-unknown-linux-g
 BIN="$ROOT/target/release"
 BROWSER_MEM="${BROWSER_MEM:-4000m}"; WATCH_FLOOR_MB="${WATCH_FLOOR_MB:-2000}"; STAY="${STAY:-15}"
 HOST_FLOOR_MB="${HOST_FLOOR_MB:-3000}"; HOST_START_MB="${HOST_START_MB:-10000}"; HOST_WATCH="${HOST_WATCH:-1}"
+# The shared guards (e2e/lib/guard.sh, S4 6c part 5): a host sample older than HOST_STALE_S stops the browsers.
+. "$ROOT/e2e/lib/guard.sh"
 [ -e "$OUT" ] && { echo "$OUT exists: choose another run name" >&2; exit 1; }
 [ -x "$BIN/csrs-capture" ] && [ -x "$BIN/csrs-assets" ] || { echo "build first: scripts/cargo.sh build --release -p csrs-capture -p csrs-assets" >&2; exit 1; }
 [ "$SPY" = 1 ] && { [ -f "$LIB/libcsrs_spy.so" ] || { echo "build the spy first: scripts/build-spy.sh" >&2; exit 1; }; }
-# Host commit (WSL only): one long-lived powershell prints "epoch free_commit_MB free_phys_MB" each second.
-host_free() { tail -n 1 "$OUT/hostmem.log" 2>/dev/null | tr -d '\r' | awk 'NF == 3 {print $2}'; }
-HOSTPS_CMD='$ErrorActionPreference="Stop"; for($i=0;$i -lt 1200;$i++){ $o=Get-CimInstance Win32_OperatingSystem; "{0} {1} {2}" -f [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(),[int]($o.FreeVirtualMemory/1024),[int]($o.FreePhysicalMemory/1024); Start-Sleep -Milliseconds 1000 }'
 mkdir -p "$OUT/spy" "$OUT/terrorist" "$OUT/counter"
-if [ "$HOST_WATCH" = 0 ]; then
-  echo "HOST_WATCH=0: host commit watchdog off; only the VM-side watchdog runs (it did not prevent the VM restarts)" >&2
-elif command -v powershell.exe >/dev/null 2>&1; then
-  powershell.exe -NoProfile -Command "$HOSTPS_CMD" > "$OUT/hostmem.log" 2>/dev/null & HOSTPS=$!
-  sleep 3; h=$(host_free)
-  [ -n "$h" ] || { echo "host memory sampler gave no value" >&2; kill "$HOSTPS"; exit 1; }
-  if [ "$h" -lt "$HOST_START_MB" ]; then
-    echo "host free commit $h MB is below HOST_START_MB=$HOST_START_MB: close memory-heavy Windows programs first" >&2
-    kill "$HOSTPS"; exit 1
-  fi
-else
-  echo "no powershell.exe: host commit watchdog off (not WSL?)" >&2
-fi
+# Host commit (WSL only): one long-lived powershell prints "epoch free_commit_MB free_phys_MB" each second, for 20 minutes.
+guard_host_start 1200
 dll=/csjs/cs_server.so; [ "$SPY" = 1 ] && dll=/gamelib/libcsrs_spy.so
 printf 'spy=%s\nimage=%s\ngit_head=%s\nbrowser_mem=%s\nwatch_floor_mb=%s\nhost_watch=%s\nhost_floor_mb=%s\nhost_free_at_start_mb=%s\n' "$SPY" \
   "$(docker image inspect csjs-public-server --format '{{.Id}}' | cut -c8-19)" "$(git -C "$ROOT" rev-parse --short HEAD)" \
@@ -73,26 +61,18 @@ printf 'spy=%s\nimage=%s\ngit_head=%s\nbrowser_mem=%s\nwatch_floor_mb=%s\nhost_w
 docker network inspect "$NET" >/dev/null 2>&1 || docker network create --internal "$NET" >/dev/null
 PLAYERS="csrs-s3-terrorist csrs-s3-counter"
 cleanup() {
-  [ -n "${WATCH:-}" ] && kill "$WATCH" 2>/dev/null
-  [ -n "${HOSTPS:-}" ] && kill "$HOSTPS" 2>/dev/null
-  docker stop -t 3 $PLAYERS csrs-s3-proxy csrs-s3-server csrs-s3-assets >/dev/null 2>&1 || true
-  docker network rm "$NET" >/dev/null 2>&1 || true
+  set +e
+  guard_stop_samplers
+  stop_containers $PLAYERS csrs-s3-proxy csrs-s3-server csrs-s3-assets
+  timeout 20 docker network rm "$NET" >/dev/null 2>&1
+  return 0
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 # Watchdog: the VM restarted during browser runs (sessions 6, 12, 13); stop the browsers before memory
 # runs out, in the VM or on the host. `sync` keeps the logs if the VM dies anyway (cap1 lost its tail).
-( while :; do
-    a=$(awk '/^MemAvailable/ {print int($2 / 1024)}' /proc/meminfo); h=$(host_free)
-    echo "$(date +%s) $a ${h:--}" >> "$OUT/mem.log"
-    if [ "$a" -lt "$WATCH_FLOOR_MB" ] || { [ -n "$h" ] && [ "$h" -lt "$HOST_FLOOR_MB" ]; }; then
-      echo "watchdog: VM MemAvailable $a MB (floor $WATCH_FLOOR_MB), host free commit ${h:--} MB (floor $HOST_FLOOR_MB): stopping the browsers" | tee -a "$OUT/watchdog.log" >&2
-      docker stop -t 1 $PLAYERS >/dev/null 2>&1 || true
-    fi
-    sync
-    sleep 1
-  done ) & WATCH=$!
+guard_watch_start $PLAYERS
 
 docker run -d -i --rm --name csrs-s3-server --network "$NET" -u "$(id -u):$(id -g)" \
   --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$LIB,dst=/gamelib,readonly" \

@@ -883,3 +883,17 @@ No web sources were used.
   `svc_lastmsg`); `game/engine/engine/common/protocol.h:59` (`svc_roomtype` is 37);
   `game/cs16-client/3rdparty/ReGameDLL_CS/regamedll/dlls/player.cpp:5909`, `:6721`, `dlls/sound.cpp:977` (ReGameDLL
   sends it, in the client tree's copy).
+- S4 6c part 5 (events, engine messages), read 2026-12-13 at csjs `f648675`:
+  `game/engine/engine/server/sv_game.c:3999-4198` (`SV_PlaybackEventFull`: precache and index checks, arguments,
+  invoker, fat PAS, `FEV_*` rules, the reliable path and the queue), `:1157-1180` (`SV_PlaybackReliableEvent`),
+  `:1229-1248` (`SV_ClientFromEdict`), `:300-335` (`SV_CheckClientVisiblity`), `:384-391` (the same fat PAS for
+  `MSG_PAS`), `:2447-2460` (`SV_CanRewriteMessage`, only with `-bugcomp`), `:2509-2541` and `:2600-2706`
+  (`pfnMessageBegin`/`pfnMessageEnd`: system messages up to `svc_lastmsg`, the `svc_finale`/`svc_cutscene` null string),
+  `:3982-3991` (`pfnPrecacheEvent`); `server/sv_frame.c:365-477` (`SV_EmitEvents`), `:660` (after the packet
+  entities); `server/sv_init.c:199-231` (`SV_EventIndex`); `server/sv_pmove.c:395-410` (`PM_PlaybackEventFull` sets
+  `FEV_NOTHOST`); `common/protocol.h:25`, `:43`, `:106-107`, `:116`; `common/world.h:117`, `:134`;
+  `common/event_flags.h:20-43`; `common/event_args.h:19-22`; `common/mod_local.h:27` (`CHECKVISBIT`), `:31-32`;
+  `common/host.c:220`, `:276` (`-bugcomp`, not in the C server's command line); `server/sv_client.c:1994-2014`
+  (`SV_Kill_f`: the refusals and `pfnClientKill`), `:3081` (the `kill` client command).
+- ReGameDLL in the client tree: `regamedll/dlls/multiplay_gamerules.cpp:685` (the round's `CleanUpMap` plays
+  `m_usResetDecals`, `FEV_GLOBAL | FEV_RELIABLE`), `dlls/util.h:93-96` (`PLAYBACK_EVENT`).

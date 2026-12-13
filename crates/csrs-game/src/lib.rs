@@ -32,7 +32,7 @@ pub use context::{Context, CvarView, EngineError, Query, Rec, SetKind, TraceOpti
 pub use game::{Game, Spawned};
 pub use id::{ClientId, EntityId};
 pub use movement::{MoveEnt, MoveSound, MoveTouch, MoveVars, MoveWorld, PlayerMoveState, UserCmd};
-pub use net::{ClientData, Dest, EntityState, ForceType, MsgArg, MsgSize, PackCandidate, UserMsgId, ViewSets, WeaponData};
+pub use net::{ClientData, Dest, EntityState, EventParams, ForceType, MsgArg, MsgSize, PackCandidate, UserMsgId, ViewSets, WeaponData};
 pub use record::{EntityStore, FieldValue, FieldVisitor, NativeRecord, NativeStore, Record};
 pub use rng::XashRng;
 pub use legacy::LegacyHooks;

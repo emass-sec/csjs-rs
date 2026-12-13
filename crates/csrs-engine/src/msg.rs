@@ -30,8 +30,11 @@ pub const MAX_LIGHTSTYLES: usize = 256;
 pub const MAX_MULTICAST: usize = 8192;
 pub const MAX_DATAGRAM: usize = 16384;
 pub const MAX_INIT_MSG: usize = 0x30000;
-/// `svc_temp_entity`: the one engine message a game may send through `MessageBegin`, with a size word.
+/// `svc_temp_entity`: the one engine message a game sends through `MessageBegin` with a size word.
 pub const SVC_TEMP_ENTITY: u8 = 23;
+/// `svc_finale` and `svc_cutscene`: an empty one gets a null string (`sv_game.c:2690-2694`).
+const SVC_FINALE: u8 = 31;
+const SVC_CUTSCENE: u8 = 34;
 
 /// One registered user message (`sv_user_message_t`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,10 +157,15 @@ impl<S: EntityStore> Engine<S> {
 
     /// `pfnMessageBegin` … `pfnMessageEnd` (`sv_game.c:2509-2706`) for one message.
     pub(crate) fn user_message(&mut self, dest: Dest, id: UserMsgId, args: &[MsgArg]) {
-        // The message's registration: a user message, or `svc_temp_entity` (variable size). Other engine messages a
-        // game could send through `MessageBegin` are not offered (no game in this tree sends them).
+        // The message's registration. Any engine message number (up to `svc_lastmsg`) is a system message, sent as
+        // the game wrote it with no size check, `svc_temp_entity` with a size word (`sv_game.c:2523-2541`); C's
+        // rewrite of `svc_goldsrc_spawnstaticsound` needs `-bugcomp`, which the C server is not started with. Else
+        // a registered user message. (`None`: a system message with no size word.)
+        let system = id.0 <= SVC_LASTMSG;
         let (name, size) = if id.0 == SVC_TEMP_ENTITY {
             ("svc_temp_entity".to_owned(), -1)
+        } else if system {
+            (format!("svc {}", id.0), 0)
         } else if let Some(m) = self.user_msgs.iter().find(|m| m.number == id.0) {
             (m.name.clone(), m.size)
         } else {
@@ -172,7 +180,7 @@ impl<S: EntityStore> Engine<S> {
             self.messages.push(format!("MessageEnd: {name} too long (more than 2048 bytes)"));
             return;
         }
-        if size != -1 && size as usize != realsize {
+        if !system && size != -1 && size as usize != realsize {
             self.messages.push(format!("MessageEnd: {name} expected {size} bytes, it written {realsize}. Ignored."));
             return;
         }
@@ -182,6 +190,9 @@ impl<S: EntityStore> Engine<S> {
             w.write_word(realsize as i32);
         }
         w.write_bytes(&body);
+        if (id.0 == SVC_FINALE || id.0 == SVC_CUTSCENE) && realsize == 0 {
+            w.write_byte(0);
+        }
         if w.overflowed() {
             self.messages.push(format!("MessageEnd: {name} has overflow multicast buffer"));
             return;
@@ -267,7 +278,7 @@ impl<S: EntityStore> Engine<S> {
 
     /// `SV_CheckClientVisiblity` (`sv_game.c:300-333`): the leaf of the client's view entity's (or its own) origin
     /// is in the set. (Portal cameras are not offered.)
-    fn client_sees(&self, ci: usize, mask: &VisSet) -> bool {
+    pub(crate) fn client_sees(&self, ci: usize, mask: &VisSet) -> bool {
         let i = self.clients[ci].net.view_entity.filter(|&v| self.in_use(v)).unwrap_or(ci + 1);
         let org = self.rec(i).origin();
         match self.world.as_ref().map(|w| w.point_cluster(org)) {

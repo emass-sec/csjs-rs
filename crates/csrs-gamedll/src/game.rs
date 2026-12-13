@@ -629,6 +629,12 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
         }
     }
 
+    fn client_kill(&mut self, cx: &mut C, c: ClientId) {
+        if let Some(e) = cx.client_entity(c) {
+            self.on_edict(cx, "dll.ClientKill", e, self.dll.pfnClientKill);
+        }
+    }
+
     /// `pfnClientUserInfoChanged(cl->edict, cl->userinfo)` (`sv_client.c:1853`): the adapter's copy of the client's
     /// userinfo is replaced first, so the buffer the game gets (and later finds with `GetInfoKeyBuffer`) is current.
     fn userinfo_changed(&mut self, cx: &mut C, c: ClientId, info: &str) {

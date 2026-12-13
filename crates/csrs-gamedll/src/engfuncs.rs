@@ -22,7 +22,7 @@ use std::sync::LazyLock;
 use csrs_abi::names::ENGINE_FUNCS;
 use csrs_abi::tables::EngineFuncs;
 use csrs_abi::types::{Cvar, Edict, EntVars, TraceResult as CTrace};
-use csrs_game::{ClientId, Dest, EntityId, ForceType, MsgArg, MsgSize, StrId, UserMsgId, Vec3};
+use csrs_game::{ClientId, Dest, EntityId, EventParams, ForceType, MsgArg, MsgSize, StrId, UserMsgId, Vec3};
 
 use crate::active::{self, with_cx};
 use crate::adapter::{self, CBox, CText, CvarLink, InfoBuf, MsgBuild, OnUnsupported};
@@ -1600,6 +1600,40 @@ unsafe extern "C" fn PrecacheEvent(type_: c_int, psz: *const c_char) -> c_ushort
     })
 }
 
+/// `pfnPlaybackEvent` (`SV_PlaybackEventFull`, `sv_game.c:3999-4198`): a null or free invoker is no invoker, as
+/// `SV_IsValidEdict` makes it; a null vector is no vector.
+#[allow(clippy::too_many_arguments)]
+unsafe extern "C" fn PlaybackEvent(
+    flags: c_int, pInvoker: *const Edict, eventindex: c_ushort, delay: f32, origin: *mut f32, angles: *mut f32, fparam1: f32, fparam2: f32,
+    iparam1: c_int, iparam2: c_int, bparam1: c_int, bparam2: c_int,
+) {
+    // SAFETY: vectors from the game, or null.
+    let (origin, angles) = unsafe { (vec3(origin), vec3(angles)) };
+    // The record has the spy's shape (`csrs-spy` `ffi_calllog.rs`, slot 123): no main argument, the invoker as a fact.
+    typed(123, None, None, (), || {
+        if report::logging() {
+            let inv = tag(pInvoker).map_or_else(|| "null".into(), |(i, s)| format!("{i}.{s}"));
+            report::fact("a.flags", flags.to_string());
+            report::fact("a.invoker", inv);
+            report::fact("a.event", eventindex.to_string());
+            report::fact("a.delay", num(delay));
+            report::fact("a.org", origin.map_or_else(|| "null".into(), report::vec3));
+            report::fact("a.ang", angles.map_or_else(|| "null".into(), report::vec3));
+            for (k, v) in [("a.f1", fparam1), ("a.f2", fparam2)] {
+                report::fact(k, num(v));
+            }
+            for (k, v) in [("a.i1", iparam1), ("a.i2", iparam2), ("a.b1", bparam1), ("a.b2", bparam2)] {
+                report::fact(k, v.to_string());
+            }
+        }
+        let invoker = if pInvoker.is_null() { None } else { entity(123, pInvoker) };
+        let p = EventParams {
+            flags, invoker, index: eventindex, delay, origin, angles, fparam1, fparam2, iparam1, iparam2, bparam1, bparam2,
+        };
+        with_cx(123, (), |cx| cx.playback_event(&p));
+    })
+}
+
 /// `Delta_AddEncoder`: recorded. The engine's delta tables are native; the game's custom encoders run with the
 /// network events (S4 task 6c).
 unsafe extern "C" fn DeltaAddEncoder(name: *mut c_char, conditionalencode: Option<unsafe extern "C" fn()>) {
@@ -2389,7 +2423,7 @@ table! {
     115 pfnIsDedicatedServer = IsDedicatedServer, 116 pfnCVarGetPointer = CVarGetPointer, 117 pfnGetPlayerWONId = GetPlayerWONId,
     118 pfnInfo_RemoveKey, 119 pfnGetPhysicsKeyValue = GetPhysicsKeyValue, 120 pfnSetPhysicsKeyValue = SetPhysicsKeyValue,
     121 pfnGetPhysicsInfoString = GetPhysicsInfoString,
-    122 pfnPrecacheEvent = PrecacheEvent, 123 pfnPlaybackEvent, 124 pfnSetFatPVS = SetFatPVS, 125 pfnSetFatPAS = SetFatPAS,
+    122 pfnPrecacheEvent = PrecacheEvent, 123 pfnPlaybackEvent = PlaybackEvent, 124 pfnSetFatPVS = SetFatPVS, 125 pfnSetFatPAS = SetFatPAS,
     126 pfnCheckVisibility = CheckVisibility, 127 pfnDeltaSetField, 128 pfnDeltaUnsetField, 129 pfnDeltaAddEncoder = DeltaAddEncoder,
     130 pfnGetCurrentPlayer = GetCurrentPlayer, 131 pfnCanSkipPlayer = CanSkipPlayer, 132 pfnDeltaFindField, 133 pfnDeltaSetFieldByIndex,
     134 pfnDeltaUnsetFieldByIndex, 135 pfnSetGroupMask, 136 pfnCreateInstancedBaseline, 137 pfnCvar_DirectSet,
