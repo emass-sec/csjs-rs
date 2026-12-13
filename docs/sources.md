@@ -859,3 +859,27 @@ Run:
 - Miri (x86-64 and i686, Stacked and Tree Borrows); `experiments/valgrind/run.sh client_net`.
 
 No web sources were used.
+
+### S4 task 6c, after the part-3 review (read 2026-12-13, `~/code/csjs` at `f648675`)
+
+- `game/engine/engine/common/net_encode.c:1104-1109`: `Delta_CompareField` compares `DT_ANGLE`/`DT_FLOAT` fields by
+  their raw 32-bit patterns ("don't convert floats to integers"); integers are compared after the multiplier and the
+  bit-width clamp (`:1037-1103`).
+- `e2e/a0/drive.mjs:188-203` (this repository): `con:` opens the in-game menu and the console and reports whether the
+  console took the text (`visible`).
+- `game/engine/engine/common/net_encode.c:1281-1294` (`Delta_WriteField`: a field is sent exactly when
+  `Delta_CompareField` reports a difference), `:1444-1454` (`Delta_ReadField`: an unsent field is copied; callers ignore
+  the result, `MSG_ReadDeltaEntity` at `:2027-2031`), `:1532-1548` (`MSG_WriteDeltaUsercmd`).
+- `game/engine/engine/client/cl_main.c:848-867` (`CL_WriteUsercmd`: null command or the previous one as `from`),
+  `:979-985` (the oldest command first, each from the one before).
+- `game/engine/engine/common/net_buffer.c:659-669` (`MSG_ReadBitAngle`: wrapped into (-180, 180]),
+  `game/engine/engine/client/parse/cl_parse.c:1310-1313` (`CL_ParseSetAngle` stores it in `cl.viewangles`).
+- `game/engine/engine/client/dll_int/cl_pmove.c:25-26` (0.5-unit and 64-unit thresholds), `:206-224` (the predicted
+  origin against the local player's entity state; "prediction error" and "player teleported").
+- `game/cs16-client/cl_dll/input.cpp:607-612` (`CL_AdjustAngles`: `yaw = anglemod(yaw)` when not strafing),
+  `:655-661` (run only when `active`), `:748-757` (the command takes the view angles afterwards);
+  `game/cs16-client/3rdparty/ReGameDLL_CS/regamedll/pm_shared/pm_math.cpp:6-8` (`anglemod`).
+- `game/engine/engine/server/sv_game.c:2509-2541` (`pfnMessageBegin` accepts any engine message up to
+  `svc_lastmsg`); `game/engine/engine/common/protocol.h:59` (`svc_roomtype` is 37);
+  `game/cs16-client/3rdparty/ReGameDLL_CS/regamedll/dlls/player.cpp:5909`, `:6721`, `dlls/sound.cpp:977` (ReGameDLL
+  sends it, in the client tree's copy).

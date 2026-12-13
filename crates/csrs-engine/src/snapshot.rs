@@ -236,6 +236,9 @@ impl<S: EntityStore> Engine<S> {
             self.messages.push(format!("{}: delta request from out of date entities.", self.clients[ci].name));
         }
         let to = net.frames[slot].entities.clone();
+        if let Some(r) = self.frame_records.as_mut() {
+            r.push(crate::FrameRecord { client: ci as u8, sequence: seq, time: self.time, delta_sequence: ds, entities: to.clone() });
+        }
         let mut enc = std::mem::replace(&mut self.encoder, Box::new(csrs_delta::encoders::NoEncoder));
         let r = {
             let baseline = |n: i32| self.baselines.get(n as usize).cloned().flatten().unwrap_or_else(|| zero(StructId::EntityState));

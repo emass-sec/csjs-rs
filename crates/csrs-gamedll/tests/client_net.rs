@@ -167,6 +167,12 @@ fn the_headless_client_joins_the_library_and_walks_with_every_frame_applied() {
     // walking frame 100 times slower).
     let (studio_blocks, _) = game.studio_usage();
     assert!(r.studio_reads as usize <= studio_blocks.max(1), "{} model reads for {studio_blocks} models", r.studio_reads);
+    // The game's cvar_t mirrors are copied only when a variable changed or one was linked: each sync has a cause in
+    // the engine's change counter or the linked count (copied before every call, they were 40% of a frame's work).
+    let causes = e.cvars().generation() + r.cvars_linked as u64 + 1;
+    let all_calls: u64 = r.game_calls.values().sum();
+    eprintln!("client_net: cvar syncs {} for {all_calls} calls (generation {}, {} linked)", r.cvar_syncs, e.cvars().generation(), r.cvars_linked);
+    assert!(r.cvar_syncs >= 1 && r.cvar_syncs <= causes, "{} cvar syncs, at most {causes} changes", r.cvar_syncs);
     assert!(calls("dll.PlayerPostThink") > 400, "PostThink {}", calls("dll.PlayerPostThink"));
     assert!(p.active(), "state {:?}; sent {:?}", p.state(), p.sent_commands);
     // With the game files, the probe also answers the library's consistency list (`ForceUnmodified`) before `spawn`.

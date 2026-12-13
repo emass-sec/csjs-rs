@@ -2334,3 +2334,272 @@ server's; whole-frame re-encoding (16 and 23 residual frames, the same kind); an
   real-library tests (`client_net` among them) compile under Miri and skip.
 - **Host memory, for the browser half of M2:** VM `MemAvailable` 15,106 MB; Windows free commit **2,409 MB**, below
   the 8,000 MB guard. The browser join with ReGameDLL was not run, and the guard was not forced.
+
+### 6c-15. After the part-3 review (D28): proxy test, regression checks, open frames, the browser join [verified, ran]
+
+Part 3 accepted (D28), with the engine clearing the game's delta encoders at map load as Xash does. The Rust encoders
+(`csrs_delta::encoders::ReGame`) and `verify_capture`'s `CSRS_FRAME_ENCODERS=regame` stay. Enabling them is a possible
+optimisation after parity, to be decided only on measured bandwidth, prediction and compatibility.
+
+**The intermittent proxy test failure: found and fixed in the test (assertions unchanged).**
+- The failure was `tests/proxy.rs:66:57`, the second `unwrap`: `read_all` rejected the file while the test polled it.
+- The proxy's writer thread creates the file, but the header sits in its `BufWriter` until the first batch is
+  flushed. Each flush here is one `write(2)` of whole records (the test's records come to well under 8 KiB), so the
+  file is either empty or ends on a whole batch.
+- An empty file fails `read_all` with "not a capture file (magic)". So if the test reaches the file before the writer
+  thread first runs, it panics, although its own wait loop exists to wait for the writer.
+- Reproduced deterministically by delaying the writer's first flush by 300 ms (temporary, removed): the same line and
+  column, "not a capture file (magic)". It did not reproduce in 300 runs on one pinned CPU with busy loops, where a
+  woken thread runs promptly; the original failure was with Valgrind and Miri using every core.
+- **Fix:** while waiting, the test takes a file that does not parse yet as not written yet (`read_prefix`); after the
+  wait it reads the whole file with `read_all` as before. Every assertion is unchanged.
+- With the 300 ms delay the test now passes (it waits 0.30 s). The proxy itself is unchanged.
+
+**The performance regression checks, each shown to fail without its fix.**
+- **Model caching:** `client_net.rs` asserts that model files are read at most once per model. With the cache lookup
+  temporarily disabled: 8,867 reads for 2 models, and the test fails.
+- **Cvar synchronisation:** before this, only the engine's change counter had a test (`cvar.rs`), and nothing failed
+  if the adapter's early return was removed. The report now counts the syncs (`Report::cvar_syncs`,
+  `cvars_linked`). `client_net` asserts that each sync has a cause: at most the engine's cvar generation, plus the
+  linked count, plus one.
+  - Normal run: 8 syncs for 147,170 game calls (generation 212, 138 linked).
+  - With the early return temporarily removed: 84,640 syncs against the bound of 351, and the test fails.
+
+**The frames that re-encode differently.** First documented here with an inferred explanation; investigated in
+full in 6c-16, which supersedes that text: every case is now classified, from the server's own values where they were
+recorded.
+
+**The browser script's library mode and the ReGameDLL browser join (M2).**
+- `e2e/s4/browser.sh` gains `GAME=library`:
+  - the i686 `csrs-server --game library` in the `csrs-rust-i686` image, with `library-probe.sh`'s settings
+    (2048 edicts, `mp_freezetime 0`);
+  - the browser picks a team and a class;
+  - S3's three verifiers run on the capture.
+  The synth mode is unchanged (rerun `s6c-synth-browser`: playable in 6.5 s, all 6 console commands applied, the
+  player moved on the server).
+- **Memory:** Windows free commit was 19,650 MB when rechecked, 19,093 MB just before the first run, and 18,566 MB at
+  the start of the passing run. The 8,000 MB guard was active and checked by the script; its watchdogs did not fire.
+  The lowest values over the runs were 17,285 MB host free commit and 14,005 MB VM `MemAvailable`.
+- **First run, `s6c-lib-browser1`: the join itself failed.** The sign-on and every frame verified, but the player
+  never left the team menu.
+  - The server's per-client log showed the origin cycling through fixed intro-camera points with zero velocity.
+  - The harness had sent `jointeam`/`joinclass` as console commands, but the console does not open while ReGameDLL's
+    team menu is up: `drive.mjs` reported `visible: false`, and the capture holds only the 9 sign-on string commands.
+  - A harness error, not the server: a player picks with the menu's number keys.
+- **Second run, `s6c-lib-browser2` (at `d0af5aa` plus this part's working tree): passes.**
+  - The browser presses `2` (counter-terrorists) on the team menu and `1` on the class menu.
+  - The player spawns at a counter-terrorist start (448, 2368, -92), then walks: velocity, `fwd 250` (the knife's
+    speed), the origin moving across the map.
+  - The screenshot shows the HUD as in C: 100 health, $800, the round timer, the radar, the USP.
+  - **Verifiers, all with "mismatches: none":** netchan; messages strictly (9,894 entity updates whose changed fields
+    equal the server's, 67 frames that re-encode differently, all explained in 6c-16); sign-on (the map CRC
+    equals the map file's, and every sign-on reply is present).
+  - Playable in 13 s; 589 asset files fetched individually (on-demand loading), none failed.
+- **M2's measured check is therefore met:** one browser signs on with the map CRC accepted, spawns and walks, and the
+  Rust server's traffic, recorded with `csrs-capture`, passes the S3 verifiers. Provisionally accepted (D28); marking
+  it complete is the owner's call.
+- **Not done:** the browser's sign-on is not compared message by message with C's. The C reference session
+  (`s6c-c1`) is the probe's, so the client's user info and name differ; `signon_compare` needs a C browser capture
+  for that.
+
+### 6c-16. The re-encode discrepancies, investigated before closing M2 [verified, ran unless marked]
+
+You asked for every frame and client command that re-encodes differently (67 frames and 4 commands in run
+`s6c-lib-browser2`) to be investigated, without normalising anything away.
+
+**The tools.**
+- **`verify_capture --inventory <file>`** (`crates/csrs-msg/examples/support/inventory.rs`) writes one JSON line for
+  every differing entity update, client command and frame. Per case:
+  - the sender's field mask and ours, and the reference state the delta reads against (old frame or baseline);
+  - for each field the masks disagree on: the wire value sent, the reference's wire value, the decoded values, and
+    the field's width.
+
+  A frame counts as **explained** only when all of these hold:
+  - its bit difference equals the summed width of the fields only the sender sent;
+  - every sent value equals the value we reconstruct;
+  - every extra field repeats its reference's wire value;
+  - we find no change the sender left out.
+
+  This replaces the ad hoc parsing of the diagnostic text. That parsing raised the `ValueError`, because field names
+  such as `origin[0]` contain brackets.
+- **`csrs-server --frame-dump <file>`** (`Engine::record_frames`, off by default) writes each client frame's entity
+  states as the engine stored them for later deltas, before quantisation. Each frame is keyed by its netchan
+  sequence, which the packet carries.
+  - With **`verify_capture --server-frames`**, each extra field is classified from these authoritative values.
+  - The client's reference is checked against the server's, at the reference frame's own timebase. A wrong reference
+    or baseline would show here.
+  - Every field of every entity in every frame is checked to decode to the quantised authoritative value: the
+    semantic check.
+  - Tested in `csrs-game-synth/tests/net.rs`: off by default, and when on, each applied frame recorded under its
+    packet's sequence with the same entities. The synthetic run's tick hashes are identical to part 2.
+- Each client command is sent several times, new and then as backups. Every copy of a command number is compared.
+- Two corrections were made to the tool while building it, recorded so they are not mistaken for findings:
+  - **The engine keeps `delta_sequence` as the 8-bit `clc_delta` byte.** The tool first looked the reference frame
+    up by that byte as a full sequence, found nothing, and fell back to "authoritative values not recorded".
+  - **It first encoded both reference states at the current frame's timebase.** That showed 2 false `animtime`
+    (time-window) mismatches of one wire unit. Time-window fields are sent relative to the frame they belong to; at
+    the reference frame's own timebase both agree. The semantic check always used each frame's own timebase.
+
+**The inventory.** Every frame is explained; one client command per session is examined below (two left open).
+
+| Capture | Server | Frames differing | Explained | Extra fields, by authoritative values | Commands differing |
+|---|---|---|---|---|---|
+| `s6c-c1` (probe) | C | 16 of 950 | 16 | not recorded; all repeat the reference's wire value | 0 |
+| `s6c-lib8` (probe) | Rust | 16 of 975 | 16 | not recorded; all repeat the reference's wire value | 0 |
+| `s6c-lib-browser2` | Rust | 67 of 659 | 67 | not recorded; all repeat the reference's wire value | 4 (one command) |
+| `s6c-lib-browser3` | Rust, dump | 64 of 674 | 64 | 92 of 92 moved by less than one wire step | 5 (one command) |
+| `s6c-lib-browser4` | Rust, dump | 84 of 672 | 84 | 86 of 86 moved by less than one wire step | 4 (one command) |
+| `s6c-lib-browser5` | Rust, dump | 65 of 879 | 65 | 67 of 67 moved by less than one wire step | 5 (one command) |
+| `s6c-lib-browser6` | Rust, dump | 30 of 2,458 | 30 | 32 of 32 moved by less than one wire step | 6 (one command) |
+| `s6c-lib-browser7` | Rust, dump | 55 of 3,043 | 55 | 64 of 64 moved by less than one wire step | 4 (one command) |
+| `s6c-lib-browser8` | Rust, dump | 91 of 4,905 | 91 | 94 of 94 moved by less than one wire step | 6 (one command) |
+
+**The entity frames: redundant field transmission, following C's own rule.**
+- **Every case:**
+  - is an update of the local player's entity (1) against the old frame;
+  - every value sent reconstructs exactly;
+  - the server sent a strict superset of our fields, and each extra one is a float or angle (`frame`, `origin[*]`,
+    `angles[*]`);
+  - no case is a change we find that the server left out, so no information is lost.
+- **Every extra field, where the server's values were recorded (6 sessions, 435 fields):** its authoritative value
+  changed bits, but quantises to the same wire value. None stayed unchanged (that would be a sender defect), and none
+  quantises differently (a reference mismatch). The largest moves over the six sessions:
+  - `frame` 0.00009;
+  - `origin` 0.026 units (the wire step is 0.125);
+  - `angles`: less than one step, or a full-turn wrap (up to 360.005°), the same wire value.
+- **The send rule (verified in source):**
+  - `Delta_WriteField` sends a field exactly when `Delta_CompareField` reports a difference
+    (`net_encode.c:1281-1294`).
+  - For `DT_FLOAT` and `DT_ANGLE` that comparison uses the raw 32-bit patterns (`:1104-1109`); the Rust comparison is
+    the same (`csrs-delta/src/field.rs:139-140`).
+  - The server compares against the frame it stored, unquantised (`net.frames[slot].entities`), as C does.
+- **Reference and baseline selection:** the client's reference equals the server's, quantised, in all 11,516 updates
+  checked in the dump sessions. New entities' baseline offsets agree in every session.
+- **Semantic check (dump sessions, 12,631 frames):** every captured frame is in the dump, every entity set equals the
+  server's, and **all 8,850,108 field checks decode to the quantised authoritative value; none differs.**
+- **The receiver:** every caller of `Delta_ReadField`, `MSG_ReadDeltaEntity` among them (`:2027-2031`), ignores
+  whether a field was sent. A sent field that repeats the reference's wire value decodes to exactly what a copy gives.
+  So redundant transmission costs bits only: in run 3, 92 fields of 8 to 18 bits over 674 frames.
+
+**The client commands: investigated on their own.** Each session has exactly one differing command, always the second
+command after the server set the view angle at spawn. The yaw field (`viewangles[1]`) is re-sent with the previous
+command's wire value.
+- **Established for all seven:**
+  - the delta chain is as the verifier assumes: the first command from a null command, each next from the previous
+    (`cl_main.c:848-867`, `:979-985`);
+  - the client's `MSG_WriteDeltaUsercmd` uses the same `Delta_WriteField` rule (`net_encode.c:1532-1548`), so the
+    client's stored raw yaw differed in bits from the previous command's, with the same wire value;
+  - **all copies of every command decode identically** (0 of 28,736 command numbers in the browser sessions, 0 of
+    2,211 in the probe sessions), and the differing
+    command is sent identically in every copy. The server runs the same command whichever packet arrives; no
+    information is lost or changed.
+- **Five sessions (verified mechanism, inferred instance):** the spawn yaw was negative (-8.92° in four, -99.59° in
+  one). The chain:
+  - the engine stores `svc_setangle`'s yaw wrapped into (-180°, 180°] (`MSG_ReadBitAngle`, `net_buffer.c:659-669`;
+    `CL_ParseSetAngle`, `cl_parse.c:1310-1313`);
+  - from the first active frame, the client DLL's `CL_AdjustAngles` sets `yaw = anglemod(yaw)`
+    (`cs16-client/cl_dll/input.cpp:607-612`, run only when `active`, `:655-661`, before the command takes the angles,
+    `:748-757`);
+  - `anglemod` snaps to the 16-bit grid in [0°, 360°) (the client's ReGameDLL `pm_math.cpp:6-8`);
+  - computed: -8.9208984° becomes 351.0791016°, and -99.5910645° becomes 260.4089355°. Different floats, the same
+    16-bit step.
+
+  That the command before was built while the client was not yet active is inferred; the raw values were not
+  observed.
+- **Two sessions (`s6c-lib-browser7`, `-8`): open.** The spawn yaw was +85.6274414°, where `anglemod` returns exactly
+  the same float, so the mechanism above does not apply. Yet yaw was still re-sent: something moved the client's raw
+  yaw by less than one step (0.0055°) on the first active frame.
+  - Candidates (inferred, not tested): a fractional mouse delta when these runs' Escape-and-console route re-locks
+    the pointer, or another per-frame view adjustment.
+  - Next step: watch the client's raw view angles in its wasm memory, as the prediction recorder reads notify slots.
+
+**Byte-level parity against semantic parity.**
+- **Byte level:**
+  - the Rust encoder's field comparison equals C's;
+  - C's and Rust's probe sessions show the same discrepancy class at the same rate (16 of 950 and 16 of 975, all
+    explained);
+  - the sign-on equals C's message for message (6c-13).
+
+  Frames during play are not compared byte for byte between a C and a Rust session: two sessions on the wall clock
+  never send the same values.
+- **Semantic:** the client's state equals the quantised authoritative state in every field, every entity and every
+  frame checked. References agree, and every command decodes identically in every copy.
+
+**Prediction, movement and rubber-banding.**
+- **Entity frames: no effect.**
+  - The client's correction check compares its predicted origin with its local player's entity state
+    (`cl.frames[cmd].playerstate[cl.playernum].origin`, `cl_pmove.c:206-224`), the very entity with the redundant
+    fields.
+  - Those fields decode to exactly the values a copy gives, and the semantic check shows that state equals the server's
+    quantised origin in every frame.
+- **Commands: no effect from the redundant send.**
+  - The server decodes the same angle with or without it.
+  - The client predicts with its raw angle while the server runs the decoded one. That holds for every command with
+    mouse movement, in C as well, and is bounded. Computed in single precision as `AngleVectors` does:
+    - the 360° wrap: a direction difference of 3·10⁻⁸, about 10⁻⁵ units per second of running;
+    - a near-full-step difference: at most about 0.02 units per second.
+  - Predicted origins are reset to the server's every frame, so neither accumulates; both are far below the 0.5-unit
+    correction threshold (`cl_pmove.c:25-26`).
+- **Measured: `s6c-lib-browser8` passes.** The recorder ran from before the spawn (`developer 1`, `cl_showerror 1`),
+  and `csrs-server --nudge` gave a positive control, lifting the player 10, 100 and 10 units at set times, as S1's
+  `ent_fire 1 moveup` did on C.
+  - **Controls:** all three detected (errors of 9.27 and 7.81 units, and a teleport of 99.15 units).
+  - **Spawn:** the jump from the intro camera registered as teleports (1,364 and 3,847 units). That is expected,
+    since the predicted origin jumps; not compared with C.
+  - **Everything else:** 0 prediction errors and 0 teleports across about 7,700 client frames of walking and turning,
+    including the spawn command above.
+- **Earlier attempts that do not count:**
+  - `s6c-lib-browser4`: the cvars were never set;
+  - `-5`: the server stopped at the round end (below);
+  - `-6`: the cvars were not all set, and the page closed;
+  - `-7`: the page closed before its reports.
+
+**Found along the way (not fixed in this part):**
+- **The round end stops the server.**
+  - When a round ends (`Target_Saved`, `Round_End`), ReGameDLL calls engine function 123, `pfnPlaybackEvent`, which
+    the adapter does not implement. By design (M1), an unsupported function stops the process instead of doing
+    nothing silently.
+  - Reproduced with the probe (`SECONDS_RUN=90 SERVER_ARGS="--cvar mp_roundtime=1" e2e/s4/library-probe.sh`).
+  - It caused `s6c-lib-browser5`'s disconnect at 64 s. Earlier sessions were shorter than a round.
+  - M3 needs this function anyway (weapon events).
+- **`svc_roomtype` is dropped.**
+  - ReGameDLL sends engine message 37 at spawn (`player.cpp:5909`, `:6721`) and in `env_sound` areas
+    (`sound.cpp:977`, in the client tree's copy).
+  - C accepts any engine message number up to `svc_lastmsg` (`sv_game.c:2523-2541`). The engine refuses it ("tried to
+    send unregistered message 37", in every library session), and its comment wrongly said no game here sends one.
+  - Effect: the browser gets no room acoustics. No effect on movement.
+- **The headless browser in long sessions.**
+  - With long key holds the page starves: a 2 s hold took 60 s, and the recorder polled far less than every 10 ms.
+  - Twice the page closed (`keyboard.up: Target page, context or browser has been closed`). Inferred: the renderer at
+    the container's 4 GB cap. The host guard and watchdog did not fire (VM minimum about 11 GB, host free commit
+    minimum about 12 GB).
+  - Short sessions with frequent reports were reliable.
+
+**Harness changes:**
+- `browser.sh`:
+  - the join by the menus' keys;
+  - `FRAME_DUMP=1` (dump and inventory), and `PREDICTION` passed to the browser;
+  - the server container kept until cleanup, so a server that exits keeps its log, with the exit state in
+    `run.txt`.
+- `library-probe.sh`: `SERVER_ARGS`.
+- `csrs-server`: `--frame-dump` and `--nudge`, both diagnostics and off by default.
+- `verify_capture --usercmds` now prints command numbers.
+
+**Checks for 6c-15 and 6c-16 [verified, ran].**
+- `scripts/gamedll-m1.sh`: all passed. `client_net`'s new cvar check gives 8 syncs for 147,170 calls under both fills.
+- Workspace tests: 98 binaries, 436 passed, 0 failed. Clippy clean (fuzz targets included); `scripts/wasm-check.sh`
+  ok.
+- `experiments/synth-run`: the three targets equal, and every tick hash identical to `2f63129`. The frame records and
+  `nudge_entity` change nothing while off.
+- Miri on x86-64 and i686, under Stacked and Tree Borrows: no undefined behaviour; the kept 5a case still reported.
+- **Valgrind on `client_net`:** with the SSE2 library, as at 6c-14, exactly 6c-14's result.
+  - The library's 5 uninitialised-value contexts; no invalid reads or writes.
+  - Definitely lost: 43,607 bytes in the same 28 blocks, of the same sizes. Possibly lost: 4,814,937 bytes in 525
+    blocks, as before.
+- **A first Valgrind rerun used the script's default x87 library and is not comparable.** It showed 29 blocks: the
+  extra one (9,705 bytes) is the adapter's cvar link table, filled once during `GameDLLInit` (`engfuncs.rs:645`) and
+  kept for the process lifetime (rule 7).
+  - Under the SSE2 build the same table is not counted as definitely lost; the classification depends on which stray
+    pointers remain at exit.
+  - Either way the allocation happens once, and nothing grows per frame.
+- `scripts/hygiene.sh` over the staged files: clean.

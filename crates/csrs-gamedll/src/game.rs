@@ -273,6 +273,7 @@ fn prepare<C: Query<Store = CEdictStore> + ?Sized>(cx: &C) {
     if names.is_empty() {
         return;
     }
+    report::cvar_sync(names.len());
     let values: Vec<_> = names.iter().map(|n| cx.cvar(n)).collect();
     adapter::with(|a| {
         for (l, v) in a.cvars.iter_mut().zip(values) {
