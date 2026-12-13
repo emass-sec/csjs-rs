@@ -76,6 +76,9 @@ impl Default for Config {
     }
 }
 
+/// `(MAX_MAP_LEAFS + 7) / 8` (`common/bspfile.h:76`: 131072 leafs).
+pub(crate) const FAT_BYTES: usize = 131_072usize.div_ceil(8);
+
 /// A zeroed `T` from `alloc_zeroed`, published to C from its raw pointer (rule 1).
 pub(crate) struct CBox<T> {
     ptr: NonNull<T>,
@@ -239,6 +242,20 @@ pub(crate) struct Adapter {
     pub pm_movevars: CBox<csrs_abi::pm::MoveVars>,
     /// The movement callbacks' answers C reads (`crate::pmove`).
     pub pm_memory: CBox<crate::pmove::PmMemory>,
+    /// `pfnSetFatPVS`/`pfnSetFatPAS`'s static buffers (`sv_game.c:4223-4260`, `(MAX_MAP_LEAFS + 7) / 8` bytes): C
+    /// memory the game keeps and passes back to `pfnCheckVisibility` and `AddToFullPack`.
+    pub fat_pvs: CBox<[u8; FAT_BYTES]>,
+    pub fat_pas: CBox<[u8; FAT_BYTES]>,
+    /// What the two buffers hold now, as the engine's sets (PVS, PAS).
+    pub fat_sets: [Option<csrs_game::VisSet>; 2],
+    /// The pointers `pfnSetupVisibility` answered for the client being packed (PVS, PAS); null for "everything".
+    pub view_sets: (*mut u8, *mut u8),
+    /// The network events' C structures, zeroed before each call.
+    pub net_state: CBox<csrs_abi::types::EntityState>,
+    pub net_client: CBox<csrs_abi::types::ClientData>,
+    pub net_weapons: CBox<[csrs_abi::types::WeaponData; csrs_game::net::MAX_WEAPONS]>,
+    /// `host.player_mins[0]` and `host.player_maxs[0]`, which `pfnCreateBaseline` gets as pointers.
+    pub baseline_hull: CBox<[Vec3; 2]>,
     pub config: Config,
     /// `svs.maxclients`, from the first top-level call.
     pub max_clients: usize,
@@ -246,6 +263,9 @@ pub(crate) struct Adapter {
     pub argv: Vec<CText>,
     pub classes: HashMap<Vec<u8>, Option<ClassFn>>,
     pub cvars: Vec<CvarLink>,
+    /// The engine's cvar change counter and the number of links when the mirrors were last brought into step
+    /// (`game::prepare`): equal readings mean the copy can be skipped.
+    pub cvars_synced: Option<(u64, usize)>,
     /// `CVarGetString` results for variables the game holds no struct for: valid until the value changes.
     pub cvar_strings: HashMap<String, CText>,
     pub msg: Option<MsgBuild>,
@@ -315,11 +335,20 @@ impl Adapter {
             pmove: CBox::zeroed(),
             pm_movevars: CBox::zeroed(),
             pm_memory: CBox::zeroed(),
+            fat_pvs: CBox::zeroed(),
+            fat_pas: CBox::zeroed(),
+            fat_sets: [None, None],
+            view_sets: (core::ptr::null_mut(), core::ptr::null_mut()),
+            net_state: CBox::zeroed(),
+            net_client: CBox::zeroed(),
+            net_weapons: CBox::zeroed(),
+            baseline_hull: CBox::zeroed(),
             config,
             max_clients: 0,
             argv,
             classes: HashMap::new(),
             cvars: Vec::new(),
+            cvars_synced: None,
             cvar_strings: HashMap::new(),
             msg: None,
             localinfo: InfoBuf::new(LOCALINFO_SIZE),

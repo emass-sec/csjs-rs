@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Reference comparison (S4 task 5c): the Rust engine's sign-on against the C engine's, message by message.
 //!
-//!   signon_compare <capture.cap> --root <game-data root> [--session N]
+//!   signon_compare <capture.cap> --root <game-data root> [--session N] [--rust-capture <capture.cap>]
+//!
+//! With `--rust-capture` (S4 task 6c) the Rust side is not the mimic game but a capture of the Rust engine hosting
+//! the real game library (`csrs-server --game library`, `e2e/s4/library-probe.sh`), and the C side a capture of the
+//! same client against the C engine with the same library (`SERVER=c`). Both sides then carry the library's own
+//! entities, so the baselines are compared too, entity by entity and field by field.
 //!
 //! The C side is an S3 capture (the unmodified engine with ReGameDLL serving the browser client, `private/s3/`).
 //! The capture's first sign-on is decoded with S3's client-side reader. The Rust side is the Rust engine on the
@@ -246,8 +251,9 @@ fn game_load(c: &[Svc], engine_generic: &[String], inline: usize) -> GameLoad {
     g
 }
 
-/// A message with the fields that may differ between two servers named and cleared.
-fn normal(m: &Svc) -> Option<Svc> {
+/// A message with the fields that may differ between two servers named and cleared. `baselines`: compare
+/// `svc_spawnbaseline` too (both sides host the same game library).
+fn normal(m: &Svc, baselines: bool) -> Option<Svc> {
     Some(match m {
         Svc::Print(t) => {
             let s: String = String::from_utf8_lossy(&t.bytes).chars().map(|c| if c.is_ascii_digit() { '#' } else { c }).collect();
@@ -269,6 +275,7 @@ fn normal(m: &Svc) -> Option<Svc> {
         // The clock is the server's uptime: compared separately (both must have advanced).
         Svc::LightStyle { style, pattern, .. } => Svc::LightStyle { style: *style, pattern: pattern.clone(), time: 0.0 },
         Svc::ResourceRequest { start, .. } => Svc::ResourceRequest { spawncount: 0, start: *start },
+        Svc::SpawnBaseline(_) if baselines => m.clone(),
         Svc::UpdateUserInfo { .. } | Svc::SpawnBaseline(_) => return None,
         other => other.clone(),
     })
@@ -327,9 +334,17 @@ fn main() {
         c_msgs.len(), load.user.len(), load.styles.len(), load.serverinfo.len(), load.models.len(), load.sounds.len(), load.events.len(), load.generic.len(), load.set_view
     );
 
-    // The Rust side, joined by the probe.
-    let mut e = build(load.clone());
-    let mut g = Mimic(load);
+    let rust_cap = opt("--rust-capture");
+    let pair = rust_cap.is_some();
+    let r_msgs: Vec<Svc> = match &rust_cap {
+        Some(path) => capture_signon(path, &tables, 0).0,
+        None => mimic_join(build(load.clone()), Mimic(load), &tables, &files, &sd),
+    };
+    compare(&c_msgs, &r_msgs, pair, &tables);
+}
+
+/// The Rust side with the mimic game, joined by the probe over memory: its sign-on messages.
+fn mimic_join(mut e: Engine<NativeStore>, mut g: Mimic, tables: &Tables, files: &DirResources, sd: &csrs_msg::svc::ServerData) -> Vec<Svc> {
     let mut net = NetServer::new(tables.clone(), sd.maxclients);
     let mut tr = MemoryTransport::default();
     let peer = Peer { id: 1, addr: [10, 0, 0, 1], port: 27005 };
@@ -360,17 +375,19 @@ fn main() {
     }
     assert!(p.active(), "the probe did not join the Rust engine: {:?}", e.take_messages());
     println!("probe commands: {:?}", p.sent_commands);
-    let r_msgs: Vec<Svc> = p.log.iter().take_while(|r| !matches!(r.msg, Svc::Time(_))).map(|r| r.msg.clone()).collect();
+    p.log.iter().take_while(|r| !matches!(r.msg, Svc::Time(_))).map(|r| r.msg.clone()).collect()
+}
 
-    // Compare, in order, per message kind.
-    let cn: Vec<(String, Option<Svc>)> = c_msgs.iter().map(|m| (csrs_probe::name(m), normal(m))).collect();
-    let rn: Vec<(String, Option<Svc>)> = r_msgs.iter().map(|m| (csrs_probe::name(m), normal(m))).collect();
+/// Compares the two sign-ons, in order, per message kind.
+fn compare(c_msgs: &[Svc], r_msgs: &[Svc], pair: bool, tables: &Tables) {
+    let cn: Vec<(String, Option<Svc>)> = c_msgs.iter().map(|m| (csrs_probe::name(m), normal(m, pair))).collect();
+    let rn: Vec<(String, Option<Svc>)> = r_msgs.iter().map(|m| (csrs_probe::name(m), normal(m, pair))).collect();
     // The game's own messages (user messages it sends at join) are not the engine's; other players' userinfo neither.
     let keep = |n: &&str| *n != "UpdateUserInfo" && *n != "User";
     let order_c = runs(cn.iter().map(|x| x.0.as_str()).filter(keep));
     let order_r = runs(rn.iter().map(|x| x.0.as_str()).filter(keep));
     let clock = |m: &[Svc]| m.iter().filter_map(|m| if let Svc::LightStyle { time, .. } = m { Some(*time) } else { None }).fold(f32::MAX, f32::min);
-    println!("light-style clocks advanced: C {} Rust {}", clock(&c_msgs) > 0.0, clock(&r_msgs) > 0.0);
+    println!("light-style clocks advanced: C {} Rust {}", clock(c_msgs) > 0.0, clock(r_msgs) > 0.0);
     let mut rows: BTreeMap<String, [usize; 4]> = BTreeMap::new(); // C count, Rust count, equal, not compared
     for (n, _) in &cn {
         rows.entry(n.clone()).or_default()[0] += 1;
@@ -386,7 +403,7 @@ fn main() {
             match (x, y) {
                 (None, None) => rows.get_mut(&name).unwrap()[3] += 1,
                 (Some(x), Some(y)) if x == y => rows.get_mut(&name).unwrap()[2] += 1,
-                (Some(x), Some(y)) => diffs.push(describe(&name, k, x, y)),
+                (Some(x), Some(y)) => diffs.push(describe(&name, k, x, y, tables)),
                 _ => diffs.push(format!("{name} #{k}: compared on one side only")),
             }
         }
@@ -419,8 +436,39 @@ fn runs<'a>(it: impl Iterator<Item = &'a str>) -> Vec<String> {
 }
 
 /// A difference in words, without file names or URLs.
-fn describe(name: &str, k: usize, c: &Svc, r: &Svc) -> String {
+fn describe(name: &str, k: usize, c: &Svc, r: &Svc, tables: &Tables) -> String {
     match (c, r) {
+        (Svc::SpawnBaseline(a), Svc::SpawnBaseline(b)) => {
+            // Per entity number: equal, or the fields that differ by name (sent on one side only, or other values).
+            let fields = |u: &csrs_delta::codec::EntityUpdate| -> BTreeMap<String, csrs_delta::field::Raw> {
+                match u {
+                    csrs_delta::codec::EntityUpdate::Delta { table: Some(id), sent, .. } => {
+                        sent.iter().map(|x| (tables[*id].fields[x.index].name.to_string(), x.raw.clone())).collect()
+                    }
+                    _ => BTreeMap::new(),
+                }
+            };
+            let (mut equal, mut differ, mut one_side) = (0, Vec::new(), 0);
+            for (n, u) in &a.entities {
+                match b.entities.iter().find(|x| x.0 == *n) {
+                    None => one_side += 1,
+                    Some((_, v)) if v == u => equal += 1,
+                    Some((_, v)) => {
+                        let (fa, fb) = (fields(u), fields(v));
+                        let mut names: Vec<String> = fa.keys().chain(fb.keys()).filter(|f| fa.get(*f) != fb.get(*f)).cloned().collect();
+                        names.dedup();
+                        differ.push(format!("{n}: {names:?}"));
+                    }
+                }
+            }
+            one_side += b.entities.iter().filter(|x| !a.entities.iter().any(|y| y.0 == x.0)).count();
+            format!(
+                "SpawnBaseline: {} C, {} Rust entities; equal {equal}; on one side only {one_side}; instanced equal {}; differing (entity: fields) {differ:?}",
+                a.entities.len(),
+                b.entities.len(),
+                a.instanced == b.instanced
+            )
+        }
         (Svc::ResourceList(a), Svc::ResourceList(b)) => {
             let key = |x: &csrs_msg::svc::Resource| (x.kind, x.index);
             let mut by_kind: BTreeMap<u32, [usize; 4]> = BTreeMap::new(); // C only, Rust only, size differs, flags differ

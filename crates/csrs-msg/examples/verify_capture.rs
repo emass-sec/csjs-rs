@@ -360,7 +360,15 @@ fn measure_frame(data: &[u8], m: &Located<Svc>, pe: &snapshot::PacketEntitiesMsg
     let time = s.cl.time as f64;
     let to = cl.frame_entities(cl.frame());
     let old: Vec<Vec<u8>> = pe.delta_from.map(|d| cl.frame_entities(&cl.frames[d as usize & (cl.frames.len() - 1)])).unwrap_or_default();
-    let mut enc = ReGame::new(sd.playernum as i32);
+    // No game encoder: this engine unlinks them at every map spawn (`SV_SpawnServer` calls `Delta_Init` again,
+    // `sv_init.c:941`, after `RegisterEncoders` ran at load), so a server built from this tree sends every entity with all
+    // fields active (S4 6c: C's frames re-encode this way in all but 16 of 950 frames, with ReGameDLL's encoders 506
+    // differ). CSRS_FRAME_ENCODERS=regame measures against ReGameDLL's, as a GoldSrc-like engine would apply them.
+    let mut enc: Box<dyn csrs_delta::Encoder> = if std::env::var("CSRS_FRAME_ENCODERS").as_deref() == Ok("regame") {
+        Box::new(ReGame::new(sd.playernum as i32))
+    } else {
+        Box::new(NoEncoder)
+    };
     let baselines = |n: i32| cl.baselines[n as usize].clone();
     let removed: Vec<i32> = pe.updates.iter().filter(|u| u.1 == EntityUpdate::Removed(2)).map(|u| u.0).collect();
     let removed_fn = |n: i32| removed.contains(&n);
@@ -384,7 +392,7 @@ fn measure_frame(data: &[u8], m: &Located<Svc>, pe: &snapshot::PacketEntitiesMsg
         }
         let Some(idx) = to.iter().position(|s| num(s) == *n) else { continue };
         let player = *n >= 1 && *n <= sd.maxclients as i32;
-        let (_, off) = snapshot::find_best_baseline(t, &mut enc, idx, baselines(*n), &to, player, time).unwrap();
+        let (_, off) = snapshot::find_best_baseline(t, &mut *enc, idx, baselines(*n), &to, player, time).unwrap();
         cx.m.add(if off == baseline.unwrap_or(0) { "new entities: recomputed baseline offset agrees" } else { "new entities: recomputed baseline offset differs" });
     }
     for o in &old {
@@ -398,7 +406,7 @@ fn measure_frame(data: &[u8], m: &Located<Svc>, pe: &snapshot::PacketEntitiesMsg
         let player = n >= 1 && n <= sd.maxclients as i32;
         let et = i32::from_le_bytes(new[0..4].try_into().unwrap());
         let id = codec::entity_table(et, if player { codec::DeltaType::Player } else { codec::DeltaType::Entity });
-        let active = codec::active_fields(t, id, &mut enc, o, new);
+        let active = codec::active_fields(t, id, &mut *enc, o, new);
         let ours: Vec<usize> = t[id].fields.iter().enumerate().filter(|(i, f)| active[*i] && !csrs_delta::field::equal(f, o, new)).map(|(i, _)| i).collect();
         cx.m.add(if ours == captured {
             "entities in both frames: our changed fields equal the server's"
@@ -410,8 +418,45 @@ fn measure_frame(data: &[u8], m: &Located<Svc>, pe: &snapshot::PacketEntitiesMsg
     }
     let mut w = BitWriter::new(1 << 17);
     let from = pe.delta_from.map(|d| (d, &old[..]));
-    snapshot::emit_packet_entities(&mut w, t, &mut enc, from, &to, &sx).unwrap();
-    cx.m.add(if same(w, data, m.start, m.end) { "frames re-encoded from reconstructed values: same bits" } else { "frames re-encoded from reconstructed values: different bits" });
+    snapshot::emit_packet_entities(&mut w, t, &mut *enc, from, &to, &sx).unwrap();
+    // CSRS_EXPLAIN_FRAMES=N: for the first N differing frames, the two lengths and the first differing bit (offsets
+    // and counts only), to tell a value's rounding from the frame's structure.
+    let explain = std::env::var("CSRS_EXPLAIN_FRAMES").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    let ours_bits = w.pos();
+    let ours = masked(&w.clone().finish(), ours_bits);
+    let theirs = bits_of(data, m.start, m.end);
+    let equal = ours_bits == m.end - m.start && ours == theirs;
+    if !equal && explain > 0 {
+        let k = cx.m.0.get("frames re-encoded from reconstructed values: different bits").copied().unwrap_or(0);
+        if k < explain {
+            let first = (0..ours_bits.min(m.end - m.start)).find(|&i| (ours[i / 8] >> (i % 8)) & 1 != (theirs[i / 8] >> (i % 8)) & 1);
+            let kinds: Vec<String> = pe
+                .updates
+                .iter()
+                .map(|(n, u)| match u {
+                    EntityUpdate::Removed(r) => format!("{n}:rm{r}"),
+                    EntityUpdate::Delta { baseline, entity_type, sent, .. } => {
+                        format!("{n}:{}{}{}", sent.len(), if baseline.is_some() { "b" } else { "" }, if entity_type.is_some() { "t" } else { "" })
+                    }
+                })
+                .collect();
+            // The player's fields as sent, by name, and the fields our encoder finds active and changed.
+            if let (Some((_, EntityUpdate::Delta { table: Some(id), sent, .. })), Some(new)) = (pe.updates.iter().find(|u| u.0 == 1), to.iter().find(|s| num(s) == 1)) {
+                let names: Vec<&str> = sent.iter().map(|x| t[*id].fields[x.index].name).collect();
+                let o = old.iter().find(|s| num(s) == 1).cloned().unwrap_or_else(|| baselines(1));
+                let active = codec::active_fields(t, *id, &mut *enc, &o, new);
+                let ours: Vec<&str> = t[*id].fields.iter().enumerate().filter(|(i, f)| active[*i] && !csrs_delta::field::equal(f, &o, new)).map(|(_, f)| f.name).collect();
+                eprintln!("explain player: table {id:?}; sent {names:?}; ours {ours:?}");
+            }
+            eprintln!(
+                "explain frame: delta_from {:?}, captured {} bits, ours {ours_bits}, first difference at bit {first:?}; updates {}",
+                pe.delta_from.is_some(),
+                m.end - m.start,
+                kinds.join(" ")
+            );
+        }
+    }
+    cx.m.add(if equal { "frames re-encoded from reconstructed values: same bits" } else { "frames re-encoded from reconstructed values: different bits" });
 }
 
 /// One client-to-server netchan message, read to the end.

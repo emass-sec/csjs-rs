@@ -819,3 +819,43 @@ Run:
 - `experiments/valgrind/run.sh client_move`.
 
 No web sources were used.
+
+## S4 task 6c, third part (read 2026-12-13)
+
+Xash3D (the fork's `game/engine`, read-only), for the network frame, the C comparison and the probe:
+- `engine/server/sv_game.c`:
+  - `:1298-1317` (`pfnModelIndex`);
+  - `:3882-3889` (`pfnSetValueForKey`, the server info);
+  - `:4206-4213` (`pfnGetCurrentPlayer`);
+  - `:5322-5340` (`SV_LoadProgs`: `Delta_Init`, then `pfnRegisterEncoders`, at `:5335-5338`).
+- `engine/server/sv_init.c`: `:729-752` (`SV_InitGame`, `SV_LoadProgs` at `:741`), `:932-941` (`SV_SpawnServer`,
+  `Delta_Init` again at `:941`).
+- `engine/server/sv_frame.c:811-896` (`SV_SendClientMessages`, `sv.current_client`).
+- `engine/server/sv_client.c`: `:24` (`CHALLENGE_WINDOW_SECONDS`), `:75-147` (`SV_GetChallenge`,
+  `SV_CreateChallenge`, `SV_ValidateChallenge`: the current and the previous window), `:211`
+  (`SV_RejectConnection`), `:250-257` (`SV_CheckChallenge`), `:1586` (`fullserverinfo`).
+- `engine/common/net_encode.c`: `:466-503` (`Delta_FindStructByEncoder`, `Delta_CustomEncode`), `:887`
+  (`Delta_Init`), `:965-974` (`Delta_Shutdown` clears `userCallback`), `:1890-1927` (`MSG_WriteDeltaEntity`'s custom
+  encode), `:2100-2118` (`Delta_AddEncoder`), `:2120-2135` (`Delta_FindField`), `:2184-2191`
+  (`Delta_UnsetFieldByIndex`).
+- `engine/common/cvar.c:138` (`Cvar_UpdateInfo`); `engine/common/common.h:133` (`MAX_SERVERINFO_STRING`).
+- `engine/client/cl_main.c`: `:53` (`cl_test_bandwidth`, default 1), `:3325-3346` (`CL_RegisterResources`' buffer
+  sent with `Netchan_CreateFragments` and `Netchan_FragSend`).
+
+ReGameDLL (the fork's copy, `game/cs16-client/3rdparty/ReGameDLL_CS/regamedll/`, read-only):
+`dlls/client.cpp`: `:106-130` (the three alias tables), `:3829` (the `pmove` server info key), `:4953-4961`
+(`Entity_FieldInit`), `:5012-5016` (`Player_FieldInit`), `:5020-5056` (`Player_Encode`, which unsets the entity
+table's indices).
+
+Repo inputs: as in the second part. C engine for the comparison session: `target/refs/engine-sse2/xash`
+(`scripts/build-ref.sh`) in the existing `csjs-public-server` image.
+
+Run:
+- `scripts/gamedll-m1.sh`, which now includes `client_net` under both fills;
+- `e2e/s4/library-probe.sh` (Rust: `s6c-lib1` to `s6c-lib8`; C: `s6c-c1`), with S3's three `verify_capture`
+  examples and `signon_compare --rust-capture`;
+- callgrind (`csrs-valgrind` image) on `client_net`, 150 and 400 frames;
+- the workspace tests, Clippy, `scripts/wasm-check.sh`, `experiments/synth-run`, hygiene;
+- Miri (x86-64 and i686, Stacked and Tree Borrows); `experiments/valgrind/run.sh client_net`.
+
+No web sources were used.

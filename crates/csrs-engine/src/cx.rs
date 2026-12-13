@@ -160,6 +160,13 @@ macro_rules! query_impl {
                 // `result[MAX_QPATH]`: at most 63 bytes, which a 33-byte key never reaches.
                 format!("ID_{}", String::from_utf8_lossy(&key[..n]))
             }
+            fn current_client(&self) -> Option<ClientId> {
+                self.e.current_client
+            }
+            fn view_entity(&self, c: ClientId) -> Option<EntityId> {
+                let v = self.e.clients.get(usize::from(c.0))?.net.view_entity?;
+                self.e.in_use(v).then(|| self.e.id_of(v))
+            }
             fn local_weapons(&self, c: ClientId) -> bool {
                 self.e.clients.get(usize::from(c.0)).is_some_and(|cl| cl.net.local_weapons)
             }
@@ -175,6 +182,12 @@ macro_rules! query_impl {
             }
             fn cvar(&self, name: &str) -> Option<CvarView> {
                 self.e.cvars.find(name).map(|v| CvarView { string: v.string.clone(), value: v.value, flags: v.flags })
+            }
+            fn cvar_generation(&self) -> u64 {
+                self.e.cvars.generation()
+            }
+            fn server_info(&self) -> String {
+                self.e.cvars.serverinfo()
             }
             fn decal_index(&self, name: &str) -> Option<u16> {
                 // `pfnDecalIndex` (`sv_game.c:2432-2444`): a case-insensitive search from index 1.
@@ -566,6 +579,9 @@ impl<S: EntityStore> Context for Cx<'_, S> {
         self.cvar_set(name, &crate::cvar::format_value(value));
     }
 
+    fn set_server_info(&mut self, key: &str, value: &str) -> bool {
+        self.e.cvars.set_serverinfo_key(key, value)
+    }
     fn set_client_key_value(&mut self, c: ClientId, key: &str, value: &str) {
         // `pfnSetClientKeyValue` (`sv_game.c:3897-3918`): only a connected client, only a real change; the
         // userinfo then goes to everyone at the next frame.

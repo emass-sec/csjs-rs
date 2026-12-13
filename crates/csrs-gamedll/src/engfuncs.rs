@@ -448,7 +448,7 @@ unsafe extern "C" fn DecalIndex(m: *const c_char) -> c_int {
     let name = unsafe { text(44, m) };
     typed_r(44, None, name.clone(), -1, |r| r.to_string(), || {
         let Some(name) = name else { return -1 };
-        with_cx(44, -1, |cx| cx.decal_index(&name).map_or(-1, c_int::from))
+        active::with_query!(44, -1, |cx| cx.decal_index(&name).map_or(-1, c_int::from))
     })
 }
 
@@ -588,7 +588,7 @@ pub(crate) fn sync_cvar(link: &mut CvarLink, string: &str, value: f32) {
 
 /// After the game set a cvar through the engine: its struct updated at once.
 fn after_set(slot: usize, name: &str) {
-    let Some(v) = with_cx(slot, None, |cx| cx.cvar(name)) else { return };
+    let Some(v) = active::with_query!(slot, None, |cx| cx.cvar(name)) else { return };
     adapter::with(|a| {
         if let Some(l) = a.cvar(name) {
             sync_cvar(l, &v.string, v.value);
@@ -654,7 +654,7 @@ unsafe extern "C" fn CVarGetFloat(szVarName: *const c_char) -> f32 {
     // SAFETY: a C string from the game.
     let name = unsafe { text(57, szVarName) };
     typed_r(57, None, name.clone(), 0.0, |v| num(*v), || match name {
-        Some(n) => with_cx(57, 0.0, |cx| cx.cvar_float(&n)),
+        Some(n) => active::with_query!(57, 0.0, |cx| cx.cvar_float(&n)),
         None => 0.0,
     })
 }
@@ -665,7 +665,7 @@ unsafe extern "C" fn CVarGetString(szVarName: *const c_char) -> *const c_char {
     let name = unsafe { text(58, szVarName) };
     typed_r(58, None, name.clone(), c"".as_ptr(), |p| shown(*p), || {
         let Some(name) = name else { return c"".as_ptr() };
-        let Some(v) = with_cx(58, None, |cx| cx.cvar(&name)) else { return c"".as_ptr() };
+        let Some(v) = active::with_query!(58, None, |cx| cx.cvar(&name)) else { return c"".as_ptr() };
         adapter::with(|a| {
             if let Some(l) = a.cvar(&name) {
                 sync_cvar(l, &v.string, v.value);
@@ -732,7 +732,7 @@ fn cvar_pointer(name: Option<String>) -> *mut Cvar {
         if let Some(p) = adapter::with(|a| a.cvar(&name).map(|l| l.ptr)).flatten() {
             return p;
         }
-        let Some(v) = with_cx(116, None, |cx| cx.cvar(&name)) else { return ptr::null_mut() };
+        let Some(v) = active::with_query!(116, None, |cx| cx.cvar(&name)) else { return ptr::null_mut() };
         adapter::with(|a| {
             let own = CBox::<Cvar>::zeroed();
             let c_name = CText::new(&name);
@@ -1082,7 +1082,7 @@ unsafe extern "C" fn RandomFloat(flLow: f32, flHigh: f32) -> f32 {
 
 /// `pfnTime`: `(float)sv.time`, the time the engine shows the game.
 unsafe extern "C" fn Time() -> f32 {
-    typed(93, None, None, 0.0, || with_cx(93, 0.0, |cx| cx.time() as f32))
+    typed(93, None, None, 0.0, || active::with_query!(93, 0.0, |cx| cx.time() as f32))
 }
 
 /// Lends a game file to C: the bytes and a NUL (`COM_LoadFileForMe`, `common/common.c:595-613`); `*len` is 0 for a
@@ -1229,7 +1229,7 @@ unsafe extern "C" fn GetPhysicsKeyValue(pClient: *const Edict, key: *const c_cha
     let key = unsafe { text(119, key) };
     typed(119, tag(pClient as *mut Edict), key.clone(), c"".as_ptr(), || {
         let (Some(c), Some(key)) = (client_of_edict(pClient), key) else { return c"".as_ptr() };
-        let Some(info) = active::with_cx(119, None, |cx| Some(cx.physinfo(c))) else { return c"".as_ptr() };
+        let Some(info) = active::with_query!(119, None, |cx| Some(cx.physinfo(c))) else { return c"".as_ptr() };
         let value = adapter::info_get(&info, &key);
         if report::logging() {
             report::fact("r.r", value.clone());
@@ -1265,7 +1265,7 @@ unsafe extern "C" fn SetPhysicsKeyValue(pClient: *const Edict, key: *const c_cha
 unsafe extern "C" fn GetPhysicsInfoString(pClient: *const Edict) -> *const c_char {
     typed(121, tag(pClient as *mut Edict), None, c"".as_ptr(), || {
         let Some(c) = client_of_edict(pClient) else { return c"".as_ptr() };
-        let Some(info) = active::with_cx(121, None, |cx| Some(cx.physinfo(c))) else { return c"".as_ptr() };
+        let Some(info) = active::with_query!(121, None, |cx| Some(cx.physinfo(c))) else { return c"".as_ptr() };
         if report::logging() {
             report::fact("r.r", info.clone());
         }
@@ -1302,7 +1302,7 @@ unsafe extern "C" fn SetClientMaxspeed(pEdict: *const Edict, fNewMaxspeed: f32) 
 unsafe extern "C" fn GetPlayerUserId(e: *mut Edict) -> c_int {
     typed_r(113, tag(e), None, -1, |r| r.to_string(), || {
         let Some(c) = client_of_edict(e) else { return -1 };
-        active::with_cx(113, -1, |cx| cx.user_id(c).unwrap_or(-1))
+        active::with_query!(113, -1, |cx| cx.user_id(c).unwrap_or(-1))
     })
 }
 
@@ -1311,7 +1311,7 @@ unsafe extern "C" fn GetPlayerUserId(e: *mut Edict) -> c_int {
 unsafe extern "C" fn GetPlayerAuthId(e: *mut Edict) -> *const c_char {
     typed(143, tag(e), None, c"".as_ptr(), || {
         let Some(c) = client_of_edict(e) else { return c"".as_ptr() };
-        let id = active::with_cx(143, String::new(), |cx| cx.auth_id(c));
+        let id = active::with_query!(143, String::new(), |cx| cx.auth_id(c));
         if report::logging() {
             report::fact("r.r", id.clone());
         }
@@ -1337,8 +1337,115 @@ unsafe extern "C" fn GetPlayerWONId(e: *mut Edict) -> c_uint {
 unsafe extern "C" fn CanSkipPlayer(player: *const Edict) -> c_int {
     typed_r(131, tag(player), None, 0, |r| r.to_string(), || {
         let Some(c) = client_of_edict(player) else { return 0 };
-        with_cx(131, false, |cx| cx.local_weapons(c)).into()
+        active::with_query!(131, false, |cx| cx.local_weapons(c)).into()
     })
+}
+
+/// `pfnSetFatPVS` / `pfnSetFatPAS` (`sv_game.c:4223-4260`): the engine's fat set around `org` (all visible for a
+/// null `org`, as C's `fullvis`) written into the adapter's static buffer for that kind, which is returned; the set
+/// is kept beside it for `pfnCheckVisibility`. Read-only: answered during the network frame.
+fn set_fat(slot: usize, org: *const f32, kind: csrs_game::SetKind) -> *mut u8 {
+    // SAFETY: a vector from the game.
+    let o = unsafe { vec3(org) };
+    let k = usize::from(kind == csrs_game::SetKind::Pas);
+    let buf = adapter::with(|a| if k == 0 { a.fat_pvs.as_ptr() } else { a.fat_pas.as_ptr() }).unwrap_or(ptr::null_mut());
+    typed(slot, None, None, buf.cast::<u8>(), || {
+        let Some(mut set) = active::with_query!(slot, None, |q| Some(q.fat_set(o.unwrap_or_default(), kind))) else {
+            return buf.cast::<u8>();
+        };
+        if o.is_none() {
+            set.0.fill(0xFF);
+        }
+        let n = set.0.len().min(adapter::FAT_BYTES);
+        if report::logging() {
+            report::fact("a.org", o.map_or_else(|| "null".into(), report::vec3));
+            report::fact("r.bytes", n.to_string());
+        }
+        adapter::with(|a| {
+            // SAFETY: the adapter's own buffer, from its raw allocation; C reads it only after this returns.
+            unsafe { ptr::copy_nonoverlapping(set.0.as_ptr(), buf.cast::<u8>(), n) };
+            a.fat_sets[k] = Some(set);
+        });
+        buf.cast::<u8>()
+    })
+}
+
+unsafe extern "C" fn SetFatPVS(org: *const f32) -> *mut u8 {
+    set_fat(124, org, csrs_game::SetKind::Pvs)
+}
+
+unsafe extern "C" fn SetFatPAS(org: *const f32) -> *mut u8 {
+    set_fat(125, org, csrs_game::SetKind::Pas)
+}
+
+/// `pfnCheckVisibility` (`sv_game.c:4297-4350`): 0 for an invalid edict, 1 for no set; otherwise the engine's
+/// test against the set the pointer names. The game passes back the buffers `SetFatPVS`/`SetFatPAS` returned; any
+/// other pointer is read as a set of the same length (reported as partial).
+unsafe extern "C" fn CheckVisibility(ent: *const Edict, pset: *mut u8) -> c_int {
+    typed_r(126, tag(ent), None, 0, |r| r.to_string(), || {
+        let Some(id) = entity(126, ent) else { return 0 };
+        if pset.is_null() {
+            return 1;
+        }
+        let ours = adapter::with(|a| {
+            if ptr::eq(pset, a.fat_pvs.as_ptr().cast::<u8>()) {
+                Some(0)
+            } else if ptr::eq(pset, a.fat_pas.as_ptr().cast::<u8>()) {
+                Some(1)
+            } else {
+                None
+            }
+        })
+        .flatten();
+        let set = match ours {
+            Some(k) => adapter::with(|a| a.fat_sets[k].take()).flatten(),
+            None => {
+                report::partial(126, "a set that is not one of SetFatPVS/SetFatPAS's buffers: read as one");
+                let n = adapter::with(|a| a.fat_sets[0].as_ref().map_or(0, |s| s.0.len())).unwrap_or(0);
+                // SAFETY: the game's set, at least as long as the map's sets (C reads it the same way).
+                Some(csrs_game::VisSet(unsafe { core::slice::from_raw_parts(pset, n) }.to_vec()))
+            }
+        };
+        let v = active::with_query!(126, 0, |q| match q.check_visibility(id, set.as_ref()) {
+            csrs_game::Visibility::Hidden => 0,
+            csrs_game::Visibility::Leaf => 1,
+            csrs_game::Visibility::Headnode => 2,
+        });
+        if let Some(k) = ours {
+            adapter::with(|a| a.fat_sets[k] = set);
+        }
+        v
+    })
+}
+
+/// `pfnModelIndex` (`sv_game.c:1298-1317`): 0 for a null or empty name; otherwise one leading `\\` or `/` dropped,
+/// cut to `MAX_QPATH - 1` bytes, backslashes made slashes (`COM_FixSlashes`), and the precached index found without
+/// case; 0 (and C's error line) when it is not precached. Read-only.
+unsafe extern "C" fn ModelIndex(m: *const c_char) -> c_int {
+    // SAFETY: a C string from the game.
+    let name = unsafe { text(3, m) };
+    typed_r(3, None, name.clone(), 0, |r| r.to_string(), || {
+        let Some(n) = name.as_deref().filter(|n| !n.is_empty()) else { return 0 };
+        let n = n.strip_prefix(['\\', '/']).unwrap_or(n);
+        let mut cut = n.len().min(63);
+        while !n.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let fixed = n[..cut].replace('\\', "/");
+        let i = active::with_query!(3, None, |q| q.model_index(&fixed));
+        match i {
+            Some(i) => c_int::from(i.0),
+            None => {
+                report::note(format!("Cannot get index for model {fixed}: not precached"));
+                0
+            }
+        }
+    })
+}
+
+/// `pfnGetCurrentPlayer` (`sv_game.c`): the 0-based slot of `sv.current_client`, -1 for none. Read-only.
+unsafe extern "C" fn GetCurrentPlayer() -> c_int {
+    typed_r(130, None, None, -1, |r| r.to_string(), || active::with_query!(130, -1, |q| q.current_client().map_or(-1, |c| c_int::from(c.0))))
 }
 
 /// A 1-based player number as a client slot (`iReceiver - 1` in C), if in range.
@@ -1351,7 +1458,7 @@ fn player_number(n: c_int) -> Option<ClientId> {
 unsafe extern "C" fn Voice_GetClientListening(iReceiver: c_int, iSender: c_int) -> c_int {
     counted(141, 0, || {
         let (Some(r), Some(s)) = (player_number(iReceiver), player_number(iSender)) else { return 0 };
-        active::with_cx(141, false, |cx| cx.voice_listening(r, s)).into()
+        active::with_query!(141, false, |cx| cx.voice_listening(r, s)).into()
     })
 }
 
@@ -1424,25 +1531,24 @@ unsafe extern "C" fn SetKeyValue(infobuffer: *mut c_char, key: *mut c_char, valu
         if report::logging() {
             report::fact("a.buf", buf_text());
         }
-        let done = adapter::with(|a| {
-            if infobuffer == a.localinfo.ptr() {
-                Some(a.localinfo.set(&k, &v))
-            } else if infobuffer == a.serverinfo.ptr() {
-                Some(a.serverinfo.set(&k, &v))
-            } else {
-                None
-            }
-        })
-        .flatten();
+        let server = adapter::with(|a| infobuffer == a.serverinfo.ptr()).unwrap_or(false);
+        let done = if server {
+            // The engine keeps `svs.serverinfo` (it goes out at sign-on); the library's buffer then mirrors it, so
+            // `InfoKeyValue` reads back what the engine holds.
+            let set = with_cx(108, None, |cx| Some((cx.set_server_info(&k, &v), cx.server_info())));
+            set.map(|(ok, text)| {
+                adapter::with(|a| a.serverinfo.replace(&text));
+                ok
+            })
+        } else {
+            adapter::with(|a| (infobuffer == a.localinfo.ptr()).then(|| a.localinfo.set(&k, &v))).flatten()
+        };
         if report::logging() {
             report::fact("r.buf", buf_text());
         }
         match done {
             None => report::bad_arg(108, "an info buffer that is neither localinfo nor serverinfo"),
             Some(false) => report::note(format!("SetKeyValue: \"{k}\" refused or did not fit")),
-            Some(true) if infobuffer == adapter::with(|a| a.serverinfo.ptr()).unwrap_or(ptr::null_mut()) => {
-                report::partial(108, "serverinfo is kept in the adapter, not forwarded to the engine's serverinfo yet");
-            }
             Some(true) => {}
         }
     })
@@ -1705,7 +1811,7 @@ unsafe fn zero_n<T>(p: *mut T, n: usize) {
 
 /// An edict as the reference log writes it (`csrs-spy`'s `eref`): `index.serial:classname`, `index.serial` with no
 /// class name, `index.serial!free` for a free slot, `null` for null; anything else is not a record of the block.
-fn edict_text(cx: &active::DynCx, p: *const Edict) -> String {
+fn edict_text<Q: csrs_game::Query<Store = crate::store::CEdictStore> + ?Sized>(cx: &Q, p: *const Edict) -> String {
     if p.is_null() {
         return "null".into();
     }
@@ -1728,7 +1834,7 @@ fn edict_text(cx: &active::DynCx, p: *const Edict) -> String {
 unsafe extern "C" fn ModelFrames(modelIndex: c_int) -> c_int {
     typed_r(4, None, Some(modelIndex.to_string()), 1, |r| r.to_string(), || {
         let Ok(index) = u16::try_from(modelIndex) else { return 1 };
-        with_cx(4, 1, |cx| cx.model(csrs_game::ModelIndex(index)).map_or(1, |m| m.frames))
+        active::with_query!(4, 1, |cx| cx.model(csrs_game::ModelIndex(index)).map_or(1, |m| m.frames))
     })
 }
 
@@ -1749,7 +1855,7 @@ unsafe extern "C" fn FindEntityInSphere(pStartEdict: *mut Edict, org: *const f32
         };
         let r = region::current();
         let after = if pStartEdict.is_null() { None } else { r.index_of(pStartEdict).filter(|&i| r.is_valid(i)).and_then(|_| r.id_of(pStartEdict)) };
-        let found = with_cx(16, None, |cx| {
+        let found = active::with_query!(16, None, |cx| {
             if report::logging() {
                 report::fact("a.start", edict_text(cx, pStartEdict));
                 report::fact("a.org", report::vec3(o));
@@ -1783,7 +1889,7 @@ unsafe extern "C" fn FindEntityByString(pEdictStartSearchAfter: *mut Edict, pszF
             return world;
         };
         let value = value.unwrap_or_default();
-        let found = with_cx(14, None, |cx| {
+        let found = active::with_query!(14, None, |cx| {
             if report::logging() {
                 report::fact("a.start", edict_text(cx, pEdictStartSearchAfter));
                 report::fact("a.field", lossy(&field));
@@ -1809,7 +1915,7 @@ unsafe extern "C" fn FindEntityByString(pEdictStartSearchAfter: *mut Edict, pszF
         };
         let p = found.map_or(world, |id| region::current().ptr(usize::from(id.index())));
         if report::logging() {
-            let text = with_cx(14, String::new(), |cx| edict_text(cx, p));
+            let text = active::with_query!(14, String::new(), |cx| edict_text(cx, p));
             report::set_result(open(), text);
         }
         p
@@ -1910,13 +2016,20 @@ unsafe extern "C" fn GetModelPtr(pEdict: *mut Edict) -> *mut c_void {
                 report::fact("a.model", cx.string(rec.model()).into_owned());
             }
             let m = cx.model(mi).filter(|m| m.kind == csrs_game::ModelKind::Studio)?;
-            let path = m.path.to_owned();
-            // The bytes are read once per model and process; the engine already accepted the file as a studio model.
-            let data = cx.load_file(&path).and_then(|b| studio_extradata(&b).map(<[u8]>::to_vec));
-            Some((path, data))
+            Some(m.path.to_owned())
         });
+        // The bytes are read once per model and process, on the first call that names it (the engine already accepted
+        // the file as a studio model); later calls find the block. `CBasePlayer::SetAnimation` asks on every
+        // `PostThink`, so a read per call cost a quarter of a frame (S4 6c, client_net).
         let p = match path {
-            Some((path, data)) => adapter::with(|a| a.heap.mem.studio(&path, || data)).unwrap_or(ptr::null_mut()),
+            Some(path) => match adapter::with(|a| a.heap.mem.studio_cached(&path)).flatten() {
+                Some(p) => p,
+                None => {
+                    report::studio_read();
+                    let data = with_cx(74, None, |cx| cx.load_file(&path).and_then(|b| studio_extradata(&b).map(<[u8]>::to_vec)));
+                    adapter::with(|a| a.heap.mem.studio(&path, || data)).unwrap_or(ptr::null_mut())
+                }
+            },
             None => ptr::null_mut(),
         };
         if report::logging() {
@@ -2241,7 +2354,7 @@ pub(crate) fn build() -> (CBox<EngineFuncs>, [bool; SLOTS]) {
 
 table! {
     0 pfnPrecacheModel = PrecacheModel, 1 pfnPrecacheSound = PrecacheSound, 2 pfnSetModel = SetModel,
-    3 pfnModelIndex, 4 pfnModelFrames = ModelFrames, 5 pfnSetSize = SetSize, 6 pfnChangeLevel, 7 pfnGetSpawnParms,
+    3 pfnModelIndex = ModelIndex, 4 pfnModelFrames = ModelFrames, 5 pfnSetSize = SetSize, 6 pfnChangeLevel, 7 pfnGetSpawnParms,
     8 pfnSaveSpawnParms, 9 pfnVecToYaw = VecToYaw, 10 pfnVecToAngles = VecToAngles, 11 pfnMoveToOrigin, 12 pfnChangeYaw, 13 pfnChangePitch,
     14 pfnFindEntityByString = FindEntityByString, 15 pfnGetEntityIllum, 16 pfnFindEntityInSphere = FindEntityInSphere, 17 pfnFindClientInPVS = FindClientInPVS,
     18 pfnEntitiesInPVS, 19 pfnMakeVectors = MakeVectors, 20 pfnAngleVectors = AngleVectors,
@@ -2276,9 +2389,9 @@ table! {
     115 pfnIsDedicatedServer = IsDedicatedServer, 116 pfnCVarGetPointer = CVarGetPointer, 117 pfnGetPlayerWONId = GetPlayerWONId,
     118 pfnInfo_RemoveKey, 119 pfnGetPhysicsKeyValue = GetPhysicsKeyValue, 120 pfnSetPhysicsKeyValue = SetPhysicsKeyValue,
     121 pfnGetPhysicsInfoString = GetPhysicsInfoString,
-    122 pfnPrecacheEvent = PrecacheEvent, 123 pfnPlaybackEvent, 124 pfnSetFatPVS, 125 pfnSetFatPAS,
-    126 pfnCheckVisibility, 127 pfnDeltaSetField, 128 pfnDeltaUnsetField, 129 pfnDeltaAddEncoder = DeltaAddEncoder,
-    130 pfnGetCurrentPlayer, 131 pfnCanSkipPlayer = CanSkipPlayer, 132 pfnDeltaFindField, 133 pfnDeltaSetFieldByIndex,
+    122 pfnPrecacheEvent = PrecacheEvent, 123 pfnPlaybackEvent, 124 pfnSetFatPVS = SetFatPVS, 125 pfnSetFatPAS = SetFatPAS,
+    126 pfnCheckVisibility = CheckVisibility, 127 pfnDeltaSetField, 128 pfnDeltaUnsetField, 129 pfnDeltaAddEncoder = DeltaAddEncoder,
+    130 pfnGetCurrentPlayer = GetCurrentPlayer, 131 pfnCanSkipPlayer = CanSkipPlayer, 132 pfnDeltaFindField, 133 pfnDeltaSetFieldByIndex,
     134 pfnDeltaUnsetFieldByIndex, 135 pfnSetGroupMask, 136 pfnCreateInstancedBaseline, 137 pfnCvar_DirectSet,
     138 pfnForceUnmodified = ForceUnmodified, 139 pfnGetPlayerStats = GetPlayerStats, 140 pfnAddServerCommand = AddServerCommand,
     141 pfnVoice_GetClientListening = Voice_GetClientListening, 142 pfnVoice_SetClientListening = Voice_SetClientListening, 143 pfnGetPlayerAuthId = GetPlayerAuthId, 144 pfnSequenceGet,

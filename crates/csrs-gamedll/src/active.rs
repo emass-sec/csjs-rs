@@ -15,11 +15,15 @@
 //!   refused, unless the closure republished its own `&mut` with [`with_active`] for a nested call into C. So every
 //!   `&mut` made here is a child of the one below it on the stack, at any depth.
 //! - [`nothing_lent`] calls into C with nothing published (`GameShutdown`, the library's load-time calls).
+//! - [`with_query_lent`] calls into C during the network frame (`AddToFullPack` and the other network events,
+//!   `docs/game-interface.md` 18.8) with the engine's read-only [`Query`] published instead of a context. The
+//!   read-only trampolines answer from either through [`with_query!`]; every other slot finds no context and is
+//!   refused, so the network frame cannot change the simulation, as the native interface promises.
 
 use core::ptr::NonNull;
 use std::cell::Cell;
 
-use csrs_game::Context;
+use csrs_game::{Context, Query};
 
 use crate::report;
 use crate::store::CEdictStore;
@@ -31,6 +35,59 @@ thread_local! {
     /// The published context, its lifetime erased; `None` outside calls into C, and while a trampoline uses it.
     static ACTIVE: Cell<Option<NonNull<DynCx>>> = const { Cell::new(None) };
 }
+
+/// The query type the trampolines see during the network frame.
+pub(crate) type DynQuery = dyn Query<Store = CEdictStore>;
+
+thread_local! {
+    /// The published query (network frame only), as [`ACTIVE`] for the context.
+    static QUERY: Cell<Option<NonNull<DynQuery>>> = const { Cell::new(None) };
+}
+
+struct RestoreQuery(Option<NonNull<DynQuery>>);
+
+impl Drop for RestoreQuery {
+    fn drop(&mut self) {
+        QUERY.set(self.0);
+    }
+}
+
+/// Runs `f` (a network-frame call into C) with `q` lent to the read-only trampolines and no context lent.
+pub(crate) fn with_query_lent<'a, R>(q: &'a mut (dyn Query<Store = CEdictStore> + 'a), f: impl FnOnce() -> R) -> R {
+    let p: NonNull<dyn Query<Store = CEdictStore> + 'a> = NonNull::from(q);
+    // SAFETY: as in `with_active`: only the lifetime bound changes; used through `try_query` while `f` runs, and
+    // removed on every exit.
+    let p: NonNull<DynQuery> = unsafe { core::mem::transmute::<NonNull<dyn Query<Store = CEdictStore> + 'a>, NonNull<DynQuery>>(p) };
+    let _restore = RestoreQuery(QUERY.replace(Some(p)));
+    nothing_lent(f)
+}
+
+/// As [`try_cx`], for the lent query.
+pub(crate) fn try_query<R>(f: impl FnOnce(&mut DynQuery) -> R) -> Option<R> {
+    let p = QUERY.take()?;
+    let _restore = RestoreQuery(Some(p));
+    // SAFETY: as in `try_cx`: published by `with_query_lent` from a `&mut` whose owner is suspended in the call into
+    // C, and taken out of the cell while this `&mut` lives.
+    let q = unsafe { &mut *p.as_ptr() };
+    Some(f(q))
+}
+
+/// A read-only trampoline's engine access: the lent context if there is one, else the network frame's query, else
+/// `refused` (counted). The body only uses [`Query`] methods; it is expanded once for each source (no trait
+/// upcasting at this crate's MSRV), so it must borrow, not move, what it captures.
+macro_rules! with_query {
+    ($slot:expr, $refused:expr, |$q:ident| $body:expr) => {{
+        if let Some(r) = $crate::active::try_cx(|$q| $body) {
+            r
+        } else if let Some(r) = $crate::active::try_query(|$q| $body) {
+            r
+        } else {
+            $crate::report::refused($slot);
+            $refused
+        }
+    }};
+}
+pub(crate) use with_query;
 
 /// Restores a value on drop.
 struct Restore(Option<NonNull<DynCx>>);

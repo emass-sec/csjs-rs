@@ -1,8 +1,9 @@
 # STATUS (resume point)
 
 Updated: 2026-12-13, session 25 (**6b-R accepted (D27) and integrated; browser join rerun and passing; task 6c
-parts 1 and 2 done on branch `s4/task-6c`: the carried 6c criteria for the game library, and a client moving through
-the library's own `PM_Move`, bit for bit with the Rust port; M2 not yet**). **S4 in progress
+parts 1 to 3 done on branch `s4/task-6c`: the carried 6c criteria for the game library, a client moving through the
+library's own `PM_Move`, and the network frame from the library, joined over WebSocket and compared with C; M2 done
+except the browser join, blocked by host memory**). **S4 in progress
 (D20, D21, D23, D26, D27).** `stage/s4` is at `4be0b05` (fast-forward from `3574a75`). S3 accepted and closed;
 `stage/s3` merged into `main` (fast-forward, `13ef58e`). S1 and S2 were closed and merged earlier (D18). Nothing
 pushed.
@@ -49,13 +50,34 @@ blocked browser join first; details in `docs/s4-results.md` 6c):
   - **`tests/client_move.rs`:** a client joins `de_dust2`, picks a team and class, spawns, and moves. Over 1,050
     commands the library's `PM_Move` and the Rust port give **0 differences with the SSE2 build** (D14's strict
     reference). The x87 build gives 162, its documented rounding, reported as a diagnostic.
-- **Browser rerun still blocked:** Windows free commit was 1,097 MB (VM page cache about 13.7 GB) against the 8,000
-  MB guard. Not forced. Freeing it (`wsl --shutdown`, or dropping the VM's page cache as root) is your call.
-- **Next action:** M2 continues with the snapshot callbacks (`CreateBaseline`, `SetupVisibility` with `SetFatPVS`/
-  `SetFatPAS`, `AddToFullPack` with `CheckVisibility`, `UpdateClientData`, `GetWeaponData`) mapped onto the existing
-  network events (`game-interface.md` 18.8), a library mode for `csrs-server`, the browser join with ReGameDLL, the
-  capture through the S3 verifiers, and the snapshot comparison against a C session. Stop at the 6c review
-  checkpoint (M2).
+- **Task 6c, third part (`docs/s4-results.md` 6c-10 to 6c-14), all verified by runs:**
+  - **the snapshot callbacks** (`CreateBaseline`, `SetupVisibility` with `SetFatPVS`/`SetFatPAS`, `AddToFullPack`
+    with `CheckVisibility`, `UpdateClientData`, `GetWeaponData`) on the network events, with only the engine's
+    read-only query lent; `GetCurrentPlayer`, `ModelIndex`: **94 of 159** slots. `tests/client_net.rs`: S3's client
+    joins, picks a team, walks; every frame applied, every entity at the server's origin within the wire's step;
+  - **a walking frame took 16.5 ms, now 0.13 ms:** `GetModelPtr` read the model file at every call (a 6c-1 defect),
+    and the cvar mirrors were copied before every call into the library; both fixed, with a regression check;
+  - **`csrs-server --game library`** and `e2e/s4/library-probe.sh` (WebSocket, through the capture proxy, `SERVER=c`
+    for the same session against C). **All three S3 verifiers pass with no mismatches**, on the Rust and the C
+    capture, after three probe fixes that make it behave like the real client (the bandwidth test on, an immediate
+    resend after it, the consistency answer as fragments);
+  - **found against C: this Xash tree never runs the game's delta encoders during play.** `SV_SpawnServer` calls
+    `Delta_Init` again and clears what `RegisterEncoders` linked at load. Measured (C frames re-encode with no
+    encoder: 16 of 950 differ, with ReGameDLL's 506). **The engine now does the same** (for your review: parity
+    with C; reversible, the port stays);
+  - `svs.serverinfo` is one info string as in C, so ReGameDLL's `pmove` key reaches `fullserverinfo`;
+  - **the sign-on equals C's** message for message, **baselines included** (every entity, every field); the one
+    difference is `RoundTime`, the round clock at join (timing). Frames during play are not compared one by one
+    (wall-clock driven); every frame is checked strictly on both sides instead.
+- **Checks (6c-14):** `gamedll-m1.sh` (now with `client_net`), 436 workspace tests (one race-like failure of
+  `csrs-capture`'s proxy test under load, then 3/3 and a clean full rerun; recorded), Clippy, wasm check, three
+  targets equal and identical to `2f63129`, hygiene, Miri (x86-64 and i686, both models), Valgrind (`client_net`:
+  only the library's 5 known contexts; 28 retained blocks, none per frame).
+- **Browser join with ReGameDLL still blocked:** Windows free commit 2,409 MB against the 8,000 MB guard (VM 15,106
+  MB available). Not forced. Freeing it (`wsl --shutdown`, or dropping the VM's page cache as root) is your call.
+- **Next action:** this is the 6c review checkpoint (M2). Open for review: the encoder unlink (6c-13). Left for M2:
+  the browser join with ReGameDLL once host memory allows (needs the browser script's library mode, which mirrors
+  `library-probe.sh`), and the browser capture through the sign-on verifier.
 
 Session 24 (you accepted the 6b review, D24 with modifications, UA/D25, and asked for task 6b-R; details in
 `docs/s4-results.md` 6b-R, the design in `docs/game-interface.md` section 20):

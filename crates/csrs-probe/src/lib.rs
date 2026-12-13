@@ -115,7 +115,9 @@ impl Probe {
                 ident: "\\d\\5\\v\\0.21\\b\\0\\o\\linux\\a\\i386\\uuid\\0123456789abcdef0123456789abcdef".into(),
                 qport: 27005,
                 userinfo: userinfo.into(),
-                test_bandwidth: false,
+                // `cl_test_bandwidth 1`, the real client's default (`cl_main.c:53`), so a capture of the probe reads as the browser's does
+                // to S3's sign-on verifier (S4 6c: off, the verifier expected a `bandwidth` the probe never sent).
+                test_bandwidth: true,
                 require_challenge_echo: false,
             }),
             chan: None,
@@ -183,6 +185,12 @@ impl Probe {
         ch.transmit(unreliable, unreliable.len() * 8, BlockSizes { frag: 1400, split: 0, unreliable: 1400 })
     }
 
+    /// Queues a string command for the next packet's reliable part, as the client's console sends one
+    /// (`cmd jointeam 2`); for scripted sessions.
+    pub fn queue_command(&mut self, s: &str) {
+        self.reliable.push(s.to_owned());
+    }
+
     /// The first datagrams (`getchallenge`).
     pub fn start(&mut self) -> Vec<Vec<u8>> {
         let outs = self.signon.start(&mut self.rng);
@@ -197,6 +205,11 @@ impl Probe {
 
     pub fn state(&self) -> &State {
         &self.signon.state
+    }
+
+    /// When the handshake's next resend is due ([`Probe::resend`]).
+    pub fn resend_delay(&self) -> csrs_signon::client::Resend {
+        self.signon.resend_delay()
     }
 
     pub fn active(&self) -> bool {
@@ -238,10 +251,16 @@ impl Probe {
     /// One received datagram.
     pub fn receive(&mut self, d: &[u8]) -> Vec<Vec<u8>> {
         if packet::classify(d) == Class::OutOfBand {
-            let outs = match ServerOob::parse(d) {
+            let mut outs = match ServerOob::parse(d) {
                 Some(m) => self.signon.on_oob(&m, d.len(), &mut self.rng),
                 None => Vec::new(),
             };
+            // `CL_CheckForResend` runs every client frame: a resend due now (`connect` after a passed bandwidth
+            // test) goes at once, not at the next timed resend, which would let the challenge's 5-second window
+            // pass (`sv_client.c:133-147`).
+            if self.signon.resend_delay() == csrs_signon::client::Resend::Now {
+                outs.extend(self.signon.resend(&mut self.rng));
+            }
             return self.apply(outs);
         }
         let Some(ch) = self.chan.as_mut() else { return Vec::new() };
@@ -290,15 +309,18 @@ impl Probe {
             self.sent_commands.push(s.trim().to_owned());
             clc::write(&mut rel, &self.tables, &clc::Clc::StringCmd(Text::new(s.as_bytes())));
         }
+        // `CL_RegisterResources` (`cl_main.c:3332-3346`): the consistency answer first, then the `spawn` command, in a
+        // buffer of their own sent as netchan fragments (`Netchan_CreateFragments`, `Netchan_FragSend`), as the real
+        // client does and S3's sign-on verifier expects.
+        let mut reg = BitWriter::new(1 << 14);
         if let Some(count) = self.spawn_pending.take() {
-            // `CL_RegisterResources`: the consistency answer goes first, then the `spawn` command.
             if let Some(replies) = self.consistency.take() {
                 self.sent_commands.push(format!("fileconsistency {}", replies.len()));
-                clc::write(&mut rel, &self.tables, &clc::Clc::FileConsistency { replies, unplaced: None });
+                clc::write(&mut reg, &self.tables, &clc::Clc::FileConsistency { replies, unplaced: None });
             }
             let s = format!("spawn {count}");
             self.sent_commands.push(s.clone());
-            clc::write(&mut rel, &self.tables, &clc::Clc::StringCmd(Text::new(s.as_bytes())));
+            clc::write(&mut reg, &self.tables, &clc::Clc::StringCmd(Text::new(s.as_bytes())));
         }
         let active = self.active();
         let validsequence = self.cl.frames.as_ref().map_or(0, |f| f.validsequence);
@@ -307,6 +329,10 @@ impl Probe {
             let w = &rel;
             let bits = w.pos();
             ch.message().write_bits(&w.data()[..bits.div_ceil(8)], bits);
+        }
+        if reg.pos() > 0 {
+            // The fragment size the bandwidth test settled on (1,400 when it passed at the first size).
+            ch.create_fragments(&reg, 1400);
         }
         let sizes = BlockSizes { frag: 1400, split: 0, unreliable: 1400 };
         let mut w = BitWriter::new(1400);

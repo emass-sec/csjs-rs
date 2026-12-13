@@ -102,7 +102,16 @@ pub struct Cvars {
     vars: Vec<Cvar>,
     /// `host.movevars_changed`: a movement variable changed since the last `SV_UpdateMovevars`.
     pub movevars_changed: bool,
+    /// Counts every change (a value set to something new, a variable registered): a game that mirrors the variables
+    /// (the C game library's `cvar_t`s) copies them again only when this moved ([`Cvars::generation`]).
+    generation: u64,
+    /// `svs.serverinfo`: one info string, which `FCVAR_USERINFO` variables enter when registered or set
+    /// (`Cvar_UpdateInfo`, `common/cvar.c`) and the game writes into directly (`pfnSetValueForKey`).
+    serverinfo: String,
 }
+
+/// `MAX_SERVERINFO_STRING` (`common/common.h:133`).
+pub const MAX_SERVERINFO_STRING: usize = 512;
 
 impl Cvars {
     /// The engine's variables at their defaults.
@@ -155,10 +164,18 @@ impl Cvars {
         if let Some(var) = self.vars.iter_mut().find(|x| x.name == name) {
             var.string = format!("{v}");
             var.value = v;
-            if var.flags & FCVAR_MOVEVARS != 0 {
+            self.generation += 1;
+            let (n, s, f) = (var.name.clone(), var.string.clone(), var.flags);
+            self.update_info(&n, &s, f);
+            if f & FCVAR_MOVEVARS != 0 {
                 self.movevars_changed = true;
             }
         }
+    }
+
+    /// The change counter: equal readings mean no variable changed in between.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn find(&self, name: &str) -> Option<&Cvar> {
@@ -169,9 +186,14 @@ impl Cvars {
     pub fn register(&mut self, name: &str, default: &str, flags: i32) {
         if let Some(v) = self.vars.iter_mut().find(|v| v.name == name) {
             v.flags |= flags;
+            self.generation += 1;
+            let (n, s, f) = (v.name.clone(), v.string.clone(), v.flags);
+            self.update_info(&n, &s, f);
             return;
         }
+        self.generation += 1;
         self.vars.push(Cvar { name: name.to_owned(), string: default.to_owned(), value: q_atof(default.as_bytes()), flags });
+        self.update_info(name, default, flags);
     }
 
     /// `Cvar_Set`/`Cvar_DirectSet`: an unknown name is ignored, as `Cvar_Set` refuses it on a dedicated server.
@@ -182,9 +204,12 @@ impl Cvars {
         }
         v.string = value.to_owned();
         v.value = q_atof(value.as_bytes());
-        if v.flags & FCVAR_MOVEVARS != 0 {
+        self.generation += 1;
+        let (n, f) = (v.name.clone(), v.flags);
+        if f & FCVAR_MOVEVARS != 0 {
             self.movevars_changed = true;
         }
+        self.update_info(&n, value, f);
     }
 
     pub fn float(&self, name: &str) -> f32 {
@@ -195,16 +220,31 @@ impl Cvars {
         self.find(name).map(|v| v.string.clone()).unwrap_or_default()
     }
 
-    /// `svs.serverinfo` on a dedicated server: the `FCVAR_USERINFO` variables (none of the engine's).
+    /// `svs.serverinfo` on a dedicated server: the `FCVAR_USERINFO` variables (none of the engine's) and the keys
+    /// the game set, in the order `Info_SetValueForKey` left them.
     pub fn serverinfo(&self) -> String {
-        let mut s = String::new();
-        for v in self.vars.iter().filter(|v| v.flags & FCVAR_USERINFO != 0) {
-            s.push('\\');
-            s.push_str(&v.name);
-            s.push('\\');
-            s.push_str(&v.string);
+        self.serverinfo.clone()
+    }
+
+    /// `pfnSetValueForKey` on `svs.serverinfo` (`sv_game.c:3882-3889`): `Info_SetValueForStarKey` within
+    /// [`MAX_SERVERINFO_STRING`]; false when refused or too long (the string unchanged). Not broadcast, as in C.
+    pub fn set_serverinfo_key(&mut self, key: &str, value: &str) -> bool {
+        match crate::info::set_value_for_key(&self.serverinfo, key, value, MAX_SERVERINFO_STRING) {
+            Some(s) => {
+                self.serverinfo = s;
+                true
+            }
+            None => false,
         }
-        s
+    }
+
+    /// `Cvar_UpdateInfo` on a dedicated server (`common/cvar.c`): an `FCVAR_USERINFO` variable's value into the
+    /// server info. **Gap:** C then broadcasts `fullserverinfo` to the clients; neither the engine nor the deployed
+    /// game has such a variable.
+    fn update_info(&mut self, name: &str, value: &str, flags: i32) {
+        if flags & FCVAR_USERINFO != 0 {
+            let _ = self.set_serverinfo_key(name, value);
+        }
     }
 }
 
@@ -221,6 +261,29 @@ pub fn format_value(v: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_generation_moves_on_every_change_and_only_then() {
+        let mut c = Cvars::engine();
+        let g = c.generation();
+        c.set("sv_cheats", c.string("sv_cheats").as_str());
+        assert_eq!(c.generation(), g, "setting the same value is no change");
+        c.set("no_such_variable", "1");
+        assert_eq!(c.generation(), g, "an unknown name is ignored");
+        let _ = c.find("sv_gravity");
+        assert_eq!(c.generation(), g);
+        c.set("sv_cheats", "1");
+        let g1 = c.generation();
+        assert!(g1 > g);
+        c.set_exact("sv_gravity", 600.0);
+        let g2 = c.generation();
+        assert!(g2 > g1);
+        c.register("mp_new", "3", 0);
+        let g3 = c.generation();
+        assert!(g3 > g2);
+        c.register("mp_new", "4", 8);
+        assert!(c.generation() > g3, "new flags on an existing name");
+    }
 
     #[test]
     fn engine_defaults_and_changes() {

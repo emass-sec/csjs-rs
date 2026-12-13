@@ -16,7 +16,9 @@
 #   3. the two-map test (tests/two_maps.rs) under the same two fills;
 #   4. the level changes against C (tests/level_changes.rs, task 6c), under the same two fills;
 #   5. a client moving through the library's PM_Move against the Rust port (tests/client_move.rs, task 6c): strict
-#      with the SSE2 build, then counted (diagnostic) with the x87 build.
+#      with the SSE2 build, then counted (diagnostic) with the x87 build;
+#   6. S3's headless client joining over the engine's network layer, every frame from the library's snapshot
+#      callbacks (tests/client_net.rs, task 6c), with the SSE2 build under the same two fills.
 # Writes target/gamedll-m1/ (the logs, the coverage, field and fact tables).
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -56,4 +58,8 @@ echo "== a client through the library's PM_Move against the port: strict, SSE2 b
 RUN_LIB="$SSE2" run 255 --test client_move
 echo "== the same with the x87 build: diagnostic (differences counted)"
 MOVE_REF=diagnostic run 255 --test client_move
+for p in 255 1; do
+  echo "== the headless client joins over the engine's network layer and walks (snapshot callbacks), MALLOC_PERTURB_=$p"
+  RUN_LIB="$SSE2" run "$p" --test client_net
+done
 echo "gamedll-m1: all passed"

@@ -39,3 +39,8 @@ csrs-host = { path = "../csrs-host" }
 csrs-bsp = { path = "../csrs-bsp", features = ["testkit"] }
 # tests/map_load.rs reads the C reference call log (JSON lines written by csrs-spy).
 serde_json = "1"
+# tests/client_net.rs (task 6c): S3's headless client joins the hosted library over the engine's in-memory
+# transport, with the real delta.lst and the native port of ReGameDLL's delta encoders.
+csrs-probe = { path = "../csrs-probe" }
+csrs-delta = { path = "../csrs-delta" }
+csrs-msg = { path = "../csrs-msg" }

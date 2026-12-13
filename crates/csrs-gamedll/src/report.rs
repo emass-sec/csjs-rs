@@ -76,6 +76,10 @@ pub struct Report {
     pub movement_differences: Vec<String>,
     /// All differing commands, the first ones listed above.
     pub movement_differing: u64,
+    /// Model files `GetModelPtr` read: once per studio model and process (the blocks of `CGame::studio_usage`).
+    pub studio_reads: u64,
+    /// Calls into the game library by name (`dll.AddToFullPack`, ...), logged or not.
+    pub game_calls: std::collections::BTreeMap<String, u64>,
 }
 
 impl Default for Report {
@@ -103,6 +107,8 @@ impl Default for Report {
             movement_compared: 0,
             movement_differences: Vec::new(),
             movement_differing: 0,
+            studio_reads: 0,
+            game_calls: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -149,6 +155,11 @@ impl Report {
 
 thread_local! {
     static REPORT: RefCell<Report> = RefCell::new(Report::default());
+}
+
+/// A model file read for `GetModelPtr`.
+pub(crate) fn studio_read() {
+    with(|r| r.studio_reads += 1);
 }
 
 fn with<R>(f: impl FnOnce(&mut Report) -> R) -> R {
@@ -371,7 +382,15 @@ pub(crate) fn set_result(at: Option<usize>, result: String) {
 /// Logs a call into C and nests what happens during it one level deeper.
 pub(crate) fn enter(name: &str, entity: Option<(u16, u32)>, arg: Option<&str>) -> Option<usize> {
     let at = log(name, entity, arg);
-    with(|r| r.depth += 1);
+    with(|r| {
+        r.depth += 1;
+        match r.game_calls.get_mut(name) {
+            Some(n) => *n += 1,
+            None => {
+                r.game_calls.insert(name.to_owned(), 1);
+            }
+        }
+    });
     OPEN.with_borrow_mut(|o| o.push(at));
     at
 }

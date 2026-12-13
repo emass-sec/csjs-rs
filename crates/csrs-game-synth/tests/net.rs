@@ -33,6 +33,23 @@ struct Scripted_ {
     moves_out: u32,
 }
 
+/// `SV_SpawnServer`'s `Delta_Init` (`sv_init.c:941`) unlinks the encoders the game registered at load, for good: the
+/// first spawn leaves none active, a later spawn does not bring them back, and new tables link them again.
+#[test]
+fn a_map_spawn_unlinks_the_games_delta_encoders_as_c_does() {
+    let tables = Tables::from_delta_lst(DELTA_LST).expect("fixture tables");
+    let mut e = engine(2);
+    let mut g = FnGame::new();
+    e.set_delta(tables.clone(), Box::new(csrs_delta::ReGame::new(-1)));
+    assert!(e.encoders_unlinked().is_empty(), "linked until a map spawns");
+    e.load_map(&mut g, "synth", &map(r#"{ "classname" "worldspawn" }"#)).unwrap();
+    assert_eq!(e.encoders_unlinked(), ["Entity_Encode", "Custom_Encode", "Player_Encode"]);
+    e.load_map(&mut g, "synth", &map(r#"{ "classname" "worldspawn" }"#)).unwrap();
+    assert_eq!(e.encoders_unlinked(), ["Entity_Encode", "Custom_Encode", "Player_Encode"], "still unlinked after another spawn");
+    e.set_delta(tables, Box::new(NoEncoder));
+    assert!(e.encoders_unlinked().is_empty());
+}
+
 #[test]
 fn a_scripted_client_connects_signs_on_and_its_moves_run() {
     let tables = Tables::from_delta_lst(DELTA_LST).expect("fixture tables");

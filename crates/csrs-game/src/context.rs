@@ -172,6 +172,12 @@ pub trait Query {
     /// `SV_GetClientIDString` (`sv_client.c:796-814`, the game's `GetPlayerAuthId`): `ID_BOT` for a fake client,
     /// `ID_LOOPBACK` for a local one, `ID_LAN` with `sv_lan`, else `ID_` and the client's hashed key.
     fn auth_id(&self, c: ClientId) -> String;
+    /// `sv.current_client` (`pfnGetCurrentPlayer`): the client whose packet is being read, whose bot move runs, or
+    /// whose frame is being built; `None` otherwise.
+    fn current_client(&self) -> Option<ClientId>;
+    /// `cl->pViewEntity`: the entity the client views from (`SetView`), `None` for its own; what `SetupVisibility`
+    /// gets first (`sv_frame.c:622`).
+    fn view_entity(&self, c: ClientId) -> Option<EntityId>;
     /// `CanSkipPlayer` (`sv_game.c:4367-4375`): the client predicts its weapons (`cl_lw`, `FCL_LOCAL_WEAPONS`).
     fn local_weapons(&self, c: ClientId) -> bool;
     /// `Voice_GetClientListening` (`sv_game.c`): whether `receiver` hears `sender`'s voice.
@@ -182,6 +188,13 @@ pub trait Query {
     // ---- services the C game library needs (S4 task 6b) ----
     /// `CVarGetPointer`: the whole variable, or `None` when it does not exist (C returns `NULL`).
     fn cvar(&self, name: &str) -> Option<CvarView>;
+    /// A counter that moves whenever any variable changes or is registered; equal readings mean every
+    /// [`Query::cvar`] answer is unchanged. Lets a game that mirrors the variables (the C library's live `cvar_t`s)
+    /// copy them only after a change.
+    fn cvar_generation(&self) -> u64;
+    /// `svs.serverinfo`: the server info string sent at sign-on (`fullserverinfo`), as `GetInfoKeyBuffer(world)`
+    /// shows it to the game.
+    fn server_info(&self) -> String;
     /// `DecalIndex`: the decal's index in the engine's list (the lumps of `decals.wad`, sorted and from 1, as
     /// `Host_InitDecals` builds it, `common/host.c:579-595`), or `None` (C's -1).
     fn decal_index(&self, name: &str) -> Option<u16>;
@@ -286,6 +299,10 @@ pub trait Context: Query {
     /// `SetClientKeyValue(client, GetInfoKeyBuffer(client), key, value)`: the userinfo is sent again to every
     /// client at the next frame.
     fn set_client_key_value(&mut self, c: ClientId, key: &str, value: &str);
+    /// `SetKeyValue(GetInfoKeyBuffer(world), key, value)` (`pfnSetValueForKey`, `sv_game.c:3882-3889`):
+    /// `Info_SetValueForStarKey` on the server info within 512 bytes; false when refused or too long. Clients get it
+    /// at their next sign-on (C does not broadcast it).
+    fn set_server_info(&mut self, key: &str, value: &str) -> bool;
     /// `Voice_SetClientListening` (`sv_game.c`): `false` for a slot out of range, else the bit set or cleared.
     fn set_voice_listening(&mut self, receiver: ClientId, sender: ClientId, listen: bool) -> bool;
     /// `SetPhysicsKeyValue`: `Info_SetValueForKey` on `cl->physinfo` (`sv_game.c:3946-3957`).

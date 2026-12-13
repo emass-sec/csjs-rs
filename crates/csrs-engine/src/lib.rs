@@ -285,7 +285,11 @@ pub struct Engine<S: EntityStore> {
     pub(crate) cvars: cvar::Cvars,
     /// The delta tables (`delta.lst`) and the game's custom encoders; without tables the engine sends nothing.
     pub(crate) tables: Option<csrs_delta::table::Tables>,
+    /// The encoders every write consults: the game's from [`Engine::set_delta`] until the first map spawns, then none
+    /// (see [`Engine::encoders_unlinked`]).
     pub(crate) encoder: Box<dyn csrs_delta::encoders::Encoder>,
+    /// The game's encoders after a spawn unlinked them, kept only to report what was registered.
+    pub(crate) unlinked_encoder: Option<Box<dyn csrs_delta::encoders::Encoder>>,
     /// `sv.model_precache_flags`, parallel to `models`.
     pub(crate) model_flags: Vec<u8>,
     /// `sv.event_precache` and `sv.files_precache`; index 0 is empty.
@@ -418,6 +422,7 @@ impl<S: EntityStore> Engine<S> {
             cvars,
             tables: None,
             encoder: Box::new(csrs_delta::encoders::NoEncoder),
+            unlinked_encoder: None,
             model_flags: vec![0],
             events: vec![String::new()],
             generic: vec![String::new()],
@@ -452,9 +457,21 @@ impl<S: EntityStore> Engine<S> {
 
     /// The delta tables from the game's `delta.lst` and its custom encoders (`DELTA_ADDENCODER`): what the engine
     /// encodes every network structure with. Without them the engine runs but sends nothing.
+    ///
+    /// As in C, the encoders are linked at load (`SV_LoadProgs`: `Delta_Init`, then the game's `RegisterEncoders`,
+    /// `sv_game.c:5335-5338`) and **unlinked by every map spawn**: `SV_SpawnServer` calls `Delta_Init` again
+    /// (`sv_init.c:941`), whose `Delta_Shutdown` clears each table's `userCallback` (`net_encode.c:965-974`), and nothing
+    /// registers them again. So once a map is up every structure goes out with all fields active, the game's encoders
+    /// never consulted (S4 task 6c: a C session's frames re-encode with no encoder, not with ReGameDLL's).
     pub fn set_delta(&mut self, tables: csrs_delta::table::Tables, encoder: Box<dyn csrs_delta::encoders::Encoder>) {
         self.tables = Some(tables);
         self.encoder = encoder;
+        self.unlinked_encoder = None;
+    }
+    /// The names of the game encoders a spawn unlinked ([`Engine::set_delta`]); empty before the first spawn or when
+    /// the game registered none.
+    pub fn encoders_unlinked(&self) -> &[&'static str] {
+        self.unlinked_encoder.as_ref().map_or(&[], |e| e.registered())
     }
     pub fn delta_tables(&self) -> Option<&csrs_delta::table::Tables> {
         self.tables.as_ref()
@@ -981,6 +998,11 @@ impl<S: EntityStore> Engine<S> {
         G: for<'a> Game<Cx<'a, S>>,
     {
         self.deactivate(game);
+        // `SV_SpawnServer`'s `Delta_Init` (`sv_init.c:941`): the game's custom encoders are unlinked for good
+        // ([`Engine::set_delta`]).
+        if self.unlinked_encoder.is_none() {
+            self.unlinked_encoder = Some(std::mem::replace(&mut self.encoder, Box::new(csrs_delta::encoders::NoEncoder)));
+        }
         // `SV_SpawnServer` (`sv_init.c:950-955`): a new spawn count (partly connected clients restart) and 16 challenge
         // salts from the engine's generator, before the map is read.
         self.spawncount += 1;

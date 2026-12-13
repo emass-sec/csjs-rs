@@ -22,7 +22,8 @@ use std::rc::Rc;
 
 use csrs_abi::tables::{DllFunctions, NewDllFunctions};
 use csrs_abi::types::KeyValueData;
-use csrs_game::{ClientId, Context, EntityId, Game, LegacyHooks, PlayerMoveState, Record, Spawned, TraceResult, Vec3};
+use csrs_game::net::{ClientData, EntityState, PackCandidate, ViewSets, WeaponData, MAX_WEAPONS};
+use csrs_game::{ClientId, Context, EntFlags, EntityId, Game, LegacyHooks, ModelIndex, PlayerMoveState, Query, Record, Spawned, TraceResult, Vec3, VisSet};
 
 use crate::active;
 use crate::adapter::{self, Adapter, CText, Config};
@@ -250,8 +251,8 @@ fn tag(e: EntityId) -> Option<(u16, u32)> {
 /// The C engine's preparation before a call into the game: the time globals, and the `cvar_t`s the game holds
 /// brought in step with the engine (in C they are the engine's own variables). The engine is asked outside the
 /// adapter's borrow, as its borrow rule requires (review L5).
-fn prepare<C: Context<Store = CEdictStore>>(cx: &C) {
-    let (time, frametime) = (cx.time() as f32, cx.frame_time() as f32);
+fn prepare<C: Query<Store = CEdictStore> + ?Sized>(cx: &C) {
+    let (time, frametime, generation) = (cx.time() as f32, cx.frame_time() as f32, cx.cvar_generation());
     let names = adapter::with(|a| {
         let g = a.globals();
         // SAFETY: the adapter's own globals, from its raw allocation; C does not run.
@@ -259,9 +260,19 @@ fn prepare<C: Context<Store = CEdictStore>>(cx: &C) {
             (*g).time = time;
             (*g).frametime = frametime;
         }
+        // No variable changed and none was linked since the last copy: the mirrors already match (`sync_cvar` would
+        // write nothing). Measured at 40% of a frame's work when copied before every call (S4 6c, client_net).
+        let key = (generation, a.cvars.len());
+        if a.cvars_synced == Some(key) {
+            return Vec::new();
+        }
+        a.cvars_synced = Some(key);
         a.cvars.iter().map(|l| l.name.clone()).collect::<Vec<_>>()
     })
     .unwrap_or_default();
+    if names.is_empty() {
+        return;
+    }
     let values: Vec<_> = names.iter().map(|n| cx.cvar(n)).collect();
     adapter::with(|a| {
         for (l, v) in a.cvars.iter_mut().zip(values) {
@@ -345,6 +356,18 @@ impl CGame {
             // SAFETY: the game's function on two live records of the block.
             self.call(cx, name, tag(e), || unsafe { f(p, q) });
         }
+    }
+
+    /// A logged network-frame call into the game: the engine's read-only query lent instead of a context
+    /// (`active::with_query_lent`), so an engine slot that would change the simulation is refused.
+    fn net_call<Q: Query<Store = CEdictStore>, R>(&self, q: &mut Q, name: &str, ent: Option<(u16, u32)>, f: impl FnOnce() -> R) -> R {
+        self.check();
+        prepare(q);
+        report::enter(name, ent, None);
+        let r = active::with_query_lent(q, f);
+        report::exit();
+        report::reraise_if_poisoned();
+        r
     }
 
     fn description<C: Context<Store = CEdictStore>>(&self, cx: &mut C) -> Option<String> {
@@ -745,6 +768,125 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
             Ok(((), Some(fault))) => report::note(format!("PM_Move for client {}: {fault}; the move is not applied", c.0)),
             Err(e) => report::note(format!("PM_Move for client {}: the movement world refused a query ({e:?}); the move is not applied", c.0)),
         }
+    }
+
+    // ---- the network frame: the library's own functions, with the query lent (`game-interface.md` 18.8) ----
+
+    /// `SV_CreateBaseline` (`sv_init.c:474-505`): the slot's number and entity type (a beam for `FL_CUSTOMENTITY`)
+    /// set first, then `pfnCreateBaseline(player, entnum, base, edict, playermodel, host.player_mins[0],
+    /// host.player_maxs[0])`. The two hull vectors go as pointers, as Xash passes them; ReGameDLL declares them as
+    /// `Vector` by value (`csrs-abi/src/tables.rs` note), so a player's baseline box is read from the pointer words and
+    /// what follows them on the stack, with the C engine too.
+    fn baseline<Q: Query<Store = CEdictStore>>(&mut self, q: &mut Q, e: EntityId, player: bool, player_model: ModelIndex, hull: (Vec3, Vec3)) -> EntityState {
+        let (Some(f), p) = (self.dll.pfnCreateBaseline, ed(e)) else { return EntityState::default() };
+        if p.is_null() {
+            return EntityState::default();
+        }
+        let beam = q.ent(e).is_some_and(|r| r.flags().contains(EntFlags::CUSTOMENTITY));
+        let Some((base, mins, maxs)) = adapter::with(|a| {
+            let (base, h) = (a.net_state.as_ptr(), a.baseline_hull.as_ptr());
+            // SAFETY: the adapter's own structures, from their raw allocations; C does not run.
+            unsafe {
+                base.write(csrs_abi::types::EntityState { number: i32::from(e.index()), entityType: if beam { 2 } else { 1 }, ..Default::default() });
+                h.write([hull.0, hull.1]);
+                (base, ptr::addr_of_mut!((*h)[0]).cast::<f32>(), ptr::addr_of_mut!((*h)[1]).cast::<f32>())
+            }
+        }) else {
+            return EntityState::default();
+        };
+        let (pl, idx, model) = (c_int::from(player), c_int::from(e.index()), c_int::from(player_model.0));
+        // SAFETY: the game's function on a live record, with the adapter's structures.
+        self.net_call(q, "dll.CreateBaseline", tag(e), || unsafe { f(pl, idx, base, p, model, mins, maxs) });
+        // SAFETY: as above; C has returned.
+        crate::netstate::entity_state(unsafe { &*base })
+    }
+
+    /// `pfnSetupVisibility(cl->pViewEntity, cl->edict, &pvs, &pas)` (`sv_frame.c:85`, `:622`). The game answers
+    /// with the buffers of `SetFatPVS`/`SetFatPAS`, or null for "everything"; they are kept for `AddToFullPack`.
+    fn setup_visibility<Q: Query<Store = CEdictStore>>(&mut self, q: &mut Q, viewer: ClientId) -> ViewSets {
+        let (Some(f), Some(client)) = (self.dll.pfnSetupVisibility, q.client_entity(viewer)) else { return ViewSets::default() };
+        let view = q.view_entity(viewer).map_or(ptr::null_mut(), ed);
+        let (mut pvs, mut pas): (*mut u8, *mut u8) = (ptr::null_mut(), ptr::null_mut());
+        let (pp, pa) = (ptr::addr_of_mut!(pvs), ptr::addr_of_mut!(pas));
+        // SAFETY: the game's function on live records, writing the two pointers on this stack.
+        self.net_call(q, "dll.SetupVisibility", tag(client), || unsafe { f(view, ed(client), pp, pa) });
+        adapter::with(|a| {
+            a.view_sets = (pvs, pas);
+            let set = |p: *mut u8| -> Option<VisSet> {
+                if p.is_null() {
+                    None
+                } else if ptr::eq(p, a.fat_pvs.as_ptr().cast::<u8>()) {
+                    a.fat_sets[0].clone()
+                } else if ptr::eq(p, a.fat_pas.as_ptr().cast::<u8>()) {
+                    a.fat_sets[1].clone()
+                } else {
+                    report::note("SetupVisibility answered a set that is not SetFatPVS/SetFatPAS's: everything visible to the engine".to_owned());
+                    None
+                }
+            };
+            ViewSets { pvs: set(pvs), pas: set(pas) }
+        })
+        .unwrap_or_default()
+    }
+
+    /// `pfnAddToFullPack(state, e, ent, host, sv.hostflags, player, pset)` (`sv_frame.c:122`), with the set the
+    /// game's `SetupVisibility` answered (the PAS for `EF_REQUEST_PHS`). The state is zeroed first (C reuses frame
+    /// memory; ReGameDLL clears it itself, `client.cpp:4794`).
+    fn add_to_full_pack<Q: Query<Store = CEdictStore>>(&mut self, q: &mut Q, c: &PackCandidate, _sets: &ViewSets) -> Option<EntityState> {
+        let (f, host) = (self.dll.pfnAddToFullPack?, q.client_entity(c.viewer)?);
+        let p = ed(c.entity);
+        if p.is_null() {
+            return None;
+        }
+        let (state, pset) = adapter::with(|a| {
+            let s = a.net_state.as_ptr();
+            // SAFETY: the adapter's own structure; C does not run.
+            unsafe { s.write(Default::default()) };
+            (s, if c.use_pas { a.view_sets.1 } else { a.view_sets.0 })
+        })?;
+        let (idx, flags, player) = (c_int::from(c.entity.index()), c.host_flags, c_int::from(c.player));
+        // SAFETY: the game's function on live records, the adapter's state and the game's own set buffer.
+        let sent = self.net_call(q, "dll.AddToFullPack", tag(c.entity), || unsafe { f(state, idx, p, ed(host), flags, player, pset) });
+        // SAFETY: as above; C has returned.
+        (sent != 0).then(|| crate::netstate::entity_state(unsafe { &*state }))
+    }
+
+    /// `pfnUpdateClientData(clent, FCL_LOCAL_WEAPONS, &frame->clientdata)` on a zeroed structure (`sv_frame.c:556-559`).
+    fn client_data<Q: Query<Store = CEdictStore>>(&mut self, q: &mut Q, c: ClientId, local_weapons: bool) -> ClientData {
+        let (Some(f), Some(e)) = (self.dll.pfnUpdateClientData, q.client_entity(c)) else { return ClientData::default() };
+        let Some(cd) = adapter::with(|a| {
+            let cd = a.net_client.as_ptr();
+            // SAFETY: the adapter's own structure; all-zero is a valid `clientdata_t`.
+            unsafe { cd.write_bytes(0, 1) };
+            cd
+        }) else {
+            return ClientData::default();
+        };
+        let lw = c_int::from(local_weapons);
+        // SAFETY: the game's function on a live record and the adapter's structure.
+        self.net_call(q, "dll.UpdateClientData", tag(e), || unsafe { f(ed(e), lw, cd) });
+        // SAFETY: as above; C has returned.
+        crate::netstate::client_data(unsafe { &*cd })
+    }
+
+    /// `pfnGetWeaponData(clent, frame->weapondata)` (`sv_frame.c:581`): no weapon block when it answers 0. The
+    /// array is zeroed first (C's frame memory is not; ReGameDLL clears it itself, `client.cpp:5131`, `:5191`).
+    fn weapon_data<Q: Query<Store = CEdictStore>>(&mut self, q: &mut Q, c: ClientId) -> Option<Box<[WeaponData; MAX_WEAPONS]>> {
+        let (f, e) = (self.dll.pfnGetWeaponData?, q.client_entity(c)?);
+        let wd = adapter::with(|a| {
+            let wd = a.net_weapons.as_ptr();
+            // SAFETY: the adapter's own array; all-zero is a valid `weapon_data_t`.
+            unsafe { wd.write_bytes(0, 1) };
+            wd
+        })?;
+        // SAFETY: the game's function on a live record and the adapter's array.
+        let any = self.net_call(q, "dll.GetWeaponData", tag(e), || unsafe { f(ed(e), wd.cast()) });
+        if any == 0 {
+            return None;
+        }
+        // SAFETY: as above; C has returned.
+        let w = unsafe { &*wd };
+        Some(Box::new(core::array::from_fn(|i| crate::netstate::weapon_data(&w[i]))))
     }
 }
 
