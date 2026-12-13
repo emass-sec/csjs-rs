@@ -988,7 +988,8 @@ This is why G5 became its own crate (section 13, item 5).
   `CmdStart` and the rest (22 and 11) are engine draws the log does not identify; then two single draws per map.
 - **Task 5c follow-up** (`s4-results.md`, 5c-4): the two single unseen draws per map are the movement code's own
   (`pmove->RandomLong`), and the 17 at start fit 16 salts plus the qport. 11 draws per joining fake player
-  remain unexplained, with the usual candidates eliminated in the source.
+  remain unexplained, with the usual candidates eliminated in the source. *(Resolved in task 6a,
+  `s4-results.md` 6a-1: they are seeds of bot commands the clock gate refused; the 17 are confirmed by a trace.)*
 - **Determinism**: the same seed gives the same per-tick hashes; another seed changes them
   (`runs_are_deterministic_and_the_seed_matters`). x86_64, i686 and `wasm32-unknown-unknown` give equal hashes on
   3,001 ticks of the `de_nuke` scenario (`experiments/synth-run/`).
@@ -1097,3 +1098,37 @@ store representations. Task 6 (`csrs-gamedll`) and S5 must also show that:
    published to C is derived from the allocation's raw base, never from a reference.
 The Miri regression case for the 5a bug (`experiments/game-interface-spike/tests/miri_regression.rs`) must keep
 being reported as undefined behaviour.
+
+## 19. Task 6: `csrs-gamedll`, plan and review checkpoints
+
+*Approved 2026-12-12 with task 5c's acceptance. ReGameDLL is a temporary compatibility implementation and the
+behavioural reference. The aim is still an entirely Rust server, game rules included (S5).*
+
+**Rules that hold throughout** (from the approval):
+- The native path stays a regression test: `csrs-game-synth`, `dust2_walk`, the probe tests, `e2e/s4/browser.sh`,
+  `experiments/synth-run` on three targets, the strict SSE2 comparisons (`world_parity`, the movement corpus,
+  `vis_parity`, `cmd_replay`) and the native/wasm32 world checks.
+- `csrs-engine` gains no dependency on `csrs-abi`. `unsafe` lives only in `csrs-gamedll` (and `csrs-abi`), under the
+  17.4 pointer rules: a pointer published to C is derived from an allocation's raw base, never from a reference;
+  no Rust reference into edict memory while C runs; the active context is a scoped raw pointer. Miri runs on the
+  adapter's boundary code where it can (it cannot load `cs_server.so`; it checks the Rust side against a C-shaped
+  stand-in, as the spike does).
+- Engine functions are implemented in census order, as call logs show they are needed. A slot that is not
+  implemented **reports itself** (a logged, counted `unsupported` event) and returns the C engine's documented
+  failure value only where C itself defines one. It never returns an invented success.
+- Heavy builds, fuzzing and browser runs: one at a time, memory-capped.
+
+**Checkpoints** (each ends with documentation, tests, Clippy, Miri where it applies, hygiene, a commit without
+pushing, and a stop for review):
+
+| Checkpoint | Content | Measured check |
+|---|---|---|
+| **6a. Investigations on the reference engine** | (1) The 11 unexplained random draws per joining fake player: an instrumented build of the SSE2 engine that logs every call into its generator (caller, arguments, result, generator state before and after, steps of the rejection loop), for fake players and for a real client (the probe over WebSocket); their purpose found and reproduced at the matching Rust point. (2) The movement time source (`Sys_FloatTime`): what C passes, what the stuck check does with it, and the Rust choice validated against the reference. (3) Same-bounds consistency (`Mod_GetStudioBounds`), ported and checked against C. | The whole generator sequence of a session (call order and state progression, not values after realignment) reproduced where the Rust engine owns the draws; regression tests for each finding. |
+| **6b. The adapter's foundation, then M1** | `csrs-gamedll`: loading `cs_server.so` in the i686 process, layout assertions (`csrs-abi`), `CEdictStore`, string pool, the scoped context with `catch_unwind` trampolines, nested callbacks (`SetAbsBox`, `OnFreeEntPrivateData`), allocation lifetimes, the census-ordered `enginefuncs_t` with `unsupported` reporting, `globalvars_t` upkeep. | M1: the call log of a Rust-hosted map load matches the C engine's (calls, order, arguments, results), and the slot coverage table ("N of 159"). |
+| **6c. M2 and snapshots against the reference** | The browser joins ReGameDLL hosted by the Rust engine; the movement path through ReGameDLL's own `PM_Move` with `playermove_t` trampolines; generated snapshots compared with the reference server's for equivalent states. | M2: the browser signs on, spawns and walks; the capture passes the S3 verifiers; snapshot comparison against a C session. |
+| **6d. M3 and M4** | Buying, shooting, damage, round end; ten minutes without prediction errors. | M3 and M4 as `BUILD-PLAN.md` defines them. |
+
+**Progress.** 6a done 2026-12-12, waiting for review (`s4-results.md` 6a-1 to 6a-5): every traced generator call
+explained and replayed (bots and real clients), the engine's own draws in C order with a regression test, the
+movement clock decided (simulation time; C's depends on machine uptime), same-bounds bounds ported and equal to the
+C client's on 52 models. Carried into 6b: the nested `StartFrame` → `pfnRunPlayerMove` call, and fake client drop.

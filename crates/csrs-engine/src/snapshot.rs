@@ -27,7 +27,7 @@ use csrs_game::{ClientId, EntFlags, EntityStore, Game, PackCandidate, Record};
 use csrs_msg::svc::{self, Svc};
 
 use crate::cx::NetCx;
-use crate::msg::{self, buffer, NetState, MAX_DATAGRAM};
+use crate::msg::{self, buffer, MAX_DATAGRAM};
 use crate::{Cx, Engine};
 
 /// `MAX_VISIBLE_PACKET` (`protocol.h:98-99`): at most this many entities minus one per snapshot.
@@ -181,7 +181,7 @@ impl<S: EntityStore> Engine<S> {
                 continue;
             }
             let player = e <= maxc;
-            if player && self.clients[e - 1].net.state != NetState::Spawned {
+            if player && !self.clients[e - 1].spawned() {
                 continue;
             }
             let use_pas = self.rec(e).effects() & EF_REQUEST_PHS != 0;
@@ -267,7 +267,7 @@ impl<S: EntityStore> Engine<S> {
         let realtime = self.realtime;
         let mut out = Vec::new();
         for ci in 0..self.clients.len() {
-            if self.clients[ci].net.state != NetState::Spawned {
+            if !self.clients[ci].spawned() {
                 continue;
             }
             if realtime >= self.clients[ci].net.next_checkpingtime {
@@ -288,6 +288,10 @@ impl<S: EntityStore> Engine<S> {
     /// in single player), with a positive ping time.
     fn calc_ping(&self, ci: usize) -> i32 {
         let n = &self.clients[ci].net;
+        // A fake client, or one without its frame ring yet, has no ping (`sv_client.c:1066`).
+        if self.clients[ci].fake || n.frames.is_empty() {
+            return 0;
+        }
         let backup = self.update_backup();
         let back = if backup <= 31 { backup / 2 } else { 16 };
         let (mut sum, mut count) = (0.0f32, 0);

@@ -56,8 +56,13 @@ fi
 if [ -n "${CALLLOG:-}" ]; then
   refmounts+=(-e CSRS_SPY_CALLLOG="$CALLLOG")
 fi
+# Generator trace (S4 task 6a): RNGTRACE=1 with an engine built from refs/patches/engine-rngtrace.patch writes
+# rng-trace.tsv, every call into the engine's random generator with its caller and state (refs/README.md).
 # Brush-model dump (S4 task 3a, crates/csrs-spy/src/ffi_mdump.rs): BSPDUMP=1 writes models.bin (format CSRSMD01,
 # crates/csrs-spy/src/mdump.rs), the engine's loaded brush models, at the first server frame.
+if [ -n "${RNGTRACE:-}" ]; then
+  refmounts+=(-e CSRS_RNGTRACE=/out/rng-trace.tsv)
+fi
 if [ -n "${BSPDUMP:-}" ]; then
   refmounts+=(-e CSRS_SPY_BSPDUMP="$BSPDUMP")
 fi

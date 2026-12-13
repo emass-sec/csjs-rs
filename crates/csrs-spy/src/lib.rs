@@ -13,6 +13,9 @@
 //!   the engine loaded, read once at the first `StartFrame` through the engine's physics interface, with pointers
 //!   turned into indices (`models.bin`, format `CSRSMD01`).
 //!
+//! - **`rngtrace`** (S4 task 6a, host-side only): reading the C engine's generator trace and replaying it on the
+//!   Rust generator, and the call log walk that counts the director's bot-command seeds.
+//!
 //! Output goes to `$CSRS_SPY_OUT` (default `/out`): `census.tsv`, `messages.jsonl`, `usermsgs.tsv`,
 //! `pmove.bin`, `pmove-v2.bin`, `spy.log`, and when asked `calllog.jsonl` and `models.bin`. The FFI layer is built for i686 Linux only; the recording logic is
 //! target-independent and unit-tested on the host.
@@ -25,6 +28,7 @@ pub mod fpenv;
 pub mod mdump;
 pub mod pmq;
 pub mod record;
+pub mod rngtrace;
 pub mod stream;
 pub mod vqr;
 pub mod wqr;

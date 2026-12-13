@@ -25,6 +25,8 @@
 //!
 //! `--resources <out.tsv>` (S4 task 2d) also writes each `svc_serverdata` (map, map CRC, hull sizes) and each
 //! `svc_resourcelist` entry (kind, index, name), decoded as above, to a file: game file names, so keep it private.
+//! Each `clc_fileconsistency` answer follows as `consistency` lines (list, resource index, then the MD5 word or
+//! the client's model mins and maxs: S4 task 6a's reference for `csrs_world::studio::studio_bounds`).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -494,7 +496,24 @@ fn client_message(data: &[u8], start: usize, end: usize, seq: u32, dropped: i32,
                         }
                     }
                     Clc::StringCmd(_) => kinds.0 = true,
-                    Clc::FileConsistency { unplaced: Some(_), .. } => cx.c.add("clc_fileconsistency stopped at an unplaced index (engine quirk)"),
+                    Clc::FileConsistency { replies, unplaced } => {
+                        if unplaced.is_some() {
+                            cx.c.add("clc_fileconsistency stopped at an unplaced index (engine quirk)");
+                        }
+                        // The client's answers, joined later with the resource lines of the same list.
+                        if let Some(out) = cx.resources.as_mut() {
+                            let list = out.iter().filter(|l| l.starts_with("serverdata\t")).count();
+                            for r in replies {
+                                out.push(match r {
+                                    clc::Reply::Hash { index, value } => format!("consistency\t{list}\t{index}\thash\t{value:08x}"),
+                                    clc::Reply::Bounds { index, bounds } => {
+                                        let f: Vec<String> = bounds.chunks(4).map(|c| f32::from_le_bytes(c.try_into().unwrap()).to_string()).collect();
+                                        format!("consistency\t{list}\t{index}\tbounds\t{}", f.join("\t"))
+                                    }
+                                });
+                            }
+                        }
+                    }
                     Clc::ResourceList { stopped: true, .. } => cx.c.add("clc_resourcelist stopped at a bad resource (engine quirk)"),
                     _ => {}
                 }

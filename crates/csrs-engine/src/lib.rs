@@ -21,6 +21,7 @@
 //! debug builds); notifications of engine-initiated frees are delivered at top level, in order (R5).
 #![forbid(unsafe_code)]
 
+pub mod bot;
 mod cx;
 pub mod client;
 pub mod consistency;
@@ -153,7 +154,11 @@ pub struct Slot {
 /// A connected client (5b: what the command path needs).
 #[derive(Clone, Debug, Default)]
 pub struct Client {
+    /// The slot plays: `cs_spawned` for a fake client or after `ClientPutInServer` (5b's direct connect).
     pub active: bool,
+    /// `FCL_FAKECLIENT`: a client the game made (`SV_FakeConnect`, `bot.rs`), with no transport (its
+    /// [`signon::ClientNet::state`] stays `Free`), driven by `pfnRunPlayerMove`.
+    pub fake: bool,
     pub name: String,
     /// `cl->timebase`: the client's own clock, advanced by its commands.
     pub timebase: f64,
@@ -166,6 +171,19 @@ pub struct Client {
     pub cmd_clock: client::CmdClock,
     /// The network side: userinfo, rates, buffers, the frame ring (S4 task 5c).
     pub net: signon::ClientNet,
+}
+
+impl Client {
+    /// `cl->state == cs_spawned`: a network client after `begin` (between `spawn` and `begin` it is active but still
+    /// `cs_connected`, as in C), or an active client with no transport: a fake client, which C makes spawned at once
+    /// (`SV_FakeConnect`), or one joined directly by a host or test ([`Engine::connect`]).
+    pub fn spawned(&self) -> bool {
+        match self.net.state {
+            msg::NetState::Spawned => true,
+            msg::NetState::Free => self.active,
+            msg::NetState::Connected | msg::NetState::Zombie => false,
+        }
+    }
 }
 
 /// A sound a game or the movement code started, kept for the network frame (5c) and for tests.
@@ -324,6 +342,8 @@ pub enum LoadError {
     Lump(String),
     /// `SV_AllocEdict` past `max_edicts`.
     Full,
+    /// `Host_Error` while marking forced files (`SV_TransferConsistencyInfo`: a same-bounds model without bounds).
+    Consistency(String),
 }
 
 impl core::fmt::Display for LoadError {
@@ -332,6 +352,7 @@ impl core::fmt::Display for LoadError {
             LoadError::Bsp(e) => write!(f, "map: {e:?}"),
             LoadError::Lump(e) => write!(f, "entity lump: {e}"),
             LoadError::Full => write!(f, "no free edicts"),
+            LoadError::Consistency(e) => write!(f, "consistency: {e}"),
         }
     }
 }
@@ -345,7 +366,7 @@ impl<S: EntityStore> Engine<S> {
         strings.clear();
         let clients = vec![Client::default(); usize::from(settings.max_clients)];
         let cvars = cvar::Cvars::from_settings(&settings);
-        Engine {
+        let mut e = Engine {
             store,
             slots: Vec::new(),
             num_entities: 0,
@@ -411,7 +432,12 @@ impl<S: EntityStore> Engine<S> {
             num_consistency: 0,
             next_client_entities: 0,
             next_userid: 1,
-        }
+        };
+        // `Netchan_Init` (`net_chan.c:165-178`, at host start, `host.c:1353`, before the game library is loaded):
+        // without `-qport` the client-side qport is a draw, the generator's first. A server never uses it, but the
+        // draw is part of C's state progression (S4 task 6a: the first call of every traced C session).
+        e.rng.random_long(1, 65535);
+        e
     }
 
     /// The delta tables from the game's `delta.lst` and its custom encoders (`DELTA_ADDENCODER`): what the engine
@@ -911,13 +937,12 @@ impl<S: EntityStore> Engine<S> {
         let r = self.rec_mut(0);
         r.set_origin([0.0; 3]);
         r.set_angles([0.0; 3]);
-        self.activate(game);
-        Ok(())
+        self.activate(game)
     }
 
     /// `SV_ActivateServer` (`sv_init.c:578-640`): free what asked to be freed, `ServerActivate`, then the settle
     /// frames (8 of 0.1 s with more than one client, 2 otherwise) without advancing the time, then active.
-    fn activate<G>(&mut self, game: &mut G)
+    fn activate<G>(&mut self, game: &mut G) -> Result<(), LoadError>
     where
         G: for<'a> Game<Cx<'a, S>>,
     {
@@ -945,7 +970,7 @@ impl<S: EntityStore> Engine<S> {
         // (`sv_init.c:600-645`).
         self.create_baseline(game);
         self.create_resource_list();
-        self.transfer_consistency_info();
+        self.transfer_consistency_info()?;
         let realtime = self.realtime;
         for cl in &mut self.clients {
             if matches!(cl.net.state, msg::NetState::Connected | msg::NetState::Spawned) {
@@ -955,6 +980,7 @@ impl<S: EntityStore> Engine<S> {
         }
         self.old_movevars = vec![0; self.movevars_wire.len()];
         self.state = State::Active;
+        Ok(())
     }
 
     /// `SV_DeactivateServer` (`sv_init.c:686-718`): `ServerDeactivate`, then every slot freed (the world and the
@@ -1142,6 +1168,7 @@ impl<S: EntityStore> Engine<S> {
         self.deliver_freed(game);
         let cl = &mut self.clients[ci];
         cl.active = false;
+        cl.fake = false;
         cl.cmd_clock = client::CmdClock::default();
     }
 

@@ -1038,7 +1038,7 @@ production code. The rules are listed at the top of the module. Some are easy to
   pieces. The time base ends at `sv.time + sv.frametime`. A client ahead of the window is refused while its
   `cmdtime` advances. Too many commands drops the client (`ClientDisconnect`).
 
-### 5c-4. The unexplained random draws, investigated [verified, ran; one stretch still open]
+### 5c-4. The unexplained random draws, investigated [verified, ran; one stretch still open] *(resolved in 6a-1: no draw is unexplained)*
 
 `rng_oracle` has two new options. `--pm <pmove-v2.bin>` places the movement code's own draws (`pmove->RandomLong`
 and `RandomFloat` call `COM_RandomLong` directly, so the call log cannot show them; the movement stream records
@@ -1048,7 +1048,7 @@ them) at their `PM_Move`. `--where` lists the functions the log shows around eac
 |---|---:|---:|---|
 | Before the first logged draw | 17 | 17 | 16 `challenge_salt` at server spawn (`sv_init.c:953-955`) plus 1 qport at `Netchan_Init` (`net_chan.c:174`; the server runs without `-qport`) [inferred: counts and order fit] |
 | Single draws inside a player command | 2 | 2 | **Explained:** the movement code's draws, placed at their `PM_Move` from the movement stream. With them, 11,063 of 11,063 and 8,046 of 8,046 draws reproduce bit for bit [verified] |
-| While fake players join (40 frames) | 100 | 50 | 78 / 39 are `pfnRunPlayerMove` seeds (`sv_game.c:3822`) of commands that `SV_RunCmd`'s clock gate refused before `CmdStart`. **22 / 11 are still unexplained: 11 per joining player** |
+| While fake players join (40 frames) | 100 | 50 | 78 / 39 are `pfnRunPlayerMove` seeds (`sv_game.c:3822`) of commands that `SV_RunCmd`'s clock gate refused before `CmdStart`. **22 / 11 are still unexplained: 11 per joining player** *(6a-1: these are refused-command seeds as well; all 50 per bot are)* |
 
 Eliminated for the 11 per player, each checked in the source: `sv_world.c:196` (only under `RANDOM_HULL_NULLIZATION`,
 which nothing defines, so not compiled); master heartbeats (`masterlist.c:187`: the server is not `public`, and
@@ -1407,3 +1407,124 @@ harmless, but it is not measured; it is left for M2's timing work.
   same game.
 - The synthetic game does not check that a spawn spot is free (neither does C's engine; the game does that).
 - No weapon data (the synthetic game predicts no weapons) and no Counter-Strike rules: those are task 6 onward.
+
+---
+
+## Task 6, checkpoint 6a: investigations on the reference engine
+
+*Plan: `docs/game-interface.md` §19. Run 2026-12-12. Captures, traces and recordings stay in `private/` and
+`e2e/s05/out/` (gitignored); this section gives counts, names and times only.*
+
+### 6a-1. The random generator, observed directly [verified, ran]
+
+**Instrument.** `refs/patches/engine-rngtrace.patch` on the SSE2 reference engine (`refs/README.md`, instrumented
+variants) writes one line per generator call: caller, arguments, result, rejection-loop steps, refills, state
+before and after, table hash. `crates/csrs-spy/src/rngtrace.rs` reads it and replays every call on `XashRng`;
+`crates/csrs-spy/examples/rng_trace.rs` also joins it with the spy's call log and movement stream.
+
+**Bot sessions** (the spy's director adds two fake players through ReGameDLL's own path):
+
+| Session | Calls | Results and states equal | Game draws (log) | Bot command seeds | of which reached `CmdStart` |
+|---|---:|---|---:|---:|---:|
+| `rng-dust2-bots-v3cond` | 11,180 | all | 9,629 | 1,532 | 1,432 |
+| `rng-oilrig-bots-v3cond` | 8,114 | all | 7,229 | 866 | 816 |
+| `rng-dust2-bots` | 11,206 | all | 9,650 | 1,536 | 1,436 |
+
+The other calls are the engine's 17 at start (below) and the movement code's own draws, which equal the movement
+stream's one for one. Every `spy.RunPlayerMove` in the call log matches one `pfnRunPlayerMove` seed in the trace, in
+the same order.
+
+**What the "11 unexplained draws per joining bot" were.** Seeds of bot commands the engine refused. `pfnRunPlayerMove`
+(`sv_game.c:3795-3829`) draws the command's seed (`COM_RandomLong(0, 0x7fffffff)`, `:3822`) *before* `SV_RunCmd`,
+whose clock gate (`sv_pmove.c:884-907`) can refuse the command without reaching `CmdStart` (and without a warning for
+a fake client, `:893`). The gate closes once per bot at the start: `SV_FakeConnect` zeroes the client
+(`sv_client.c:538-583`), so the first `SV_CheckCmdTimes` (`sv_main.c:262-292`, once per second of host time) starts
+the bot's clock *at that moment* and finds the commands it already ran ahead of it. Traced numbers on `de_dust2`: the
+bots joined at host time 1.13; the first check came at 2.0015 with 0.880 s of commands run; 0.880 is over the 0.5 s
+window (`net_ws.c:149`), so commands are refused until 2.5015: **50 per bot** (the last refused at 2.4967, the next
+run at 2.5066). 5c-4's oracle counted only 39 of the 50 per bot, because it searched for hidden draws only where a
+logged value stopped matching: a logged `RandomLong(0, 0)` matches at any position (always 0, still one step), and
+small ranges match a wrong position by chance. Counting each director command as one draw (`rng_oracle`, fixed;
+`rngtrace::walk`) leaves **0 unexplained** in all seven logged sessions (the three above and four earlier call logs).
+
+**Real clients** (`e2e/s4/rng-real-client.sh real1`, two headless probes over WebSocket, 8 s apart): 4,088 calls, all
+replayed. 4,069 are the game's (4,067 `RandomLong`, 2 `RandomFloat`), 16 the challenge salts (`sv_init.c:955`), 1 the
+`Netchan_Init` qport (`net_chan.c:174`, the first call, at host time 0), and 2 `Netchan_Setup` (`net_chan.c:254`),
+one per join (host time 6.45 and 14.54). **A real client's commands draw nothing** (no `pfnRunPlayerMove`).
+
+**Purpose.** Salts: challenge hashing. Qport: the client-side channel port, unused by a server but drawn at start.
+Netchan sequence: the channel's first outgoing sequence. Bot seed: the command's shared random seed for the game's
+`CmdStart` (weapon spread and the like); a refused command's seed is drawn and thrown away.
+
+**Reproduced in Rust at the matching points, no realignment.** `Engine::new` draws the qport after seeding (C: host
+start, before the game library loads); the salts were already drawn at map load and the channel sequence at
+connection. New `crates/csrs-engine/src/bot.rs`: `fake_connect` (`SV_FakeConnect`: first free slot, a spawned client
+without transport, userinfo, flags, no draw) and `run_player_move` (`pfnRunPlayerMove`: the two early returns, the
+time base, the seed drawn before the clock gate, `lastcmd`). A fake client counts as spawned where C's `cs_spawned`
+test includes it (packet entities, full updates at `new`, userinfo resends, pings at 0), never takes a network slot,
+and gets no refusal warnings. Tests: `bot::tests` (the traced clock numbers: refusal from 2.0015 to 2.5015), and
+`csrs-game-synth/tests/bots.rs`: refused commands draw one step each, 50 in a row; only spawned fake clients move;
+**the engine's own draws follow C's order with nothing in between** (qport; 16 salts; the game's activation draws;
+one draw per real join; one per bot command). Production code advances the generator only where C draws.
+
+**Not yet:** bots call `pfnRunPlayerMove` from inside the game's `StartFrame` in C; the Rust engine forbids
+re-entry during an event, so the nested call is a 6b design item. Dropping a fake client is not ported.
+
+### 6a-2. The movement time source [verified, ran]
+
+The movement code reads a clock in one place: `PM_CheckStuck` lets a stuck player be pushed out at most once per
+0.05 s per player and side, timed by `pmove->Sys_FloatTime` kept as a `float`. C passes `Sys_DoubleTime`
+(`sv_pmove.c:465`) = `Platform_DoubleTime` = `CLOCK_MONOTONIC` (`platform/posix/sys_posix.c:108-122`): **seconds since
+the machine booted**. The Rust engine passes simulation time (`MoveWorld::real_time`, `cx.rs`).
+
+`crates/csrs-spy/examples/pm_time_source.rs` replays every recorded stuck decision with the C rule, on the 15
+recordings that have stuck checks (10,100 checks, 1,704 pushes):
+
+| Clock fed to the rule | Decisions equal to C's |
+|---|---:|
+| C's recorded clock | **10,100 / 10,100** (every recording) |
+| Simulation time (the Rust choice) | 9,745 / 10,100 (96.5 %; 94.0-97.3 % per recording) |
+| Simulation time + the run's constant offset, rounded to float | 10,017 / 10,100 (99.2 %) |
+
+The offset between the two clocks is constant within a run (spread at most 1.0 ms), so the difference is the
+**float rounding of a large clock**: at 18,000-53,000 s of uptime a float steps by 2-4 ms, coarse against a 50 ms
+window; the last 0.8 % is the sub-millisecond drift crossing those steps. C's outcome therefore depends on how long
+the machine has been up (past 2^19 s, about six days, the float step is 62.5 ms, longer than the window itself).
+**Decision: the Rust engine keeps simulation time** (deterministic, the same on every target and for replays; a
+pushed player may come free one frame earlier or later than on a given C server). The strict movement replays are
+unaffected: they answer `Sys_FloatTime` from the recording (`pm_adapter_replay.rs:105-108`). Regression check:
+`pm_time_source` on new recordings must keep the first row at 100 %.
+
+### 6a-3. Same-bounds consistency (`Mod_GetStudioBounds`) [verified against the C client]
+
+`csrs_world::studio::studio_bounds` ports `Mod_StudioComputeBounds` (`mod_studio.c:840-910`) with the position part
+of `R_StudioCalcBones` (`public/xash3d_mathlib.c:423-498`), quirks kept: every sequence's bones are sampled with
+the **first** bone's animation record (`panim` is not advanced per bone, `:900`); each sequence adds half its bone
+box's extent, not its centre (`:823-838`); sequences outside group 0 are skipped; boxes start from the bogus
+±999999. The engine uses it for `force_model_samebounds` (`sv_custom.c:223-229`) behind `Mod_GetStudioBounds`'s
+gates (name contains `models` and `.mdl`, the file loads, a studio header); if that fails, the map load stops with
+`LoadError::Consistency`, as C's `Host_Error`.
+
+**Reference.** For a model forced with a box, the unmodified client sends its own `Mod_GetStudioBounds` result
+(`cl_parse.c:1663`). `verify_capture --resources` now writes those answers; `crates/csrs-world/examples/studio_bounds.rs`
+recomputes them: **260 answers in the two S3 browser captures, 52 distinct models, all equal bit for bit**. The
+first run found a wrong bone field offset that the synthetic unit tests, written with the same mistake, had passed.
+ReGameDLL itself never forces a same-bounds model (player models are type 2, `dlls/client.cpp:4184`), so the branch
+matters for other games and for completeness. Tests: four unit tests (vertices, half extent with the shared record,
+run-length walking and group skip, short files) plus Miri on them; two engine tests (type 1 carries the server's box;
+a missing or broken model stops the load).
+
+### 6a-4. Checks [verified, ran]
+
+- Workspace tests with the game data: **390 pass**, 1 ignored. `experiments/synth-run`: x86_64, i686 and wasm32 equal
+  on 3,001 tick hashes. `cmd_replay` on both S3 captures: equal. Clippy clean (host, i686, fuzz). `wasm-check` ok.
+  Miri: the new studio tests (no new `unsafe` anywhere in 6a). Hygiene clean.
+- **Not run:** the browser join (`e2e/s4/browser.sh`): its own guard refused to start with 5.4 GB of host memory free
+  (it needs 8 GB). The headless probe joins over the same WebSocket path passed. `world_parity`, `vis_parity` and the
+  movement corpus were not rerun: no code on their paths changed (`csrs-world` only gained a function).
+
+### 6a-5. Open after 6a (for review)
+
+- 6b: nested callbacks (`StartFrame` → `pfnRunPlayerMove`), fake client drop, the adapter foundation.
+- The browser join rerun when memory allows.
+

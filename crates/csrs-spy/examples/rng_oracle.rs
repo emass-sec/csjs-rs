@@ -9,11 +9,13 @@
 //! `CmdStart`.
 //!
 //! The oracle searches the seed (Unix times around `--around`) and the number of engine draws before the first
-//! logged one, then walks the log: each logged draw must equal the generator's next value. Bot commands that did not
-//! reach `CmdStart` may or may not have drawn their seed (`pfnRunPlayerMove` draws after its first early return and
-//! before `SV_RunCmd`'s, `sv_game.c:3799-3822`, `sv_pmove.c:884-907`): where a logged draw does not match, the oracle
-//! takes the fewest hidden draws, up to those "maybe" points plus 8 unexplained ones, that make the next values match
-//! again, and reports both kinds. Usage: `rng_oracle --log <calllog.jsonl> --around <unix seconds> [--window <s>] [--where] [--pm <pmove-v2.bin>]`; `--pm` places the movement code's own draws
+//! logged one, then walks the log: each logged draw must equal the generator's next value. A bot command that did not
+//! reach `CmdStart` still drew its seed: `pfnRunPlayerMove` draws after its two early returns (no client, not a fake
+//! client) and before `SV_RunCmd`'s clock gate (`sv_game.c:3799-3822`), as S4 task 6a's generator trace showed for
+//! every such command in three sessions. So each is one draw of unknown value at its place in the log
+//! (`crates/csrs-spy/src/rngtrace.rs` explains why the earlier "maybe" search went wrong). Where a logged draw still
+//! does not match, the oracle searches the fewest hidden draws that make the next values match again, and reports
+//! them as unexplained. Usage: `rng_oracle --log <calllog.jsonl> --around <unix seconds> [--window <s>] [--where] [--pm <pmove-v2.bin>]`; `--pm` places the movement code's own draws
 //! (`pmove->RandomLong`, not in the call log) at their `PM_Move`; `--where` lists, for
 //! each place with hidden draws, the functions the log shows since the previous logged draw (names and counts).
 //! Prints counts only.
@@ -25,6 +27,10 @@ use serde_json::Value;
 enum Draw {
     Long { lo: i32, hi: i32, r: i32 },
     Float { lo: f32, hi: f32, r: f32 },
+    /// A draw the log places but whose value it does not hold: the seed of a director command that stopped before
+    /// `CmdStart`. S4 task 6a's generator trace showed every such command draws (`sv_game.c:3822`, before
+    /// `SV_RunCmd`'s clock gate), so it is taken, not searched for.
+    Unknown { lo: i32, hi: i32 },
 }
 
 impl Draw {
@@ -33,15 +39,18 @@ impl Draw {
             Draw::Long { lo, hi, r } => g.random_long(lo, hi) == r,
             // The log prints an f32 in shortest decimal form; parsing it gives the same f32.
             Draw::Float { lo, hi, r } => g.random_float(lo, hi) == r,
+            Draw::Unknown { lo, hi } => {
+                g.random_long(lo, hi);
+                true
+            }
         }
     }
 }
 
-/// A logged draw and the number of "maybe" points (bot commands without `CmdStart`) since the previous one.
+/// A logged draw (or a director seed placed by the log).
 #[derive(Clone, Copy, Debug)]
 struct Logged {
     draw: Draw,
-    maybe: usize,
     /// The call log lines since the previous logged draw: kind and function name, for `--where`.
     between: usize,
 }
@@ -76,7 +85,6 @@ fn pm_draws(path: &str) -> Vec<Vec<Draw>> {
 fn read(path: &str, names: &mut Vec<Vec<String>>, mut pm: Option<std::collections::VecDeque<Vec<Draw>>>, pm_inserted: &mut usize) -> Vec<Logged> {
     let text = std::fs::read_to_string(path).expect("call log");
     let mut out = Vec::new();
-    let mut maybe = 0;
     let mut since: Vec<String> = Vec::new();
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
@@ -92,18 +100,14 @@ fn read(path: &str, names: &mut Vec<Vec<String>>, mut pm: Option<std::collection
                 for draw in q.pop_front().unwrap_or_default() {
                     since.pop();
                     names.push(std::mem::take(&mut since));
-                    out.push(Logged { draw, maybe, between: names.len() - 1 });
-                    maybe = 0;
+                    out.push(Logged { draw, between: names.len() - 1 });
                     *pm_inserted += 1;
                     since.push("dll.PM_Move".into());
                 }
             }
         }
         let draw = match v["fn"].as_str().unwrap_or("") {
-            "spy.RunPlayerMove" if v["k"].as_str() == Some("call") => {
-                maybe += 1;
-                None
-            }
+            "spy.RunPlayerMove" if v["k"].as_str() == Some("call") => Some(Draw::Unknown { lo: 0, hi: 0x7fff_ffff }),
             "eng.RandomLong" => Some(Draw::Long { lo: a["lo"].as_i64().unwrap_or(0) as i32, hi: a["hi"].as_i64().unwrap_or(0) as i32, r: v["r"]["r"].as_i64().unwrap_or(0) as i32 }),
             "eng.RandomFloat" => Some(Draw::Float { lo: a["lo"].as_f64().unwrap_or(0.0) as f32, hi: a["hi"].as_f64().unwrap_or(0.0) as f32, r: v["r"]["r"].as_f64().unwrap_or(0.0) as f32 }),
             "dll.CmdStart" => a["seed"].as_i64().map(|s| Draw::Long { lo: 0, hi: 0x7fff_ffff, r: s as i32 }),
@@ -112,8 +116,7 @@ fn read(path: &str, names: &mut Vec<Vec<String>>, mut pm: Option<std::collection
         if let Some(draw) = draw {
             since.pop();
             names.push(std::mem::take(&mut since));
-            out.push(Logged { draw, maybe, between: names.len() - 1 });
-            maybe = 0;
+            out.push(Logged { draw, between: names.len() - 1 });
         }
     }
     out
@@ -147,8 +150,8 @@ fn main() {
     let show_where = args.iter().any(|a| a == "--where");
     let around: i64 = arg("--around").expect("--around").parse().expect("unix seconds");
     let window: i64 = arg("--window").map_or(900, |w| w.parse().expect("seconds"));
-    let maybe_total: usize = draws.iter().map(|d| d.maybe).sum();
-    println!("logged draws: {}; bot commands without CmdStart: {maybe_total}", draws.len());
+    let director = draws.iter().filter(|d| matches!(d.draw, Draw::Unknown { .. })).count();
+    println!("logged draws: {} (of them {director} seeds of bot commands without CmdStart, taken as draws)", draws.len());
     const PROBE: usize = 24;
     let mut found = None;
     'search: for dt in 0..=window {
@@ -168,7 +171,7 @@ fn main() {
         std::process::exit(1);
     };
     println!("seed: time {t} ({:+} s from --around), {first} engine draws before the first logged one", t - around);
-    let (mut matched, mut from_maybe, mut unexplained, mut places) = (0usize, 0usize, 0usize, 0usize);
+    let (mut matched, mut unexplained, mut places) = (0usize, 0usize, 0usize);
     let mut i = 0;
     while i < draws.len() {
         let mut probe = g.clone();
@@ -178,11 +181,11 @@ fn main() {
             i += 1;
             continue;
         }
-        // Up to the maybe points plus 64: a server spawn alone draws 16 salts unseen.
-        let limit = draws[i].maybe + 64;
+        // Up to 64: a server spawn alone draws 16 salts unseen.
+        let limit = 64;
         match (1..=limit).find(|&k| run_matches(&skip(&g, k), &draws, i, 4)) {
             Some(k) => {
-                println!("hidden draws before logged draw {i}: {k} ({} bot commands without CmdStart before it)", draws[i].maybe);
+                println!("hidden draws before logged draw {i}: {k}");
                 if show_where {
                     // The calls logged since the previous logged draw, by function, in first-seen order.
                     let mut counts: Vec<(String, usize)> = Vec::new();
@@ -197,17 +200,16 @@ fn main() {
                 }
                 g = skip(&g, k);
                 places += 1;
-                from_maybe += k.min(draws[i].maybe);
-                unexplained += k.saturating_sub(draws[i].maybe);
+                unexplained += k;
             }
             None => {
-                println!("lost at draw {i} of {} ({} maybe points before it)", draws.len(), draws[i].maybe);
+                println!("lost at draw {i} of {}", draws.len());
                 break;
             }
         }
     }
     println!(
-        "reproduced: {matched} of {} logged draws, bit for bit; hidden engine draws at {places} places: {from_maybe} at bot commands without CmdStart, {unexplained} unexplained",
+        "reproduced: {matched} of {} logged draws, bit for bit; hidden engine draws at {places} places: {unexplained} unexplained",
         draws.len()
     );
     if matched != draws.len() {
