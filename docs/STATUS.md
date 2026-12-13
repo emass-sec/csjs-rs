@@ -1,9 +1,23 @@
 # STATUS (resume point)
 
-Updated: 2026-12-13, session 24 (**task 6b-R done: stopped at the 6b-R review checkpoint**). **S4 in progress
-(D20, D21, D23, D26); 6b-R is on branch `s4/task-6b-r`, built on `stage/s4` plus UA (`2323c10`).** S3 accepted and
-closed; `stage/s3` merged into `main` (fast-forward, `13ef58e`). S1 and S2 were closed and merged earlier (D18).
-Nothing pushed.
+Updated: 2026-12-13, session 25 (**6b-R accepted (D27) and integrated; browser join rerun and passing; task 6c
+started on branch `s4/task-6c`**). **S4 in progress (D20, D21, D23, D26, D27).** `stage/s4` is at `4be0b05`
+(fast-forward from `3574a75`). S3 accepted and closed; `stage/s3` merged into `main` (fast-forward, `13ef58e`). S1
+and S2 were closed and merged earlier (D18). Nothing pushed.
+
+Session 25 (you accepted 6b-R, approved its integration and task 6c with carried criteria (D27), and asked for the
+blocked browser join first; details in `docs/s4-results.md` 6c):
+- **Integration:** the untracked copy of the review was byte-identical to the committed one (same blob, same
+  SHA-256); moved to a gitignored backup under `private/`; `stage/s4` fast-forwarded to `4be0b05`.
+- **Memory after the host reboot (16 GB WSL2):** VM 15,312 MB available of 16,380 MB; Windows free commit 23,034 MB
+  of 32,934 MB. Guard kept at 8,000 MB.
+- **Browser join rerun (`s6c-pre-join`), passing:** playable at 9.5 s, 591 assets, 2,146 units walked, netchan and
+  message verifiers "mismatches: none"; equal to the pre-6b run within timing. **No 6b/6b-R regression.**
+- **Found (pre-existing since 5c, not a regression):** the S3 sign-on verifier fails on S4 browser captures (the
+  `info` query unanswered, the challenge's bandwidth-test flag, then a cascade). Same eight lines on the pre-6b
+  capture. Needed for M2, so it is a 6c item.
+- **Next action:** task 6c (M2, the four engine slots, distinct-map level changes against a C recording, the 66
+  uncompared fact pairs, bounded retention), up to the 6c review checkpoint.
 
 Session 24 (you accepted the 6b review, D24 with modifications, UA/D25, and asked for task 6b-R; details in
 `docs/s4-results.md` 6b-R, the design in `docs/game-interface.md` section 20):

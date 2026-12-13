@@ -1828,3 +1828,52 @@ committed file, but git refuses to overwrite an untracked file:
 ```sh
 git -C ~/code/csjs-rs merge --ff-only s4/task-6b-r     # on stage/s4
 ```
+
+*Done 2026-12-13 (D27):* the untracked copy was checked byte-identical to the committed file (same git blob
+`4e69b51`, same SHA-256), moved to a gitignored backup under `private/`, and `stage/s4` was fast-forwarded from
+`3574a75` to `4be0b05`.
+
+## Task 6c: M2 and snapshots against the reference
+
+Approved 2026-12-13 (D27), with the acceptance criteria listed under S4 task 6 in `BUILD-PLAN.md`. Work is on
+branch `s4/task-6c`, started from `stage/s4` at `4be0b05`.
+
+### 6c-0. Before 6c: host memory, and the browser join after 6b and 6b-R [verified, ran]
+
+**Memory, rechecked after the Windows host rebooted with the 16 GB WSL2 allocation** (VM uptime 2 min):
+
+| Where | Measured |
+|---|---|
+| VM (`/proc/meminfo`) | `MemTotal` 16,380 MB, `MemAvailable` 15,312 MB, swap 8,192 MB free; Docker sees 16.7 GB |
+| Windows host (`Win32_OperatingSystem`) | free commit 23,034 MB of 32,934 MB; free physical 23,326 MB of 32,678 MB |
+
+The browser test's guard was kept as it is: it refuses to start below 8,000 MB of host free commit
+(`HOST_START_MB`), and its watchdogs stop the browser below 2,000 MB `MemAvailable` or 3,000 MB host free commit.
+
+**Run `s6c-pre-join`** (`e2e/s4/browser.sh`, synthetic game on `de_dust2`, `csrs-server` rebuilt at `4be0b05`),
+compared with `s6b-join` (6b-0b, at `d352516`, the last run before 6b):
+
+| | `s6b-join` (before 6b) | `s6c-pre-join` (after 6b-R) |
+|---|---|---|
+| Playable | 9.5 s | 9.5 s |
+| Assets | 591 files, 0 failed | 591 files, 0 failed |
+| Walk (server's once-a-second origins) | 2,130 units, ends at (-649.1, 2064, -92) | 2,146 units, ends at (-649.0, 2064, -92) |
+| Server log | 47 lines, no warning or error | 47 lines, no warning or error |
+| Client console errors | 0 | 0 |
+| `csrs-netchan` `verify_capture` | 593 server datagrams, mismatches none | 595, mismatches none |
+| `csrs-msg` `verify_capture` (strict) | 534 `svc_time`, 7,682 user commands, mismatches none | 535, 7,737, mismatches none |
+| Minimum VM `MemAvailable` / host free commit | 11.9 GB / n.a. | 14,188 MB / 20,387 MB |
+
+The screenshots show the lit map and the moved view. **No regression from 6b or 6b-R** was found in the synthetic
+game's path. The small differences in counts follow from timing (the run is wall-clock driven).
+
+**Found: the S3 sign-on verifier fails on S4 browser captures, and has since before 6b** [verified, ran]. 5c-11 and
+6b-0b ran only the netchan and message verifiers. `csrs-signon`'s `verify_capture` (with `--maps`) gives the **same
+eight mismatch lines on both captures**, so 6b and 6b-R did not cause them. The map CRC check, the shapes of the
+`sendres` and `spawn` replies, and the re-encoding of every connectionless datagram pass. What fails is the server
+machine's prediction of the Rust server's connectionless replies: the client's `info` query gets no answer
+(conn 1); the `challenge` reply's bandwidth-test flag is not the one C would send; and the rest (the
+`client_connect`, the sign-on replies, four commands "with no slot") cascades from that **[inferred from the
+mismatch lines; cause not yet traced in code]**. M2 requires the capture to pass the S3 verifiers, so this is now a
+6c item.
+
