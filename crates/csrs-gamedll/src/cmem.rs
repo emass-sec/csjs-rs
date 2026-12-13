@@ -250,6 +250,11 @@ impl CMemory {
         p
     }
 
+    /// The block already made for `path` (any case), if there is one.
+    pub(crate) fn studio_cached(&self, path: &str) -> Option<*mut u8> {
+        self.studio.borrow().get(&path.to_ascii_lowercase()).map(|b| b.ptr.as_ptr())
+    }
+
     /// The studio blocks made, and their bytes.
     pub(crate) fn studio_usage(&self) -> (usize, usize) {
         let m = self.studio.borrow();

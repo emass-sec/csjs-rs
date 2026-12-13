@@ -56,6 +56,7 @@ mod game;
 mod heap;
 mod legacy;
 mod pmove;
+mod netstate;
 mod region;
 pub mod report;
 mod store;

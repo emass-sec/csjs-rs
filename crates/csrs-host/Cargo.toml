@@ -20,6 +20,11 @@ csrs-signon = { path = "../csrs-signon" }
 csrs-text = { path = "../csrs-text" }
 csrs-ws = { path = "../csrs-ws" }
 
+# `csrs-server --game library` (S4 task 6c, M2): the game library hosted by the adapter, which loads only i386
+# Linux shared objects.
+[target.'cfg(all(target_os = "linux", target_arch = "x86"))'.dependencies]
+csrs-gamedll = { path = "../csrs-gamedll" }
+
 [dev-dependencies]
 csrs-bitio = { path = "../csrs-bitio" }
 csrs-capture = { path = "../csrs-capture" }

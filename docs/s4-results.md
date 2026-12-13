@@ -2177,3 +2177,160 @@ after `ClientPutInServer`, so the client callbacks came first.
   kept 5a aliasing case is still reported, as it must be. The real-library tests (`client_move` among them) compile
   under Miri but skip, since no library or game data is given there. One first attempt ran i686 in the x86-64 Miri
   image, which has no i686 sysroot, and failed to build. Rerun in the right image.
+
+### 6c-10. The network frame from the library: the snapshot callbacks (third M2 item) [verified, ran]
+
+Every frame a client gets is now made by the hosted library through the existing network events
+(`game-interface.md` 18.8), with the engine's **read-only query** lent, not the context:
+
+| Event | Library function | Engine slots it reaches |
+|---|---|---|
+| `baseline` | `CreateBaseline` | none (number and entity type preset, the hull vectors passed as pointers, as Xash passes them) |
+| `setup_visibility` | `SetupVisibility` | `SetFatPVS` (124), `SetFatPAS` (125): the engine's fat set into the adapter's 16 KB buffers |
+| `add_to_full_pack` | `AddToFullPack` | `CheckVisibility` (126): our buffers recognised by address, else read as a set of the same length (partial) |
+| `client_data` | `UpdateClientData` | none |
+| `weapon_data` | `GetWeaponData` | none (an answer of 0 is "no weapons") |
+
+- **Query-only lending.** `active::with_query_lent` publishes a `dyn Query` with nothing mutable lent. The
+  `with_query!` macro serves a read-only slot from the context when one is lent, else from the query, else refuses
+  it. Fourteen existing read-only slots moved to it: the cvar reads (57, 58, 116), `Time` (93), `DecalIndex` (44),
+  the physics-info reads (119, 121), the user and auth ids (113, 143), `CanSkipPlayer` (131), the voice-listening
+  read (141), `ModelFrames` (4) and the two finds (14, 16); the three new slots below use it too. A slot that would
+  change the simulation is refused during a network event, and the test requires that none was.
+- **`GetCurrentPlayer` (130)** through the query: the engine sets `current_client` while it writes a client's datagram
+  (`sv_frame.c:822-895`), and the encoders get the same index (`Encoder::set_current_player`).
+- **`ModelIndex` (3)**, which the frame reached first: C's name preparation (one leading slash dropped, cut to 63 bytes,
+  backslashes fixed), then the precache lookup (`sv_game.c:1298-1317`).
+- The C structs become the native types in a new module, `netstate.rs`, with a field-by-field test.
+- Native interface additions in this part: `Query::current_client`, `Query::view_entity` (the client's view entity
+  for `SetupVisibility`), `Query::cvar_generation` (6c-11), `Query::server_info` and `Context::set_server_info`
+  (6c-13); `Encoder::set_current_player` in `csrs-delta`.
+
+Check: `crates/csrs-gamedll/tests/client_net.rs` (i686, real library). S3's headless client (`csrs-probe`) joins over
+the engine's in-memory transport, with the game data's `delta.lst`. It signs on, sends `jointeam 2` and `joinclass 1`,
+and walks for 1,500 frames. In one run: `CreateBaseline` 47 calls, `SetupVisibility`, `UpdateClientData` and
+`GetWeaponData` 737 each, `AddToFullPack` 67,065, `CheckVisibility` 24,672. Every frame is applied (1 full, 735
+delta); every message decodes; nothing is refused, unsupported or a bad argument. Every entity, the player included,
+decodes to the server's own origin within 0.031 units, and the client data within 0.0076. With the SSE2 build under
+both `MALLOC_PERTURB_` fills.
+
+### 6c-11. A walking frame took 16 ms; now 0.13 ms [verified, measured]
+
+The first WebSocket session (6c-12) showed the server at half speed once the player walked: `sv.time` 12.5 s at
+24.8 s of wall time, and 56 frames in 20 s. The in-process test reproduced it in a release build: a host frame took
+**16.5 ms** with a client in the game (the budget is 10 ms at `sys_ticrate 100`), against 1.5 ms before. Two causes,
+found with callgrind (`csrs-valgrind` image):
+
+1. **`GetModelPtr` read the model file at every call**, though its comment said once per model. The cache was lazy,
+   but the caller loaded the file before asking it. `CBasePlayer::SetAnimation` asks on every `PostThink`. Now the
+   file is read only on a cache miss. `client_net` asserts at most one read per model (`Report::studio_reads`). This
+   was a defect of 6c part 1.
+2. **The cvar mirrors were copied before every call into the library** (40% of the instructions in the profile):
+   every registered name looked up and its string cloned, about 90 times per frame. `sync_cvar` compares with the
+   adapter's own copy, so the copy wrote nothing unless the engine had changed. The engine's cvars now count changes
+   (`Query::cvar_generation`), and `prepare` skips the copy while the count and the number of mirrors are unchanged.
+   Behaviour is the same; a unit test covers the counter.
+
+Result: **0.133 ms** per walking frame in release (0.9 ms in debug), and the whole test went from 22 s to 0.4 s. The
+WebSocket session now keeps time: 978 frames in 20 s, and the walk covers 1,986 units, against 245.
+
+### 6c-12. `csrs-server --game library`, over WebSocket, through S3's verifiers [verified, ran]
+
+- **`csrs-server --game library --library <cs_server.so>`** (i686 Linux builds only) hosts the library on the
+  adapter's store with the native delta encoders. `Server<G, S>` is now generic over the store (`Server::start`
+  takes an engine the caller built). There are new options `--cvar name=value` and, already there, `--max-edicts`.
+- **`e2e/s4/library-probe.sh <run>`** runs it in a container. The WebSocket probe joins through `csrs-capture`'s
+  byte-transparent proxy, and the script then runs S3's three verifiers on the capture. With `SERVER=c` the same
+  session runs against the C reference instead: `target/refs/engine-sse2` with the same SSE2 library and the same
+  settings (4 players, 2,048 edicts, hostname, `sys_ticrate 100`, `mp_freezetime 0`). The probe binary gained a
+  repeatable `--cmd`, sent once in the game.
+- **Three fixes to the probe**, all on the client side. Each was found by the sign-on verifier, and each makes the
+  probe behave as the real client does:
+  - **The bandwidth test was off** (`test_bandwidth: false`). Since 6c-6 the server offers it, and the verifier models
+    the real client, which has `cl_test_bandwidth 1` (`cl_main.c:53`). It is now on.
+  - **The probe binary resent on a fixed 6 s timer**, ignoring the client machine's "now" after a passed test. Its
+    `connect` therefore came 6 s late, and the server refused it ("no challenge for your address"). **That refusal is
+    C's behaviour:** a challenge is valid only in the current and the previous 5-second window (`sv_client.c:24`,
+    `:133-147`). Now `Probe::receive` sends a due resend at once, as `CL_CheckForResend` runs every frame. The binary
+    follows `resend_delay()` for the 2 s and 6 s cases.
+  - **The consistency answer and `spawn` went in the ordinary reliable message.** The real client sends them as
+    netchan fragments (`cl_main.c:3332-3346`), and the verifier checks that. They now go as fragments.
+
+**Result (`s6c-lib8`, Rust; `s6c-c1`, C):** both captures pass all three verifiers with **no mismatches**:
+- netchan: about 1,000 server datagrams each;
+- messages, strictly: every changed-field set equal to the server's, about 1,100 user commands re-encoded bit for bit;
+- sign-on: the handshake with the bandwidth test, the map CRC, and every sign-on reply in the predicted shape.
+
+The browser half of M2 is still blocked by host memory (6c-14).
+
+### 6c-13. Against C: the sign-on equal, and C sends with no custom encoders [verified, ran]
+
+**Found: in this Xash tree, ReGameDLL's delta encoders are never active during play.** At library load
+`SV_LoadProgs` runs `Delta_Init`, then the library's `RegisterEncoders` (`sv_game.c:5335-5338`). But every
+`SV_SpawnServer`, the first map's included, calls `Delta_Init` again (`sv_init.c:941`). Its `Delta_Shutdown` clears
+every table's `userCallback` (`net_encode.c:965-974`), and nothing registers the encoders again. Measured on the C
+capture: re-encoding its frames with ReGameDLL's encoders differs in 506 of 950 frames, with **no** encoder in
+**16**. The difference is the local player's own origin, which C sends and `Player_Encode` would switch off. (The
+16 left over are angle-rounding cases; the Rust session has 23 of 976 of the same kind.) `signon_compare` and
+S3's earlier figures did not catch it: the field-set check covers continuing entities only, and measured with the
+same port.
+
+- **The engine now does what C does** (`Engine::set_delta`): the encoders are linked at load, and the first map spawn
+  unlinks them for good (`encoders_unlinked()` reports their names). Test:
+  `a_map_spawn_unlinks_the_games_delta_encoders_as_c_does`. For review: this is parity with the C reference. The
+  native port of the encoders (`csrs_delta::encoders::ReGame`) stays, and the verifier can still measure against it
+  (`CSRS_FRAME_ENCODERS=regame`); its default is now no encoder.
+- **`svs.serverinfo` is now one info string**, as in C: `FCVAR_USERINFO` cvars enter it on registration and change
+  (`Cvar_UpdateInfo`, `cvar.c:138`), and the game writes into it with `SetKeyValue` (`sv_game.c:3882-3889`, new
+  `Context::set_server_info` and `Query::server_info`). ReGameDLL's `pmove` key (`client.cpp:3829`) now reaches the
+  sign-on's `fullserverinfo`; before, the adapter kept it in its own buffer and reported it partial. **Gap,
+  recorded:** C broadcasts `fullserverinfo` when such a cvar changes; neither the engine nor the deployed game has one.
+
+**The sign-on comparison** (`signon_compare --rust-capture`): the C capture against the hosted library's, decoded with
+S3's client-side reader. Both sides carry the library's own entities, so **the baselines are compared too**:
+
+| | C | Rust | equal |
+|---|---|---|---|
+| Delta tables, movevars | 242 | 242 | 242 |
+| User-message registrations, light styles | 98 | 98 | 98 |
+| Resource list, resource request, server data, sign-on number, `SetView`, voice, print | 8 | 8 | 8 |
+| **`svc_spawnbaseline` (every entity, every field)** | 1 | 1 | **1** |
+| Server info (`fullserverinfo`) | 1 | 1 | 1 |
+| The library's join-time user messages | 94 | 94 | 93 |
+
+The engine message order is equal. **The one difference is `RoundTime`**, the round clock at the moment of joining
+(292 against 296 seconds left). It depends on when the probe joined. Other players' userinfo is not compared (as
+before). The first comparison also showed `max_edicts` (the C image's own `gameinfo.txt` says 2,048) and the host
+name. Both were settings, now passed to the Rust server too.
+
+**Not compared, and why:** the frames during play, frame by frame. Each session is driven by the wall clock (when
+the probe joins, how many commands each frame carries), so two sessions do not produce the same frames. What is
+compared instead: the strict decoding of every frame on both sides; the changed fields of every entity against the
+server's; whole-frame re-encoding (16 and 23 residual frames, the same kind); and the deterministic sign-on above.
+
+### 6c-14. Checks for the third part [verified, ran]
+
+- `scripts/gamedll-m1.sh` on i686 with the real library: all passed. It now ends with `client_net` on the SSE2 build
+  under both fills. M1 6,271 calls and 16,075/16,075 facts, now **94 of 159** slots implemented; `two_maps`;
+  `level_changes` 42,248/42,248 calls and 113,622/113,622 facts under both fills; `client_move` strict 1,050/1,050
+  on SSE2, 162 of 1,050 differing on x87 (diagnostic).
+- Workspace tests: 98 binaries, 436 passed, 0 failed. In a first run under load (Valgrind and Miri running beside
+  it), `csrs-capture`'s `proxy` test failed once at `tests/proxy.rs:66`. It then passed 3 times of 3 alone and in the
+  full rerun. This part does not touch that crate. **Inferred:** a race in the test, which parses the capture file
+  while the proxy's writer may be mid-batch. Not traced; recorded.
+- Clippy clean (fuzz targets included); `scripts/wasm-check.sh` ok.
+- `experiments/synth-run`: the three targets equal, and all 3,001 tick hashes identical to `2f63129`. The encoder
+  unlink, the cvar counter and the server-info string do not change the synthetic game.
+- **Valgrind** (`experiments/valgrind/run.sh client_net`, SSE2 build): passes.
+  - Uninitialised values: the same 5 contexts as at 6c-9, all in `cs_server.so`'s `CHalfLifeMultiplay::Think` from
+    `StartFrame`. They recur every frame, which gives 7,845 errors over the 1,500 frames. None ours.
+  - Definitely lost: 43,607 bytes in 28 blocks. All are allocations of the adapter, the store and `CHeap`, kept for
+    the process lifetime (rule 7). The growth from 6c-9's 10.5 KB is mostly the two 16 KB fat-set buffers. With 28
+    blocks over 1,500 frames, nothing grows per frame.
+  - Possibly lost: 4.8 MB in 525 blocks, not printed (inferred to be interior pointers into the arena, as at 6c-9).
+- **Miri**: `experiments/miri/run.sh` on x86-64, and `csrs-miri-i686` for i686. No undefined behaviour under strict
+  provenance, with Stacked Borrows and with Tree Borrows, on both targets: 19 unit tests (the new `netstate` one among
+  them), the stand-in, probe and dual-store tests, and the doctests. The kept 5a case is still reported. The
+  real-library tests (`client_net` among them) compile under Miri and skip.
+- **Host memory, for the browser half of M2:** VM `MemAvailable` 15,106 MB; Windows free commit **2,409 MB**, below
+  the 8,000 MB guard. The browser join with ReGameDLL was not run, and the guard was not forced.

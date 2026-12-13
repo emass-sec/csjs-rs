@@ -3,11 +3,13 @@
 //! listener (the C engine's or `csrs-server`).
 //!
 //! Usage: `csrs-probe --connect host:port --delta <delta.lst> [--seconds 20] [--out run.jsonl] [--name probe]
-//! [--walk] [--root <game-data root>]`
+//! [--walk] [--root <game-data root>] [--cmd <text>]...`
 //!
 //! Writes one JSON line per server message (`seq`, `frag`, `name`, `debug`), then a summary line. With `--walk`
 //! the probe walks once it is in the game: forward, then turning, then backward, then standing, in 2-second steps.
 //! With `--root` the probe answers a consistency list with its own files' hashes (without, it answers zeros).
+//! Each `--cmd` is a string command sent, in order, once the probe is in the game (`--cmd "jointeam 2" --cmd
+//! "joinclass 1"`: Counter-Strike keeps a new player an observer until it picks a team and a class).
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
@@ -26,6 +28,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let (mut connect, mut delta, mut seconds, mut out, mut pname, mut walk) = (String::new(), String::new(), 20.0f64, None::<String>, "probe".to_owned(), false);
     let mut root: Option<String> = None;
+    let mut cmds: Vec<String> = Vec::new();
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| die(&format!("{a} needs a value")));
         match a.as_str() {
@@ -36,6 +39,7 @@ fn main() {
             "--name" => pname = val(),
             "--walk" => walk = true,
             "--root" => root = Some(val()),
+            "--cmd" => cmds.push(val()),
             _ => die(&format!("unknown argument {a}")),
         }
     }
@@ -105,7 +109,13 @@ fn main() {
         for ev in events {
             match ev {
                 Event::Binary(d) => {
-                    for r in p.receive(&d) {
+                    let connecting = matches!(p.state(), csrs_signon::client::State::Connecting(_));
+                    let replies = p.receive(&d);
+                    // A handshake datagram sent from here (`bandwidth`, `connect`) restarts the resend timer.
+                    if connecting && !replies.is_empty() {
+                        last_resend = Instant::now();
+                    }
+                    for r in replies {
                         send(&mut s, r);
                     }
                 }
@@ -115,7 +125,13 @@ fn main() {
             }
         }
         let now = start.elapsed().as_secs_f64();
-        if !p.active() && p.state() != &csrs_signon::client::State::Disconnected && last_resend.elapsed() > Duration::from_secs(6) && matches!(p.state(), csrs_signon::client::State::Connecting(_)) {
+        // The client machine's resend timer (`CL_CheckForResend`): 2 s during the bandwidth test, else 6 s.
+        let due = match p.resend_delay() {
+            csrs_signon::client::Resend::Never => false,
+            csrs_signon::client::Resend::Now => true,
+            csrs_signon::client::Resend::After(s) => last_resend.elapsed() > Duration::from_secs_f32(s),
+        };
+        if due {
             last_resend = Instant::now();
             for d in p.resend() {
                 send(&mut s, d);
@@ -123,6 +139,9 @@ fn main() {
         }
         if p.active() && active_at.is_none() {
             active_at = Some(now);
+            for c in &cmds {
+                p.queue_command(c);
+            }
         }
         if let (true, Some(o)) = (p.active(), p.clientdata_origin()) {
             if let Some(l) = last_origin {

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A server: the engine, a native game, the network layer, a map from the game files, and the host loop.
+//! A server: the engine, a game, the network layer, a map from the game files, and the host loop. The game is a
+//! native one on the native store ([`Server::load`]) or any game on any store the caller prepared the engine with
+//! ([`Server::start`]; the game library hosted by `csrs-gamedll` on its C-layout store, S4 task 6c).
 
 use csrs_delta::{Encoder, NoEncoder, Tables};
 use csrs_engine::net::{NetServer, Transport};
 use csrs_engine::time::{Clock, HostTimer};
 use csrs_engine::{Cx, Engine, Resources, Settings};
-use csrs_game::{Game, NativeStore};
+use csrs_game::{EntityStore, Game, NativeStore};
 
 use crate::files::DirResources;
 use crate::ws::WsTransport;
@@ -21,16 +23,18 @@ pub struct Config {
     /// The edict limit, overriding the game folder's `gameinfo.txt`/`liblist.gam` ([`DirResources::game_info`]).
     /// The deployed C server ships its own `gameinfo.txt` with 2048.
     pub max_edicts: Option<usize>,
+    /// Cvars set after the game's `init` and before the map loads (as `+name value` on the C server's command line).
+    pub cvars: Vec<(String, String)>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { map: "de_dust2".into(), max_clients: 4, seed: 1234, ticrate: 100.0, max_edicts: None }
+        Config { map: "de_dust2".into(), max_clients: 4, seed: 1234, ticrate: 100.0, max_edicts: None, cvars: Vec::new() }
     }
 }
 
-pub struct Server<G> {
-    pub engine: Engine<NativeStore>,
+pub struct Server<G, S: EntityStore = NativeStore> {
+    pub engine: Engine<S>,
     pub game: G,
     pub net: NetServer,
     pub timer: HostTimer,
@@ -42,16 +46,37 @@ where
 {
     /// Loads `delta.lst` and the map from `files`, with `encoder` as the game's delta encoders, and activates the
     /// map. `now` is the host clock's first reading.
-    pub fn load(files: DirResources, cfg: &Config, mut game: G, encoder: Box<dyn Encoder>, now: f64) -> Result<Self, String> {
+    pub fn load(files: DirResources, cfg: &Config, game: G, encoder: Box<dyn Encoder>, now: f64) -> Result<Self, String> {
+        let max_edicts = cfg.max_edicts.unwrap_or(files.game_info().max_edicts);
+        let settings = Settings { max_clients: cfg.max_clients, max_edicts, ..Settings::default() };
+        let engine = Engine::new(NativeStore::new(settings.max_edicts), settings, cfg.seed);
+        Server::start(engine, files, cfg, game, encoder, now)
+    }
+}
+
+impl<G, S> Server<G, S>
+where
+    S: EntityStore,
+    G: for<'a> Game<Cx<'a, S>>,
+{
+    /// The edict limit `cfg` and the game folder give, for a caller that builds the engine itself.
+    pub fn max_edicts(files: &DirResources, cfg: &Config) -> usize {
+        cfg.max_edicts.unwrap_or(files.game_info().max_edicts)
+    }
+
+    /// Starts a server on an engine the caller made (with its store, settings and seed, and any legacy hooks):
+    /// loads `delta.lst` and the map from `files`, with `encoder` as the game's delta encoders, runs the game's
+    /// `init`, and activates the map. `now` is the host clock's first reading.
+    pub fn start(mut engine: Engine<S>, files: DirResources, cfg: &Config, mut game: G, encoder: Box<dyn Encoder>, now: f64) -> Result<Self, String> {
         let delta = files.load("delta.lst").ok_or("delta.lst missing")?;
         let tables = Tables::from_delta_lst(&delta).map_err(|e| format!("delta.lst: {e:?}"))?;
         let bsp = files.load(&format!("maps/{}.bsp", cfg.map)).ok_or_else(|| format!("maps/{}.bsp missing", cfg.map))?;
-        let max_edicts = cfg.max_edicts.unwrap_or(files.game_info().max_edicts);
-        let settings = Settings { max_clients: cfg.max_clients, max_edicts, ..Settings::default() };
-        let mut engine = Engine::new(NativeStore::new(settings.max_edicts), settings, cfg.seed);
         engine.set_resources(Box::new(files));
         engine.set_delta(tables.clone(), encoder);
         engine.init(&mut game);
+        for (k, v) in &cfg.cvars {
+            engine.set_cvar(k, v);
+        }
         engine.load_map(&mut game, &cfg.map, &bsp).map_err(|e| format!("map {}: {e:?}", cfg.map))?;
         let net = NetServer::new(tables, cfg.max_clients);
         Ok(Server { engine, game, net, timer: HostTimer::new(now, cfg.ticrate) })

@@ -71,6 +71,20 @@ impl<S: EntityStore> Engine<S> {
     where
         G: for<'a> Game<Cx<'a, S>>,
     {
+        // `SV_SendClientMessages` (`sv_frame.c:822-895`) makes each client `sv.current_client` while its message is
+        // built: the game's encoders (`pfnGetCurrentPlayer`) and `SND_FILTER_CLIENT` see it.
+        let old = self.current_client.replace(c);
+        self.encoder.set_current_player(i32::from(c.0));
+        let w = self.client_datagram_as_current(game, c, outgoing_sequence);
+        self.encoder.set_current_player(old.map_or(-1, |o| i32::from(o.0)));
+        self.current_client = old;
+        w
+    }
+
+    fn client_datagram_as_current<G>(&mut self, game: &mut G, c: ClientId, outgoing_sequence: u32) -> Option<BitWriter>
+    where
+        G: for<'a> Game<Cx<'a, S>>,
+    {
         let t = self.tables.clone()?;
         let ci = usize::from(c.0);
         let mut w = buffer(MAX_DATAGRAM);
