@@ -1,12 +1,60 @@
 # STATUS (resume point)
 
-Updated: 2026-12-13, session 25 (**6b-R accepted (D27) and integrated; browser join rerun and passing; task 6c
-parts 1 to 3 done on branch `s4/task-6c`: the carried 6c criteria for the game library, a client moving through the
-library's own `PM_Move`, and the network frame from the library, joined over WebSocket and compared with C; M2 done
-except the browser join, blocked by host memory**). **S4 in progress
-(D20, D21, D23, D26, D27).** `stage/s4` is at `4be0b05` (fast-forward from `3574a75`). S3 accepted and closed;
-`stage/s3` merged into `main` (fast-forward, `13ef58e`). S1 and S2 were closed and merged earlier (D18). Nothing
-pushed.
+Updated: 2026-12-13, session 26 (**6c part 3 accepted (D28), the engine clearing the game's delta encoders at map
+load as Xash does; the ReGameDLL browser join passes: the unmodified browser signs on, picks a team, spawns and walks,
+and all three S3 verifiers pass; every re-encode discrepancy investigated, all explained but one spawn command in
+two sessions (6c-16). M2 provisionally accepted, its check met; found: the server stops at a round's end
+(`pfnPlaybackEvent`)**).
+**S4 in progress (D20, D21, D23, D26, D27, D28).** Work on branch `s4/task-6c-4` (from `s4/task-6c` at `d0af5aa`).
+`stage/s4` is at `4be0b05`. S3 accepted and closed; `stage/s3` merged into `main` (fast-forward, `13ef58e`). S1 and
+S2 were closed and merged earlier (D18). Nothing pushed, nothing deployed.
+
+Session 26 (you accepted part 3 and the encoder clearing, and asked for the items below; `docs/s4-results.md` 6c-15):
+- **Proxy test failure: cause found, fixed in the test, assertions unchanged.** The capture's header reaches disk
+  only with the writer thread's first batch, so a test that polled before that thread ran read an empty file and
+  panicked. Reproduced every time by delaying the writer (temporary); the test now waits on an unreadable file, then
+  reads it strictly as before.
+- **Performance regression checks, each shown to fail without its fix:**
+  - model caching: 8,867 reads for 2 models with the cache disabled;
+  - cvar sync: there was only an engine-side test before (my part-3 report overstated this). Now `client_net`
+    asserts that every sync has a cause: 8 syncs for 147,170 calls; with the early return removed, 84,640 against a
+    bound of 351.
+- **The re-encode discrepancies, investigated (your second request; 6c-16):** all explained but one command case, and
+  nothing was normalised away.
+  - New tools: a JSON inventory (`verify_capture --inventory`) and the server's own unquantised frames
+    (`csrs-server --frame-dump`, `--server-frames`).
+  - **Entity frames:** all cases, in 9 captures (C included), are redundant float fields of the local player that the
+    sender sent because the raw bits changed while the wire value did not. This is C's own rule (`net_encode.c`).
+    - Where the server's values were recorded, all 435 such fields moved by less than one wire step.
+    - No lost information, no wrong reference or baseline (11,516 references agree).
+    - All 8,850,108 field checks over 12,631 frames decode to the quantised authoritative value.
+  - **Commands:** one command per browser session, right after the spawn, re-sends yaw with an unchanged wire value.
+    Every copy decodes identically.
+    - In 5 of 7 sessions the cause is the client's own angle handling: the engine stores the spawn yaw in
+      (-180°, 180°], and the client DLL's `anglemod` moves it to [0°, 360°). Mechanism verified, instance inferred.
+    - In 2 sessions (yaw +85.6°) that cannot apply, and the cause is open.
+  - **Prediction:** no effect, by analysis, and measured with positive controls (`--nudge`). All three controls were
+    detected, with 0 other corrections over about 7,700 frames of walking.
+  - **Byte-level parity** with C: the same encoding rule and the same discrepancy class in C's and Rust's captures;
+    frames are not compared byte for byte across sessions. **Semantic parity:** shown above.
+- **Found along the way, not fixed:**
+  - **the server stops at the end of a round:** ReGameDLL calls `pfnPlaybackEvent`, unimplemented, and unsupported
+    functions stop the process by design (reproduced with the probe);
+  - **`svc_roomtype` is dropped** (room acoustics only);
+  - **long headless-browser sessions starve and twice closed the page** (inferred: renderer memory).
+- **Browser script library mode** (`GAME=library` in `e2e/s4/browser.sh`): the i686 library server, the join by
+  the team and class menus' number keys, the three verifiers after the run. Synth mode rerun unchanged.
+- **ReGameDLL browser join:** host free commit 18,566 to 19,650 MB before the runs, guard kept and checked.
+  - The first run failed to join. Console commands cannot reach the server while the team menu is up: a harness
+    error, recorded.
+  - The second run, `s6c-lib-browser2`, passes. The player spawns at a counter-terrorist start and walks, the HUD is
+    as in C, and netchan, messages (strict) and sign-on (map CRC equal) all report "mismatches: none".
+- **Next action:** your review of M2. Its check is met; I recommend not marking it complete until a round can end,
+  that is, until `pfnPlaybackEvent` is implemented. Open items:
+  - `pfnPlaybackEvent`, then `svc_roomtype` through `MessageBegin` as C allows;
+  - the open spawn-yaw command (watch the client's raw view angles);
+  - a C browser capture for a message-by-message browser sign-on comparison;
+  - then M3 and PT, which need approval.
 
 Session 25 (you accepted 6b-R, approved its integration and task 6c with carried criteria (D27), and asked for the
 blocked browser join first; details in `docs/s4-results.md` 6c):

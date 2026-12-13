@@ -79,6 +79,10 @@ fn a_scripted_client_connects_signs_on_and_its_moves_run() {
     let mut rng = Scripted::new(&[7, 7, 7, 7]);
     let mut outs = c.signon.start(&mut rng);
     let local = Local { map_crc: None, missing_resources: false };
+    // The frame records (diagnostics, S4 6c): off by default, then on for this run.
+    assert!(e.take_frame_records().is_empty());
+    e.record_frames(true);
+    let mut received: Vec<(u32, Vec<i32>)> = Vec::new();
     for _frame in 0..400 {
         // The client's outputs.
         let mut reliable: Vec<u8> = Vec::new();
@@ -175,6 +179,12 @@ fn a_scripted_client_connects_signs_on_and_its_moves_run() {
                     if let Some(ev) = SignonEvent::from_svc(&m.msg) {
                         outs.extend(c.signon.on_svc(&ev, &local));
                     }
+                    if let (csrs_msg::svc::Svc::PacketEntities(pe), Some(f)) = (&m.msg, &c.cl.frames) {
+                        if pe.applied {
+                            let nums = f.frame_entities(f.frame()).iter().map(|s| i32::from_le_bytes(s[4..8].try_into().unwrap())).collect();
+                            received.push((ch.incoming_sequence, nums));
+                        }
+                    }
                 }
             }
         }
@@ -202,6 +212,24 @@ fn a_scripted_client_connects_signs_on_and_its_moves_run() {
     for k in snaps.chunks(3) {
         assert_eq!(k, ["Time", "ClientData", "PacketEntities"], "{snaps:?}");
     }
+    // Every frame the client applied was recorded by the server under the packet's own sequence, with the same
+    // entities; nothing on the wire changed for recording them (the asserts above ran with it on).
+    let records = e.take_frame_records();
+    assert!(!received.is_empty() && records.len() >= received.len(), "{} records, {} frames", records.len(), received.len());
+    assert!(records.windows(2).all(|w| w[0].sequence < w[1].sequence) && records.iter().all(|r| r.client == 0));
+    for (seq, nums) in &received {
+        let r = records.iter().find(|r| r.sequence == *seq).unwrap_or_else(|| panic!("no record for frame {seq}"));
+        let rn: Vec<i32> = r.entities.iter().map(|s| i32::from_le_bytes(s[4..8].try_into().unwrap())).collect();
+        assert_eq!(&rn, nums, "frame {seq}");
+    }
+    e.record_frames(false);
+    assert!(e.take_frame_records().is_empty());
+    // The prediction measurement's positive control: the player up by exactly dz; a free slot is refused.
+    let z = |e: &csrs_engine::Engine<_>| csrs_game::EntityStore::get(e.store(), 1).map(|r| csrs_game::Record::origin(r)[2]).unwrap();
+    let before = z(&e);
+    assert!(e.nudge_entity(1, 10.0));
+    assert_eq!(z(&e), before + 10.0);
+    assert!(!e.nudge_entity(e.settings().max_edicts - 1, 10.0));
 }
 
 /// S4 task 6c (M2): the handshake answers C gives that the server did not: `info` (`SV_Info`, `sv_client.c:926-974`)

@@ -3,6 +3,7 @@
 //!
 //!   cargo run --release -p csrs-msg --example verify_capture -- <capture.cap> --delta-lst <delta.lst>
 //!       [--spy <pmove-v2.bin>] [--prefix] [--resources <out.tsv>] [--usercmds]
+//!       [--inventory <out.jsonl>] [--server-frames <frames.bin>]
 //!
 //! The capture is walked with csrs-netchan as in its own verifier. Then every netchan message is
 //! read **in order**, command by command, with the context the earlier messages built (no
@@ -23,12 +24,18 @@
 //!
 //! Prints counts only. Captures stay in `private/`; `delta.lst` is read where the game keeps it.
 //!
+//! `--inventory` and `--server-frames` (S4 6c): every entity update and client command whose re-encode differs, with
+//! the server's own unquantized frames when given (`support/inventory.rs`, `csrs-server --frame-dump`).
+//!
 //! `--resources <out.tsv>` (S4 task 2d) also writes each `svc_serverdata` (map, map CRC, hull sizes) and each
 //! `svc_resourcelist` entry (kind, index, name), decoded as above, to a file: game file names, so keep it private.
 //! Each `clc_fileconsistency` answer follows as `consistency` lines (list, resource index, then the MD5 word or
 //! the client's model mins and maxs: S4 task 6a's reference for `csrs_world::studio::studio_bounds`).
 
 use std::collections::{BTreeMap, HashMap};
+
+#[path = "support/inventory.rs"]
+mod inventory;
 
 use csrs_bitio::{BitReader, BitWriter};
 use csrs_capture::format::{read_all, read_prefix, Dir, Kind};
@@ -111,6 +118,8 @@ struct Ctx {
     resources: Option<Vec<String>>,
     /// `--usercmds`: print each new client command.
     print_cmds: bool,
+    /// `--inventory` / `--server-frames`: every differing entity update and client command ([`inventory`]).
+    inv: Option<inventory::Inventory>,
 }
 
 fn main() {
@@ -146,7 +155,8 @@ fn main() {
         read_all(&bytes).expect("capture")
     };
 
-    let mut cx = Ctx { tables, spy_movevars, capture_cmds: HashMap::new(), backup_cmds: HashMap::new(), c: Counts::default(), m: Counts::default(), bad: Counts::default(), resources: opt("--resources").map(|_| Vec::new()), print_cmds };
+    let mut cx = Ctx { tables, spy_movevars, capture_cmds: HashMap::new(), backup_cmds: HashMap::new(), c: Counts::default(), m: Counts::default(), bad: Counts::default(), resources: opt("--resources").map(|_| Vec::new()), print_cmds,
+        inv: (opt("--inventory").is_some() || opt("--server-frames").is_some()).then(|| inventory::Inventory::new(opt("--inventory").as_deref(), opt("--server-frames").as_deref())) };
     let mut conns: BTreeMap<u32, Conn> = BTreeMap::new();
 
     for r in &records {
@@ -225,6 +235,13 @@ fn main() {
         println!("resources: {} lines written", lines.len());
     }
 
+    if let Some(inv) = cx.inv.as_mut() {
+        inv.finish();
+        println!("inventory (S4 6c; --inventory for each case):");
+        for (k, v) in &inv.counts {
+            println!("  {k}: {v}");
+        }
+    }
     println!("records: {}", records.len());
     for (k, v) in &cx.c.0 {
         println!("  {k}: {v}");
@@ -426,6 +443,24 @@ fn measure_frame(data: &[u8], m: &Located<Svc>, pe: &snapshot::PacketEntitiesMsg
     let ours = masked(&w.clone().finish(), ours_bits);
     let theirs = bits_of(data, m.start, m.end);
     let equal = ours_bits == m.end - m.start && ours == theirs;
+    if let Some(inv) = cx.inv.as_mut() {
+        let fi = inventory::FrameIn {
+            tables: t,
+            sequence: cl.incoming_sequence as u32,
+            playernum: sd.playernum,
+            maxclients: sd.maxclients as i32,
+            time,
+            delta_from: pe.delta_from,
+            updates: &pe.updates,
+            old: &old,
+            to: &to,
+            baseline: &baselines,
+            captured_bits: m.end - m.start,
+            ours_bits,
+            equal,
+        };
+        inv.frame(&fi, &mut *enc);
+    }
     if !equal && explain > 0 {
         let k = cx.m.0.get("frames re-encoded from reconstructed values: different bits").copied().unwrap_or(0);
         if k < explain {
@@ -485,17 +520,20 @@ fn client_message(data: &[u8], start: usize, end: usize, seq: u32, dropped: i32,
                         cx.c.addn("new usercmds", mv.newcmds as u64);
                         // Measured: each command re-encoded from its decoded *values* (task 4).
                         let mut from = vec![0; layout(StructId::UserCmd).size];
-                        for (d, sent) in mv.decoded.iter().zip(&mv.cmds) {
+                        let numcmds = mv.cmds.len();
+                        for (k, (d, sent)) in mv.decoded.iter().zip(&mv.cmds).enumerate() {
                             let mut a = BitWriter::new(256);
                             codec::write_usercmd(&mut a, &s.sv.tables, &mut NoEncoder, &from, d).unwrap();
                             let mut b = BitWriter::new(256);
                             codec::write_sent(&mut b, &s.sv.tables[TableId::UserCmd], sent);
                             let (na, nb) = (a.pos(), b.pos());
-                            cx.m.add(if na == nb && masked(&a.finish(), na) == masked(&b.finish(), nb) {
-                                "usercmds re-encoded from decoded values: same bits"
-                            } else {
-                                "usercmds re-encoded from decoded values: different bits"
-                            });
+                            let equal = na == nb && masked(&a.finish(), na) == masked(&b.finish(), nb);
+                            cx.m.add(if equal { "usercmds re-encoded from decoded values: same bits" } else { "usercmds re-encoded from decoded values: different bits" });
+                            if let Some(inv) = cx.inv.as_mut() {
+                                // `CL_WritePacket` writes the oldest command first: the k-th of n is number seq - (n - 1 - k).
+                                let number = seq.wrapping_sub((numcmds - 1 - k) as u32);
+                                inv.usercmd(&s.sv.tables, seq, k, number, &from, d, sent, equal);
+                            }
                             from = d.clone();
                         }
                         for d in &mv.decoded[mv.numbackup as usize..] {
@@ -506,7 +544,11 @@ fn client_message(data: &[u8], start: usize, end: usize, seq: u32, dropped: i32,
                             let l = layout(StructId::UserCmd);
                             let at = |_: &[u8], n: &str| l.members.iter().find(|m| m.name == n || m.name.strip_suffix("[0]") == Some(n)).map(|m| m.offset).unwrap_or_else(|| panic!("usercmd member {n}"));
                             let f = |d: &[u8], n: &str| { let o = at(d, n); f32::from_le_bytes(d[o..o + 4].try_into().unwrap()) };
-                            for d in &mv.decoded[mv.decoded.len() - mv.newcmds as usize..] {
+                            let first_new = mv.decoded.len() - mv.newcmds as usize;
+                            for (j, d) in mv.decoded[first_new..].iter().enumerate() {
+                                // The command number, as the inventory counts it (`CL_WritePacket` writes the oldest first).
+                                let number = seq.wrapping_sub((mv.decoded.len() - 1 - (first_new + j)) as u32);
+                                print!("cmd {number} ");
                                 let o = at(d, "msec");
                                 let va = at(d, "viewangles");
                                 let ang: Vec<f32> = (0..3).map(|k| f32::from_le_bytes(d[va + 4 * k..va + 4 * k + 4].try_into().unwrap())).collect();

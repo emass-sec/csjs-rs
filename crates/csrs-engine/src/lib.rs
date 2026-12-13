@@ -214,6 +214,19 @@ const ENTITY_WATER: &[&str] = &["player/pl_wade1.wav", "player/pl_wade2.wav", "p
 /// `CHAN_BODY`.
 const CHAN_BODY: i32 = 4;
 
+/// One client frame as the server stored it ([`Engine::record_frames`]): the frame's netchan sequence (the packet
+/// that carries it has the same one), `sv.time`, the client's `delta_sequence` (its `clc_delta` byte, the low 8 bits of
+/// the frame it holds; -1: a full update), and each entity's
+/// `entity_state_t` image, sorted by number, as `SV_WriteEntitiesToClient` keeps them for later deltas.
+#[derive(Clone, Debug)]
+pub struct FrameRecord {
+    pub client: u8,
+    pub sequence: u32,
+    pub time: f64,
+    pub delta_sequence: i32,
+    pub entities: Vec<Vec<u8>>,
+}
+
 pub struct Engine<S: EntityStore> {
     pub(crate) store: S,
     pub(crate) slots: Vec<Slot>,
@@ -290,6 +303,8 @@ pub struct Engine<S: EntityStore> {
     pub(crate) encoder: Box<dyn csrs_delta::encoders::Encoder>,
     /// The game's encoders after a spawn unlinked them, kept only to report what was registered.
     pub(crate) unlinked_encoder: Option<Box<dyn csrs_delta::encoders::Encoder>>,
+    /// Diagnostics, off by default ([`Engine::record_frames`]): each client frame's entity states as stored.
+    pub(crate) frame_records: Option<Vec<FrameRecord>>,
     /// `sv.model_precache_flags`, parallel to `models`.
     pub(crate) model_flags: Vec<u8>,
     /// `sv.event_precache` and `sv.files_precache`; index 0 is empty.
@@ -423,6 +438,7 @@ impl<S: EntityStore> Engine<S> {
             tables: None,
             encoder: Box::new(csrs_delta::encoders::NoEncoder),
             unlinked_encoder: None,
+            frame_records: None,
             model_flags: vec![0],
             events: vec![String::new()],
             generic: vec![String::new()],
@@ -643,6 +659,29 @@ impl<S: EntityStore> Engine<S> {
     /// The sounds started so far, taken (each was also multicast to the clients when it started).
     pub fn take_sound_events(&mut self) -> Vec<SoundEvent> {
         std::mem::take(&mut self.sound_out)
+    }
+    /// Diagnostics: from now on, keep a [`FrameRecord`] of every client frame built (off by default; nothing on the
+    /// wire changes). The states are the authoritative ones the next delta is compared against, before the wire's
+    /// quantization, so a capture's frames can be checked against them (S4 6c, the re-encode investigation).
+    pub fn record_frames(&mut self, on: bool) {
+        self.frame_records = on.then(Vec::new);
+    }
+    /// The frame records kept since the last call.
+    pub fn take_frame_records(&mut self) -> Vec<FrameRecord> {
+        self.frame_records.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+    /// Diagnostics: moves entity `index` up by `dz` units as the engine's `SetOrigin` does (the origin, then a link
+    /// without touches), between frames. The positive control of a prediction measurement, as S1's `ent_fire 1 moveup`
+    /// was on the C server: the client must report the jump as a correction. False when the slot is not in use.
+    pub fn nudge_entity(&mut self, index: usize, dz: f32) -> bool {
+        if !self.in_use(index) {
+            return false;
+        }
+        let mut o = self.rec(index).origin();
+        o[2] += dz;
+        self.rec_mut(index).set_origin(o);
+        self.link_no_touch(index);
+        true
     }
     pub fn messages(&self) -> &[String] {
         &self.messages

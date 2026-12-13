@@ -15,6 +15,7 @@
 # hosting the same game library, as e2e/s4/rng-real-client.sh starts it, without the spy): the C side of the
 # sign-on comparison (crates/csrs-host/examples/signon_pair.rs).
 #
+# SERVER_ARGS adds arguments to the Rust server (for example --cvar mp_roundtime=1).
 # Usage: GAME_DATA=<game-data root> [GAMELIB=target/refs/regamedll-sse2/cs_server.so] [SERVER=rust|c]
 #        [ENGINE=target/refs/engine-sse2/xash] e2e/s4/library-probe.sh <run>
 # Output (gitignored): private/s6c/<run>/: capture.cap, probe.jsonl, server.log, proxy.log, verify-*.txt,
@@ -61,7 +62,7 @@ else
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$SERVER_BIN,dst=/csrs-server,readonly" \
     --mount "type=bind,src=$GAMELIB,dst=/lib/cs_server.so,readonly" --entrypoint /csrs-server csrs-rust-i686 \
     --root /data --game library --library /lib/cs_server.so --map de_dust2 --maxplayers 4 --max-edicts 2048 \
-    --cvar hostname=s6c --cvar mp_freezetime=0 --seconds "$((SECONDS_RUN + 10))" > /dev/null
+    --cvar hostname=s6c --cvar mp_freezetime=0 --seconds "$((SECONDS_RUN + 10))" ${SERVER_ARGS:-} > /dev/null
 fi
 docker run -d --name csrs-6c-proxy --network "$NET" -u "$(id -u):$(id -g)" -v "$OUT:/out" \
   --mount "type=bind,src=$ROOT/target/release/csrs-capture,dst=/csrs-capture,readonly" \

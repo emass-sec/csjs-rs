@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
-use csrs_capture::format::{read_all, Dir, Kind};
+use csrs_capture::format::{read_all, read_prefix, Dir, Kind};
 use csrs_capture::proxy;
 
 const REQUEST: &[u8] = b"GET /ws HTTP/1.1\r\nHost: s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
@@ -60,15 +60,19 @@ fn forwards_unchanged_and_records_both_directions() {
     assert_eq!(fake.join().unwrap(), client_bytes, "upstream received the client's bytes unchanged");
     drop(c);
 
-    // The writer flushes per batch; wait for both ends of stream.
+    // The writer thread flushes per batch, and its first batch carries the file header: until that thread has run,
+    // the file exists but is empty (a starved writer did this once under load, in S4 task 6c). Wait for both ends of
+    // stream, taking an unreadable file as not written yet; then read the whole file strictly.
     let deadline = Instant::now() + Duration::from_secs(5);
-    let recs = loop {
-        let r = read_all(&std::fs::read(&cap).unwrap()).unwrap();
-        if r.iter().filter(|r| r.kind == Kind::Close).count() == 2 || Instant::now() > deadline {
-            break r;
+    loop {
+        let bytes = std::fs::read(&cap).unwrap();
+        let closes = read_prefix(&bytes).map_or(0, |(r, _)| r.iter().filter(|r| r.kind == Kind::Close).count());
+        if closes == 2 || Instant::now() > deadline {
+            break;
         }
         std::thread::sleep(Duration::from_millis(20));
-    };
+    }
+    let recs = read_all(&std::fs::read(&cap).unwrap()).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     let kinds: Vec<(Kind, Dir)> = recs.iter().map(|r| (r.kind, r.dir)).collect();
     assert_eq!(kinds[0], (Kind::Open, Dir::ToServer));

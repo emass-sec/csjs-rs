@@ -78,6 +78,11 @@ pub struct Report {
     pub movement_differing: u64,
     /// Model files `GetModelPtr` read: once per studio model and process (the blocks of `CGame::studio_usage`).
     pub studio_reads: u64,
+    /// Times the game's `cvar_t` mirrors were brought in step before a call: only after a variable changed or one
+    /// was linked (`prepare`), never once per call.
+    pub cvar_syncs: u64,
+    /// The `cvar_t`s the game had linked at the last of those.
+    pub cvars_linked: usize,
     /// Calls into the game library by name (`dll.AddToFullPack`, ...), logged or not.
     pub game_calls: std::collections::BTreeMap<String, u64>,
 }
@@ -108,6 +113,8 @@ impl Default for Report {
             movement_differences: Vec::new(),
             movement_differing: 0,
             studio_reads: 0,
+            cvar_syncs: 0,
+            cvars_linked: 0,
             game_calls: std::collections::BTreeMap::new(),
         }
     }
@@ -160,6 +167,14 @@ thread_local! {
 /// A model file read for `GetModelPtr`.
 pub(crate) fn studio_read() {
     with(|r| r.studio_reads += 1);
+}
+
+/// `prepare` copied the engine's variables into the game's `n` linked `cvar_t`s.
+pub(crate) fn cvar_sync(n: usize) {
+    with(|r| {
+        r.cvar_syncs += 1;
+        r.cvars_linked = n;
+    });
 }
 
 fn with<R>(f: impl FnOnce(&mut Report) -> R) -> R {
