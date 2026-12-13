@@ -140,7 +140,7 @@ csjs-rs/
   docs/                      existing study + one doc per finished stage
   testdata/                  synthetic fixtures only
   private/                   gitignored: captures, game-data mounts, golden files derived from game data
-                             (also `private/upstream-archive/`: UA's bundles, release packs, snapshots, images)
+                             (also `private/archives/`: UA's bundles, release packs, snapshots, images)
   upstream/                  UA: manifest, rebuild instructions and offline reference Dockerfile (text only, no upstream bytes)
   LICENSE NOTICE licenses/
 ```
@@ -567,6 +567,38 @@ Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 censu
 6. **`csrs-gamedll`, the compatibility adapter.** Host the C-ABI game library (32-bit build) and implement
    `enginefuncs_t` in census order on top of `csrs-game`; the 84 unused slots are logging stubs that fail loudly. Coverage
    reported as "N of 159 implemented".
+   - **6b-R, architectural and memory-safety remediation** *(added 2026-12-13, D26; required before 6c)*. The
+     independent review of 6b (`docs/s4-task6b-independent-review.md`, committed unchanged) is accepted: approve with
+     required corrections. Before 6c starts:
+     - **C1:** memory a real library has seen has process lifetime, and a real library is hosted once per process. That
+       retention must not grow across map transitions: the arena and edict block are reused, not reallocated, from map
+       to map.
+     - **C2:** no `&mut` record overlaps the words `Region` reads through the raw base.
+     - **C3:** one hosting per process across all threads.
+     - **H1:** the public safe API cannot break the crate's internal `unsafe` contracts.
+     - **H2:** the engine context is lent down and reborrowed through nested callback stacks. The design and safety
+       invariants are written first (`docs/game-interface.md`), and the legacy callback machinery stays outside the
+       permanent native interface. Nested-callback soundness is shown under both Stacked Borrows and Tree Borrows.
+     - **H3:** the string arena grows (D24).
+     Also in 6b-R:
+     - The review's probes P1-P6 become permanent regression tests.
+     - Unsupported slots stop the server (M1), and panics are contained safely (M2), before any real-client
+       gameplay test.
+     - M3 compares the extra entity state, arguments and results the reference recordings already hold.
+     - M5 runs the same synthetic engine scenario on `NativeStore` and `CEdictStore`.
+     - M6 and M7 are corrected together with D24 and H2.
+     - i686 Miri and Valgrind run in disposable, version-pinned containers. Valgrind runs against the real ReGameDLL
+       integration and separates upstream defects from adapter defects.
+     - The other medium findings are resolved in 6b-R or 6c. Low findings are fixed whenever their code is touched.
+     - The confirmed explanations of the `ResetGlobalState` and `ForceCam` differences are kept (review 8.1, 8.2).
+     - The browser integration test is rerun once WSL has enough memory.
+     - Safety requirements are not weakened, Miri failures are not suppressed, and reference behaviour is not changed
+       to make a comparison pass.
+     - x86-64, i686 and wasm regression coverage stays.
+
+     *Exit:* a finding-by-finding remediation matrix (finding, change, regression test, verification, remaining limit,
+     commit) that separates confirmed remediation from unverified assumptions, in `docs/s4-results.md` 6b-R. Then
+     stop at the 6b-R review checkpoint. **6c does not start without approval.**
 7. **Milestones against the unmodified client**, each a measured check:
    - **M0-native (reached 2026-12-12, task 5c, accepted):** the unmodified browser client joins a server that is
      entirely Rust (engine core, network stack, WebSocket host and the synthetic native game), receives continuous
@@ -682,6 +714,15 @@ is published, pushed or uploaded without your approval.
 | Xash3D FWGS, cs16-client with ReGameDLL_CS | already vendored in the fork (`game/engine`, `game/cs16-client` with `3rdparty/ReGameDLL_CS` and others); no submodules, since no `.git` exists under `game/` ([verified] 2026-12-13) | the upstream commits the vendored copies correspond to: **not recorded yet** (UA.1) | Built from the fork's tree (`:8-31`) |
 | Toolchain and images | Docker Hub, Debian | `debian:bookworm-slim` (`:3`, `:84`) and `debian:trixie-slim` (`:59`) by **tag, not digest**. apt reads the live archive | `refs/build-image.Dockerfile` already pins apt to `snapshot.debian.org` at 2026-11-28 for the build stage (`refs/README.md`). The `native-addons` and runtime stages are not pinned that way |
 
+**Approved 2026-12-13 (D25).** Archival work is deferred to this milestone's own slot. It does not interrupt 6b-R.
+
+**Three kinds of dependency, kept apart** (D25):
+- *archival dependencies:* everything preserved here so the reference can be rebuilt, such as bundles, release packs,
+  images and toolchains;
+- *reference-server dependencies:* what the C reference server needs to build and run;
+- *final Rust runtime dependencies:* the crates the native server ships with.
+The manifest records which kind each component is. Nothing moves from the first two kinds into the third.
+
 **Archive layout.** The bytes stay out of Git history; only text is committed.
 - *In the repo (committed after the hygiene grep):* `upstream/manifest.toml`, one entry per component, with these fields:
   origin URL, version or tag, commit, archive file name, SHA-256, size, licence (SPDX plus the exception text's location),
@@ -689,7 +730,7 @@ is published, pushed or uploaded without your approval.
   and the date checked. Also `upstream/README.md` with the original build instructions (cited, not copied) and the
   patched offline ones, and `upstream/Dockerfile.offline`, a copy of the reference build that `COPY`s from the extracted
   snapshots in place of `git clone`/`curl`. Names, URLs, commits and hashes may be committed (section 2, rule 4).
-- *Outside Git history:* `private/upstream-archive/` (gitignored) holds:
+- *Outside Git history:* `private/archives/` (gitignored) holds:
   - `bundles/<repo>-<commit>.bundle`, the complete history (`git bundle create --all`), for every repository and recursive submodule;
   - `snapshots/<repo>-<commit>.tar`, the source tree with its submodules expanded. These **vendored source snapshots** are what
     the offline build reads; it never uses submodules;
@@ -697,9 +738,15 @@ is published, pushed or uploaded without your approval.
   - `images/`, the base and toolchain images saved by digest, plus the `.deb` files or a saved build-stage image wherever the
     snapshot mirror is the only source;
   - `pip/` with the wheels AMBuild needs.
-  A second copy off this machine is needed for real preservation; where it goes is a decision for you (D25).
-- **Vendored, not submodules.** The offline build reads only the snapshots. Whether those snapshots are ever committed to a
-  repository (this public one, or a separate private one) waits for the licence audit (UA.6, D25).
+  A second copy off this machine is needed for real preservation (D25):
+  - UA produces a portable, checksummed archive of `private/archives/` (one tar per component plus a top-level
+    `SHA256SUMS`, with a verifier that runs without network access), suitable for your personal NAS;
+  - you manage that copy yourself;
+  - nothing goes to a cloud service or external repository without approval.
+- **Vendored, not submodules.** The offline build reads only the snapshots. After the licence audit (UA.6), vendored
+  upstream source snapshots may go into a **dedicated private reference repository** (D25). Source goes into this
+  main repository only when a build or test requires it. Release binaries, Git bundles, container images and
+  toolchain archives never enter the main Git history.
 
 **Tasks**
 1. *Inventory.* Turn every "not recorded yet" item above into a fact:
@@ -709,6 +756,12 @@ is published, pushed or uploaded without your approval.
    - find the fork commit and the image digests behind the 2026-11-28 reference image (`csjs-public-server:latest`, from its labels and history);
    - match the vendored engine, cs16-client and ReGameDLL trees to upstream commits, if possible.
    Each fact is tagged as measured or inferred.
+   *D25 findings to settle here:*
+   - Identify the exact Metamod-P source revision where possible. If its provenance cannot be established, archive
+     the original binary and the closest verified source separately, and document the uncertainty.
+   - Archive the exact AMXX fork revision and every recursive submodule.
+   - Pin the Debian base images by digest, and keep the package versions and build dependencies needed to rebuild
+     offline.
 2. *Fetch and archive.* Clone each repository in full, then bundle, verify and snapshot it. Download the release assets and check
    them against the Dockerfile's SHA-256 values. Save the images by digest. This is read-only access to public endpoints; it
    uploads nothing.
@@ -723,8 +776,9 @@ is published, pushed or uploaded without your approval.
    wrapper.
 6. *Licence audit* (before **any** public distribution of snapshots, patches or packs; the text-only manifest can be committed
    earlier):
-   - Metamod-P is GPL-2.0 with the HL linking exception. Check whether it is "only" or "or later". If it is GPL-2.0-only, its code
-     cannot be translated into this GPL-3.0-or-later repo, which affects S7 [inferred].
+   - Metamod-P is GPL-2.0 with the HL linking exception. Check whether it is "only" or "or later". **If GPL-2.0-only is
+     confirmed (D25), no Metamod-P source is translated into or included in this GPL-3.0-or-later project.** S7 then
+     builds the equivalent functions independently, from the documented interfaces and behaviour.
    - AMX Mod X is GPL-3.0-or-later with its HL/MOD and plugin exceptions, and `amx.cpp` carries the CompuPhase zlib-style licence.
    - metamod-hl1, hlsdk and AMBuild: their licences are not yet checked in this project.
    - The Half-Life SDK terms (free only, restrictions on redistribution; `licenses/valve-hl1-sdk/LICENSE`).
@@ -750,7 +804,7 @@ the code (section 2, rule 8, and the GPL-2.0 question in UA.6).
 - Nothing archived becomes a dependency of the final native Rust server. No crate links, loads or bundles Metamod-P, AMXX,
   hlsdk or AMBuild code. Archived material is used only by reference builds, tests and documentation. The exit check greps
   the workspace (`Cargo.toml` files, `build.rs`, `include!`, `libloading` paths) for references to `upstream/` or
-  `private/upstream-archive/` outside test and reference tooling.
+  `private/archives/` outside test and reference tooling.
 - No decompiling or disassembling of the release-pack binaries. They are compared by hash only.
 - Archival work happens outside `~/code/csjs` and `~/code/csjs-wasm-server`, never inside them.
 
@@ -910,5 +964,6 @@ Update it at every stop. A session that crashes must be resumable from this file
 | D20 | End of S3, start of S4 (**decided 2026-12-11, owner**) | (1) S3 accepted and closed, with four documented limitations: the trailing pad bits, the indirect validation of captured entity frames (described as **partially verified**, not as direct C decoder parity on every captured frame), the 17 unmatched player commands and the unexplained client sequence gaps. The suspected legacy engine defects are not investigated further. (2) Merge `stage/s3` into `main` after checking ancestry, workspace tests, Clippy and hygiene; no push. (3) Keep the fuzzing infrastructure and regression tests, and the corpus locally if storage permits; the `csrs-fuzz` image may be removed if it can be rebuilt from the pinned versions. (4) Proceed to S4 on `stage/s4`, with these rules: the unmodified browser client and the original ReGameDLL stay the compatibility references; oracle first, above all for BSP parsing, collision and engine callbacks; the **SSE2 engine** is the strict numerical collision reference; reuse the S3 protocol crates, no duplicated networking; incremental, independently testable components; full-precision authoritative game state kept apart from quantized network state; C ABI compatibility and `unsafe` FFI isolated; engine functions implemented in the order of the observed ReGameDLL census; no S5 game-rule work. Priorities restated: learning, measurable correctness and manageable increments over production readiness |
 | D21 | Native Rust game interface (**decided 2026-12-11, owner**) | (1) Tasks 2b and 2d accepted; proceed with task 3, `csrs-bsp`. (2) Develop a **native Rust game interface during S4**, and keep the original C ABI host as an **isolated compatibility adapter** for ReGameDLL (`csrs-gamedll`). The long-term aim is the whole server stack in Rust, even where that costs more development time, effort or tokens: this is a private educational project, and learning Rust-native engine architecture matters more than minimising effort. (3) Objectives: the engine is designed around safe native Rust interfaces, not permanently around the C ABI; the interface grows incrementally from measured engine and game-library needs; traits, typed state, explicit ownership and stable entity handles where they fit; legacy C structs, raw pointers, dynamic loading and the necessary `unsafe` stay inside the ABI and compatibility layers; ReGameDLL compatibility is kept through `csrs-gamedll`; the original ReGameDLL and Xash3D stay behavioural references and test oracles; native Rust game rules will later run through the Rust interface without C function pointers; native and WebAssembly execution are both design targets; the interface is validated with a small synthetic Rust game before it grows; `csrs-pmove`, `csrs-math` and the protocol crates are reused; the full S5 rules are not started in S4. (4) S4's milestones are unchanged: host the original ReGameDLL, support the unmodified browser client. (5) The superseded development recordings are kept. Oracle first, strict parity, Clippy and hygiene stay; commits without pushing |
 | D23 | Task 6a accepted; the movement clock (**decided 2026-12-12, owner**) | (1) Checkpoint 6a is accepted and the random-draw investigation closed: the engine's own draws keep C's exact call order (qport at start, 16 salts at map load, one per real join, one per bot command before the clock gate), held by `csrs-game-synth/tests/bots.rs` and `csrs-spy`'s trace replay. (2) **Deliberate behavioural deviation:** the movement code's `Sys_FloatTime` (used only by `PM_CheckStuck`'s 0.05 s throttle) is simulation time, not the C engine's machine uptime rounded to float, whose decisions depend on how long the host has been up (96.5 % of 10,100 recorded decisions agree; `s4-results.md` 6a-2). Stuck-player behaviour is evaluated during manual playtesting (PT). (3) The synthetic game's spawn-point fix from S4-CF is taken into `stage/s4`. (4) Task 6 continues to the next review stop once the ReGameDLL adapter, entity storage, FFI pointer handling and nested callbacks exist and are exercised by integration tests. D22 (Cloudflare) is recorded on `exp/s4-cf` until that branch merges |
-| D24 | The string pool belongs to the entity store (**proposed 2026-12-13 in task 6b, for review; not decided**) | A store owns its strings (`EntityStore::alloc_string`, `string`, `clear_strings`), not the engine. For `CEdictStore` a `StrId` is the `string_t` itself: the offset from `pStringBase`, which points at the store's arena. Offsets outside the arena (ReGameDLL's `MAKE_STRING` of its own literals) resolve through memory the adapter knows: its private blocks, lent files, fixed blocks and the library's readable segments; anything else reads as empty and is counted. The native store keeps its own pool. Why: ReGameDLL keeps `string_t` values in its own objects, makes some itself (`MAKE_STRING`, a pointer difference on 32-bit, `dlls/qstring.h:89`) and tests them against zero (`iStringNull`, `:64`, `:98`), so a translation table between `StrId` and `string_t` would have to cover values the engine never handed out. Cost: on a 64-bit host a `string_t` reaches only ±2 GiB around the arena (host-side tests only; the library runs on i686). Evidence: M1, `s4-results.md` 6b-3 |
-| D25 | Upstream archive storage and distribution (**proposed 2026-12-13 with milestone UA; not decided**) | (1) Keep the archive in the gitignored `private/upstream-archive/`, with a second copy off this machine. Where that copy goes (an external drive, or a private bucket in the project's own zone set up with your per-change approval as in D9) is your choice; nothing is uploaded until you say so. (2) Commit only the text: the manifest, the instructions and `Dockerfile.offline`. (3) Vendored source snapshots and the CSJS patches go into a repository (this public one, or a separate private one) only after the UA.6 licence audit, and only with your approval. (4) The release packs, bundles and images are never committed |
+| D24 | The string pool belongs to the entity store (proposed 2026-12-13 in task 6b; **accepted 2026-12-13 by the owner, with the review's five modifications (D26), implemented in 6b-R**) | **Accepted with modifications:** (1) the C arena grows by blocks that never move, and a refused allocation stops the server instead of returning 0; (2) the arena and edict block are owned jointly with the adapter, and have process lifetime under a real library; (3) the memory a foreign `string_t` may name is specified, and non-UTF-8 text is never read as empty (it is handled losslessly, as bytes); (4) the string methods move out of `EntityStore` into their own small trait, and native string handles stay opaque, independent of the C representation; (5) the two-map test with the real library is part of acceptance. *Original proposal:* A store owns its strings (`EntityStore::alloc_string`, `string`, `clear_strings`), not the engine. For `CEdictStore` a `StrId` is the `string_t` itself: the offset from `pStringBase`, which points at the store's arena. Offsets outside the arena (ReGameDLL's `MAKE_STRING` of its own literals) resolve through memory the adapter knows: its private blocks, lent files, fixed blocks and the library's readable segments; anything else reads as empty and is counted. The native store keeps its own pool. Why: ReGameDLL keeps `string_t` values in its own objects, makes some itself (`MAKE_STRING`, a pointer difference on 32-bit, `dlls/qstring.h:89`) and tests them against zero (`iStringNull`, `:64`, `:98`), so a translation table between `StrId` and `string_t` would have to cover values the engine never handed out. Cost: on a 64-bit host a `string_t` reaches only ±2 GiB around the arena (host-side tests only; the library runs on i686). Evidence: M1, `s4-results.md` 6b-3 |
+| D25 | Upstream archive storage and distribution (proposed 2026-12-13 with milestone UA; **approved 2026-12-13 by the owner, with conditions**) | (1) UA is approved. Commit `2323c10` is merged into `stage/s4`. (2) The primary archive lives outside the main repository, in `private/archives/`. (3) UA builds a portable, checksummed archive suitable for an off-machine backup on the owner's NAS. The owner manages that copy. (4) No archival material is uploaded to a cloud service or external repository without approval. (5) After the licence audit, vendored upstream source snapshots may go into a dedicated private reference repository. Source enters the main Rust repository only when a build or test requires it. (6) Release binaries, Git bundles, container images and toolchain archives stay outside the main Git history. (7) Open findings for UA.1 and UA.6: the Metamod-P source revision (or the original binary and closest verified source archived separately, with the uncertainty documented); the exact AMXX revision with every recursive submodule; Debian base images pinned by digest, with package versions and build dependencies kept for offline rebuilds; Metamod-P's GPL version. If GPL-2.0-only is confirmed, nothing from it is translated or included; the equivalent is implemented independently from documented interfaces and behaviour. (8) Archival dependencies, reference-server dependencies and final Rust runtime dependencies stay distinct. (9) UA runs in its own slot and does not interrupt 6b-R |
+| D26 | The 6b review and task 6b-R (**decided 2026-12-13, owner**) | (1) The independent review is accepted ("approve with required corrections") and committed unchanged. (2) Task 6b-R comes before 6c (S4 task 6). It covers C1, C2, C3, H1, H2 and H3, implemented and verified. (3) Process-lifetime ownership is approved for memory the real library retains, with one hosting per process across all threads and no extra retention across map transitions. (4) H2's direction is approved: lend the engine context down and reborrow it through nested callbacks. The revised design and invariants are written before the code. Legacy callback machinery stays isolated from the permanent native architecture. Soundness is shown under Stacked and Tree Borrows. (5) D24 is accepted with the review's five modifications. (6) Fetching what i686 Miri and Valgrind need is approved, in disposable, version-pinned containers. (7) P1-P6 become regression tests; M1 and M2 are fixed before any real-client gameplay; M3 and M5 are done in 6b-R; M6 and M7 are fixed with D24 and H2. (8) Nothing is pushed, and nothing is deployed to Cloudflare, without approval |
