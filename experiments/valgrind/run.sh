@@ -5,7 +5,8 @@
 # (CSRS_GAMEDLL, GAME_DATA, CSRS_CALLLOG, CSRS_LEVELS_LOG, each log with its seed.txt). Logs go to
 # target/valgrind/<test>.log; the summary separates errors whose first own frame is in the game library (upstream)
 # from errors with a frame in the adapter or the engine (ours). Leaks: full records of definitely lost blocks.
-#   GAME_DATA=... experiments/valgrind/run.sh [map_load] [two_maps] [level_changes]   # default: all three
+#   GAME_DATA=... experiments/valgrind/run.sh [map_load] [two_maps] [level_changes] [client_move]   # default: the first three
+#   (client_move compares strictly, so give it the SSE2 build: CSRS_GAMEDLL=target/refs/regamedll-sse2/cs_server.so)
 set -eu
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 LIB="${CSRS_GAMEDLL:-$ROOT/target/refs/regamedll-x87/cs_server.so}"

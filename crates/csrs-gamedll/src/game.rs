@@ -70,6 +70,8 @@ pub struct CGame {
     shut_down: Cell<bool>,
     hulls: [Option<(Vec3, Vec3)>; 4],
     max_clients: u8,
+    /// The Rust movement port, for [`Config::compare_movement`] (made on first use).
+    mover: Option<csrs_pmove_world::PlayerMover>,
 }
 
 impl core::fmt::Debug for CGame {
@@ -116,6 +118,8 @@ impl CGame {
             (*pm).COM_LoadFile = Some(pm_load_file);
             (*pm).COM_FreeFile = Some(pm_free_file);
             (*pm).memfgets = Some(pm_memfgets);
+            (*pm).movevars = a.pm_movevars.as_ptr();
+            crate::pmove::install(pm);
         }
         adapter::install(a);
         // A failed load after `GiveFnptrsToDll` leaves the library holding `gpGlobals` and the engine table: under a
@@ -146,7 +150,7 @@ impl CGame {
         }
         adapter::with(|a| a.on_free = new_dll.pfnOnFreeEntPrivateData);
         let legacy = Rc::new(CLegacy { set_abs_box: dll.pfnSetAbsBox, on_free: new_dll.pfnOnFreeEntPrivateData, live: Cell::new(true), attached: Cell::new(false) });
-        Ok(CGame { lib, dll, new_dll, heap, legacy, process_global, shut_down: Cell::new(false), hulls: [None; 4], max_clients: 0 })
+        Ok(CGame { lib, dll, new_dll, heap, legacy, process_global, shut_down: Cell::new(false), hulls: [None; 4], max_clients: 0, mover: None })
     }
 
     /// **Compatibility only** (section 20): the game library's `OnFreeEntPrivateData` and `SetAbsBox`, which the engine
@@ -361,6 +365,7 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
         let mc = self.max_clients;
         adapter::with(|a| {
             a.max_clients = usize::from(mc);
+            a.client_info = (0..mc).map(|_| adapter::InfoBuf::new(adapter::USERINFO_SIZE)).collect();
             // SAFETY: the adapter's own globals; C does not run.
             unsafe { (*a.globals()).maxClients = c_int::from(mc) };
         });
@@ -540,8 +545,244 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
         self.pair(cx, "dll.Blocked", e, other, self.dll.pfnBlocked);
     }
 
-    /// Not routed through `PM_Move` yet (S4 task 6c): reported, and the move left as it was.
-    fn player_move(&mut self, _cx: &mut C, _c: ClientId, _mv: &mut PlayerMoveState) {
-        report::note("player_move is not routed through the game library yet (S4 task 6c)".into());
+    /// `pfnClientConnect` as `SV_New_f` calls it (`sv_client.c:1550-1582`): the name cut to 31 bytes, the address as
+    /// `NET_AdrToString` writes it, and a 128-byte reason the game may overwrite, pre-filled with C's default.
+    fn client_connect(&mut self, cx: &mut C, c: ClientId, name: &str) -> Result<(), String> {
+        let (Some(f), Some(e)) = (self.dll.pfnClientConnect, cx.client_entity(c)) else { return Ok(()) };
+        let p = ed(e);
+        if p.is_null() {
+            return Ok(());
+        }
+        let cut = name.len().min(31);
+        let mut cut_at = cut;
+        while !name.is_char_boundary(cut_at) {
+            cut_at -= 1;
+        }
+        let name_c = CText::new(&name[..cut_at]);
+        let addr = CText::new(&cx.client_address(c));
+        let mut reason = [0 as c_char; 128];
+        for (d, s) in reason.iter_mut().zip(b"Connection rejected by game\n") {
+            *d = *s as c_char;
+        }
+        let rp = reason.as_mut_ptr();
+        // SAFETY: the game's function on a live record, two C strings and a writable 128-byte buffer for the call.
+        let ok = self.call_arg(cx, "dll.ClientConnect", tag(e), Some(&name[..cut_at]), || unsafe { f(p, name_c.as_ptr(), addr.as_ptr(), rp) });
+        if ok != 0 {
+            return Ok(());
+        }
+        reason[127] = 0;
+        // SAFETY: NUL-terminated just above.
+        Err(unsafe { c_str_lossy(reason.as_ptr()) }.unwrap_or_default())
     }
+
+    fn client_put_in_server(&mut self, cx: &mut C, c: ClientId) {
+        if let Some(e) = cx.client_entity(c) {
+            self.on_edict(cx, "dll.ClientPutInServer", e, self.dll.pfnClientPutInServer);
+        }
+    }
+
+    /// `pfnInconsistentFile` (`sv_custom.c:172-183`): nonzero drops the client, with the game's message (which may be
+    /// empty) from a 256-byte buffer that starts empty.
+    fn inconsistent_file(&mut self, cx: &mut C, c: ClientId, file: &str) -> Option<String> {
+        let (Some(f), Some(e)) = (self.dll.pfnInconsistentFile, cx.client_entity(c)) else { return None };
+        let p = ed(e);
+        if p.is_null() {
+            return None;
+        }
+        let name = CText::new(file);
+        let mut msg = [0 as c_char; 256];
+        let mp = msg.as_mut_ptr();
+        // SAFETY: the game's function on a live record, a C string and a writable 256-byte buffer for the call.
+        let r = self.call_arg(cx, "dll.InconsistentFile", tag(e), Some(file), || unsafe { f(p, name.as_ptr(), mp) });
+        msg[255] = 0;
+        // SAFETY: NUL-terminated just above.
+        (r != 0).then(|| unsafe { c_str_lossy(msg.as_ptr()) }.unwrap_or_default())
+    }
+
+    fn client_disconnect(&mut self, cx: &mut C, c: ClientId) {
+        if let Some(e) = cx.client_entity(c) {
+            self.on_edict(cx, "dll.ClientDisconnect", e, self.dll.pfnClientDisconnect);
+        }
+    }
+
+    /// `pfnClientUserInfoChanged(cl->edict, cl->userinfo)` (`sv_client.c:1853`): the adapter's copy of the client's
+    /// userinfo is replaced first, so the buffer the game gets (and later finds with `GetInfoKeyBuffer`) is current.
+    fn userinfo_changed(&mut self, cx: &mut C, c: ClientId, info: &str) {
+        let Some(buf) = adapter::with(|a| a.client_info.get(usize::from(c.0)).map(|b| {
+            b.replace(info);
+            b.ptr()
+        }))
+        .flatten() else {
+            return;
+        };
+        let (Some(f), Some(e)) = (self.dll.pfnClientUserInfoChanged, cx.client_entity(c)) else { return };
+        let p = ed(e);
+        if !p.is_null() {
+            // SAFETY: the game's function on a live record and the adapter's userinfo buffer for this client.
+            self.call(cx, "dll.ClientUserInfoChanged", tag(e), || unsafe { f(p, buf) });
+        }
+    }
+
+    /// `SV_ExecuteClientCommand` for a command the engine does not handle: `Cmd_TokenizeString` (the game reads the
+    /// tokens back with `Cmd_Argc`/`Cmd_Argv`/`Cmd_Args`), then `pfnClientCommand(cl->edict)` (`sv_client.c:3153`).
+    fn client_command(&mut self, cx: &mut C, c: ClientId, text: &str) {
+        let (Some(f), Some(e)) = (self.dll.pfnClientCommand, cx.client_entity(c)) else { return };
+        let p = ed(e);
+        if p.is_null() {
+            return;
+        }
+        let (argv, args) = csrs_signon::cmd::tokenize_with_args(text.as_bytes());
+        adapter::with(|a| {
+            a.cmd_argv = argv.iter().map(|t| CText::from_bytes(t)).collect();
+            a.cmd_args = args.map(|i| CText::from_bytes(&text.as_bytes()[i..])).or_else(|| (!argv.is_empty()).then(|| CText::new("")));
+        });
+        // SAFETY: the game's function on a live record.
+        self.call_arg(cx, "dll.ClientCommand", tag(e), Some(text.trim_end()), || unsafe { f(p) });
+    }
+
+    /// `pfnCmdStart(cl->edict, ucmd, random_seed)` (`sv_pmove.c:926`).
+    fn cmd_start(&mut self, cx: &mut C, c: ClientId, cmd: &csrs_game::UserCmd, seed: u32) {
+        let (Some(f), Some(e)) = (self.dll.pfnCmdStart, cx.client_entity(c)) else { return };
+        let p = ed(e);
+        if p.is_null() {
+            return;
+        }
+        let ucmd = csrs_pmove_world::c_usercmd(cmd);
+        // SAFETY: the game's function on a live record and a `usercmd_t` on the stack for the call.
+        self.call(cx, "dll.CmdStart", tag(e), || unsafe { f(p, &ucmd, seed) });
+    }
+
+    fn pre_think(&mut self, cx: &mut C, c: ClientId) {
+        if let Some(e) = cx.client_entity(c) {
+            self.on_edict(cx, "dll.PlayerPreThink", e, self.dll.pfnPlayerPreThink);
+        }
+    }
+
+    fn post_think(&mut self, cx: &mut C, c: ClientId) {
+        if let Some(e) = cx.client_entity(c) {
+            self.on_edict(cx, "dll.PlayerPostThink", e, self.dll.pfnPlayerPostThink);
+        }
+    }
+
+    fn cmd_end(&mut self, cx: &mut C, c: ClientId) {
+        let (Some(f), Some(e)) = (self.dll.pfnCmdEnd, cx.client_entity(c)) else { return };
+        let p = ed(e);
+        if !p.is_null() {
+            // SAFETY: the game's function on a live record.
+            self.call(cx, "dll.CmdEnd", tag(e), || unsafe { f(p) });
+        }
+    }
+
+    /// `PM_Move` (`SV_RunCmd`, `sv_pmove.c:956`): the command's state into the adapter's `playermove_t` and the
+    /// engine's `movevars_t` (as `SV_SetupPMove` fills `svgame.pmove`), the game's own movement code with its callbacks
+    /// answered by the engine's movement world ([`crate::pmove`]), then the state back. A query the world could not
+    /// answer, or a callback fault, is reported and the state left as it came in (as a native game's refused move).
+    fn player_move(&mut self, cx: &mut C, c: ClientId, mv: &mut PlayerMoveState) {
+        let Some(f) = self.dll.pfnPM_Move else { return };
+        self.check();
+        prepare(cx);
+        let Some((pm, mvars)) = adapter::with(|a| (a.pmove.as_ptr(), a.pm_movevars.as_ptr())) else { return };
+        // SAFETY: the adapter's own structs, from their raw allocations; C does not run. The `&mut` ends here.
+        let written = unsafe {
+            *mvars = csrs_pmove_world::c_movevars(&mv.movevars);
+            (*pm).movevars = mvars;
+            csrs_pmove_world::write_state(&mut *pm, mv)
+        };
+        if let Err(e) = written {
+            report::note(format!("PM_Move for client {}: the state does not fit playermove_t ({e:?}); not run", c.0));
+            return;
+        }
+        report::enter("dll.PM_Move", cx.client_entity(c).and_then(tag), None);
+        if report::logging() {
+            report::fact("t", report::num(cx.time() as f32));
+        }
+        let compare = adapter::with(|a| a.config.compare_movement).unwrap_or(false);
+        let world = cx.move_world();
+        let base_sounds = world.sounds.len();
+        // The port first, on copies: the state, the generator and a sound list of its own.
+        let port = compare.then(|| {
+            let mut rng = world.rng.clone();
+            let mut sounds = Vec::new();
+            let mut st = mv.clone();
+            let w = csrs_game::MoveWorld {
+                map: world.map,
+                studio: world.studio,
+                bones: world.bones,
+                features: world.features,
+                rng: &mut rng,
+                real_time: world.real_time,
+                sounds: &mut sounds,
+                materials: world.materials,
+            };
+            let r = self.mover.get_or_insert_with(Default::default).run(&mut st, w);
+            (r, st, rng, sounds)
+        });
+        // SAFETY (the closure's `&*pm`): a shared borrow to read the entity lists, ended before C runs.
+        let r = csrs_pmove_world::with_world(
+            || unsafe { &*pm },
+            mv,
+            world,
+            // SAFETY: the game's movement function on the adapter's `playermove_t` (it keeps the pointer from
+            // `PM_Init`); `server` is 1. The context is borrowed by the world, so nothing is lent: the movement code's
+            // one engine call reads only the edict block (module comment of `crate::pmove`).
+            |w| crate::pmove::with_world(w, || active::nothing_lent(|| unsafe { f(pm, 1) })),
+        );
+        report::exit();
+        report::reraise_if_poisoned();
+        match r {
+            Ok(((), None)) => {
+                // SAFETY: the adapter's own struct; C has returned. The borrow ends here.
+                if let Err(e) = csrs_pmove_world::read_state(unsafe { &*pm }, mv) {
+                    report::note(format!("PM_Move for client {}: the result does not fit the engine's state ({e:?})", c.0));
+                    return;
+                }
+                let diffs = port.map(|(r, st, rng, sounds)| {
+                    let w = cx.move_world();
+                    movement_differences(c, r.err().map(|e| format!("{e:?}")), &st, mv, &rng, w.rng, &sounds, &w.sounds[base_sounds.min(w.sounds.len())..])
+                });
+                report::movement(diffs);
+            }
+            Ok(((), Some(fault))) => report::note(format!("PM_Move for client {}: {fault}; the move is not applied", c.0)),
+            Err(e) => report::note(format!("PM_Move for client {}: the movement world refused a query ({e:?}); the move is not applied", c.0)),
+        }
+    }
+}
+
+/// Where the Rust port's movement differs from the game library's for one command: a refused port run, the state
+/// field by field (by their `Debug` text, so `-0.0` and `0.0` differ, as the bits do), the generator afterwards (the
+/// same draws), and the sounds started.
+#[allow(clippy::too_many_arguments)]
+fn movement_differences(
+    c: ClientId,
+    port_error: Option<String>,
+    port: &PlayerMoveState,
+    game: &PlayerMoveState,
+    port_rng: &csrs_game::XashRng,
+    game_rng: &csrs_game::XashRng,
+    port_sounds: &[csrs_game::MoveSound],
+    game_sounds: &[csrs_game::MoveSound],
+) -> Vec<String> {
+    let mut d = Vec::new();
+    if let Some(e) = port_error {
+        d.push(format!("client {}: the port refused the move ({e})", c.0));
+        return d;
+    }
+    let (a, b) = (format!("{port:?}"), format!("{game:?}"));
+    if a != b {
+        // The first differing `field: value` of the two `Debug` texts.
+        let fields = |s: &str| s.split(", ").map(str::to_owned).collect::<Vec<_>>();
+        let (fa, fb) = (fields(&a), fields(&b));
+        if let Some((x, y)) = fa.iter().zip(&fb).find(|(x, y)| x != y) {
+            d.push(format!("client {}: port {x} / library {y}", c.0));
+        } else {
+            d.push(format!("client {}: the states differ in length", c.0));
+        }
+    }
+    if port_rng != game_rng {
+        d.push(format!("client {}: different random draws", c.0));
+    }
+    if port_sounds != game_sounds {
+        d.push(format!("client {}: sounds port {port_sounds:?} / library {game_sounds:?}", c.0));
+    }
+    d
 }

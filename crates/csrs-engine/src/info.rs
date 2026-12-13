@@ -42,7 +42,8 @@ pub fn remove_key(s: &str, key: &str) -> String {
 /// `Info_SetValueForStarKey` within `maxsize`: refuses `\`, `"` and `..` in a key or value and over-long ones
 /// (returns `None`, the string unchanged); removes the key, then appends it at the end unless the value is empty.
 /// When the result would not fit, the change is dropped (the C engine's "important key" eviction is not needed by
-/// any key this server sets).
+/// any key this server sets). As C copies the pair (`infostring.c:469-479`): bytes up to 13 are dropped, and the
+/// whole pair is lowercased for the key `team` (compared without case).
 pub fn set_value_for_key(s: &str, key: &str, value: &str, maxsize: usize) -> Option<String> {
     let bad = |x: &str| x.contains('\\') || x.contains('"') || x.contains("..") || x.len() > MAX_KV_SIZE - 1;
     if bad(key) || bad(value) {
@@ -56,7 +57,8 @@ pub fn set_value_for_key(s: &str, key: &str, value: &str, maxsize: usize) -> Opt
     if add.len() + out.len() > maxsize {
         return Some(out);
     }
-    out.push_str(&add);
+    let team = key.eq_ignore_ascii_case("team");
+    out.extend(add.chars().filter(|&c| c as u32 > 13).map(|c| if team { c.to_ascii_lowercase() } else { c }));
     Some(out)
 }
 
@@ -79,5 +81,7 @@ mod tests {
         assert!(set_value_for_key(s, "a", "x\"y", 256).is_none());
         assert_eq!(remove_prefixed_keys(s, '_'), "\\name\\bob\\rate\\25000");
         assert_eq!(value_for_key(s, "rate"), "25000");
+        assert_eq!(set_value_for_key("", "Team", "CT", 256).unwrap(), "\\team\\ct", "the team pair is lowercased");
+        assert_eq!(set_value_for_key("", "host", "a\tb\rc\u{e}d", 256).unwrap(), "\\host\\abc\u{e}d", "bytes up to 13 are dropped");
     }
 }

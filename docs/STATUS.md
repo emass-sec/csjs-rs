@@ -1,7 +1,8 @@
 # STATUS (resume point)
 
 Updated: 2026-12-13, session 25 (**6b-R accepted (D27) and integrated; browser join rerun and passing; task 6c
-first part done on branch `s4/task-6c`: the carried 6c criteria for the game library, M2 not yet**). **S4 in progress
+parts 1 and 2 done on branch `s4/task-6c`: the carried 6c criteria for the game library, and a client moving through
+the library's own `PM_Move`, bit for bit with the Rust port; M2 not yet**). **S4 in progress
 (D20, D21, D23, D26, D27).** `stage/s4` is at `4be0b05` (fast-forward from `3574a75`). S3 accepted and closed;
 `stage/s3` merged into `main` (fast-forward, `13ef58e`). S1 and S2 were closed and merged earlier (D18). Nothing
 pushed.
@@ -37,12 +38,24 @@ blocked browser join first; details in `docs/s4-results.md` 6c):
     is still to run.
 - **Checks (6c-7):** `scripts/gamedll-m1.sh` (M1, two maps, level changes; both fills), workspace tests (431
   passed), Clippy, wasm check, three targets equal and identical to `e1786bf`, hygiene, Miri, Valgrind.
-- **Next action:** M2 continues. Rerun the browser test (synthetic game) and the sign-on verifier. Then the
-  library's client callbacks: `ClientConnect` and `ClientPutInServer` first, since ReGameDLL's `PM_Move` dereferences
-  the player's private data (`pm_shared.cpp:3523`). Then `PM_Move` with `playermove_t` trampolines over the native
-  movement world (drafted, not committed), checked against the Rust movement port on the same world. Then the
-  command and snapshot callbacks and a library mode for `csrs-server`, the browser join with ReGameDLL, and the
-  snapshot comparison against a C session. Stop at the 6c review checkpoint (M2).
+- **Task 6c, second part (`docs/s4-results.md` 6c-8, 6c-9), all verified by runs:**
+  - the library's client callbacks (`ClientConnect`, `ClientPutInServer`, `ClientCommand` with its tokens,
+    `ClientUserInfoChanged`, `ClientDisconnect`, `InconsistentFile`; per command `CmdStart`, `PlayerPreThink`,
+    `PM_Move`, `PlayerPostThink`, `CmdEnd`);
+  - `PM_Move` through `playermove_t` trampolines into the engine's own movement world;
+  - eighteen more engine slots from the C source: **89 of 159**;
+  - two engine fixes: `sv.current_client` for `SND_FILTER_CLIENT` sounds, and `Info_SetValueForStarKey`'s copy
+    rules (part 1's duplicate helper removed);
+  - **`tests/client_move.rs`:** a client joins `de_dust2`, picks a team and class, spawns, and moves. Over 1,050
+    commands the library's `PM_Move` and the Rust port give **0 differences with the SSE2 build** (D14's strict
+    reference). The x87 build gives 162, its documented rounding, reported as a diagnostic.
+- **Browser rerun still blocked:** Windows free commit was 1,097 MB (VM page cache about 13.7 GB) against the 8,000
+  MB guard. Not forced. Freeing it (`wsl --shutdown`, or dropping the VM's page cache as root) is your call.
+- **Next action:** M2 continues with the snapshot callbacks (`CreateBaseline`, `SetupVisibility` with `SetFatPVS`/
+  `SetFatPAS`, `AddToFullPack` with `CheckVisibility`, `UpdateClientData`, `GetWeaponData`) mapped onto the existing
+  network events (`game-interface.md` 18.8), a library mode for `csrs-server`, the browser join with ReGameDLL, the
+  capture through the S3 verifiers, and the snapshot comparison against a C session. Stop at the 6c review
+  checkpoint (M2).
 
 Session 24 (you accepted the 6b review, D24 with modifications, UA/D25, and asked for task 6b-R; details in
 `docs/s4-results.md` 6b-R, the design in `docs/game-interface.md` section 20):

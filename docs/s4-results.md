@@ -2010,9 +2010,10 @@ Traced in code, the cause of the sign-on verifier's root mismatches (6c-0):
 - **`info`.** `NetServer` dropped the query (`OobAnswer::Info` fell through). C answers it with `SV_Info`
   (`sv_client.c:926-974`): nothing in single player, `<host>: wrong version` for another protocol, else `p`, `map`,
   `dm`, `team`, `coop`, `numcl`, `maxcl`, `gamedir`, `password` and `host` last, cut to what 512 bytes leave. The
-  engine now answers the same way (`net.rs`, `info_reply`), building the string with a new
-  `csrs_netchan::info::append_value_for_key`, which follows `Info_SetValueForKey`'s rules
+  engine now answers the same way (`net.rs`, `info_reply`), building the string with `Info_SetValueForKey`'s rules
   (`infostring.c:410-484`). That includes the one a test first got wrong: an empty `hostname` adds no `host` key.
+  (Part 1 added a second helper for this in `csrs-netchan`; part 2 removed it and moved its two extra C details into
+  the engine's own `info::set_value_for_key`, 6c-8.)
   **Gap, recorded:** `team` is `globals->teamplay`, which only the game sets, so the engine answers 0.
 - **The bandwidth test.** The engine always answered `getchallenge` with "no test" (a comment said the browser
   accepts either). C offers the test whenever it has test data (`sv_client.c:3277`). That data is built at every
@@ -2062,3 +2063,117 @@ tests: 431 passed. Whether this clears the rest of the cascade is checked by the
 
     The library's own leaks come from its code paths. Whether the C engine leaks the same blocks is inferred, not
     measured.
+
+### 6c-8. A client in the hosted library, moving through its own `PM_Move` (second M2 item) [verified, ran]
+
+The M2 path needs the library's client callbacks and its movement code. ReGameDLL's `PM_Move` dereferences the
+player's private data (`pm_shared.cpp:3510-3540`, through `UTIL_PlayerByIndex`, `util.cpp:420-431`), which exists only
+after `ClientPutInServer`, so the client callbacks came first.
+
+- **Library callbacks now driven by the engine** (`csrs-gamedll/src/game.rs`): `ClientConnect` (name cut to 31 bytes,
+  the client's `a.b.c.d:port` address as `NET_AdrToString` gives it, C's 128-byte reject reason),
+  `ClientPutInServer`, `InconsistentFile`, `ClientDisconnect`, `ClientUserInfoChanged` (the adapter's copy of the
+  client's info buffer is updated first, since the game reads that buffer directly), `ClientCommand`, and per command
+  `CmdStart`, `PlayerPreThink`, `PM_Move`, `PlayerPostThink`, `CmdEnd`.
+- **`PM_Move` with `playermove_t` trampolines** (`csrs-gamedll/src/pmove.rs`, new). Each callback ReGameDLL's
+  movement code makes is answered by the engine's own movement world, the same `csrs_pmove::World` the native games
+  use. The world is lent for exactly the call into C, like the context (rule 4), and each trampoline takes it while
+  it runs a query. Only three answers are memory C dereferences (read in `pm_shared.cpp`): the hull of
+  `PM_HullForBsp` (`:2359`), the name of `PM_TraceTexture` (`:355`) and the first byte of `PM_Info_ValueForKey`
+  (`:2755`). These live in an adapter block kept for the process lifetime. A failed hull query gets a valid dummy
+  hull, never null. The callbacks the movement code never makes stop the process, as unsupported engine slots do.
+- **`ClientCommand` and its tokens:** the engine's `Cmd_TokenizeString` port (`csrs_signon::cmd`) now also returns
+  where `cmd_args` points (`tokenize_with_args`: the text from the second token on, `cmd.c:607-608`), and the
+  adapter serves `Cmd_Args`, `Cmd_Argv` and `Cmd_Argc` from the command being run. One deviation: C's `NULL`
+  `cmd_args` after an empty command is given as `""`.
+- **Eighteen more engine slots, from the C source** (`sv_game.c` unless noted), as the test reached them: the
+  physics info trio (`GetPhysicsKeyValue`, `SetPhysicsKeyValue`, `GetPhysicsInfoString`), `SetView`,
+  `SetClientMaxspeed`, `VecToAngles` (`VectorAngles`, `xash3d_mathlib.c:174-203`), `GetPlayerUserId`,
+  `GetPlayerAuthId` (`SV_GetClientIDString`, `sv_client.c:796-814`), `GetPlayerWONId`, the two voice-listening
+  slots, the three `Cmd_*` slots (`common.h:423-444`), `SetClientKeyValue` (`:3897-3918`), `FindEntityInSphere`
+  (`:1551-1590`), `EmitSound` (`SV_StartSound`, `:2035-2064`) and `CanSkipPlayer` (`:4367-4375`).
+  `GetInfoKeyBuffer` and `InfoKeyValue` now serve client buffers too. **89 of 159** slots are implemented (71 at
+  6c-1). Where engine state is touched, the work is a native service on `csrs_game::Query`/`Context`:
+  - the client address;
+  - `physinfo` and `set_physics_key_value`;
+  - `user_id` and `auth_id` (with the `sv_lan` cvar, default 0);
+  - voice listening (a per-client `listeners` mask);
+  - `local_weapons`;
+  - `find_in_sphere`.
+- **Two engine changes found on the way:**
+  - **`sv.current_client`.** C sets it while it reads a client's packet and during a bot's `RunPlayerMove`
+    (`sv_main.c:402-473`, `sv_game.c:3806-3827`). A game sound marked `SND_FILTER_CLIENT` skips that client when it
+    predicts movement (`sv_game.c:435`). The engine had no current client, so such sounds reached everyone; it now
+    keeps one, scoped as C does, and `emit_sound` passes it only for sounds with that flag.
+  - **`Info_SetValueForStarKey`'s copy rules** (`infostring.c:469-479`): bytes up to 13 are dropped, and a `team`
+    pair is lowercased. The engine's `info::set_value_for_key` lacked both (they also apply to userinfo). Part 1's
+    separate helper in `csrs-netchan` had them; it is removed, and the engine's function now has them.
+- **Lessons of the test harness, from ReGameDLL's code:** a new player is an observer until it sends `jointeam`
+  and `joinclass` (`client.cpp:3403-3443`). A player's `PreThink`, and so CS's joining state machine, runs only for
+  commands the client sends (`SV_RunCmd`), so a client that sends nothing never advances. With one player, the spawn
+  waits for the "Game commencing" restart. A client connected at realtime 0 also reads as an unset command clock, and
+  its first commands were refused by the speed-hack gate. So the test runs a few frames before connecting, and
+  asserts that no command was refused.
+
+**The check** (`csrs-gamedll/tests/client_move.rs`, `Config::compare_movement`):
+- One client joins `de_dust2` with `mp_freezetime 0`. It sends idle commands, `jointeam 2` and `joinclass 1`,
+  then waits through the restart (it spawns walking at a CT spawn), then 400 commands: standing, forward, strafing
+  while turning, jumping, backing while ducking.
+- Before each library `PM_Move`, the Rust port (`csrs_pmove`) runs on a copy of the state, with a copy of the
+  random generator, against the same world. Afterwards every field, the random draws and the sounds must be equal.
+- Results, on all 1,050 commands (idle ones included):
+
+  | Library build | Comparison | Commands differing |
+  |---|---|---|
+  | SSE2, the strict reference (D14) | strict | **0 of 1,050**: bit for bit |
+  | x87 | diagnostic (`CSRS_MOVE_REFERENCE=diagnostic`) | 162 of 1,050 |
+
+  In the x87 run the first difference is a velocity of 12.499999 (port) against 12.5 (library). Those are the
+  documented x87 rounding effects (`docs/float-determinism.md`), not an adapter fault: the same trampolines and
+  world give 0 differences with the SSE2 build.
+- `scripts/gamedll-m1.sh` now runs both (`CSRS_GAMEDLL_SSE2` names the SSE2 build).
+- **Trampolines without the library** (`pmove.rs` tests): each callback is called as the movement code calls it,
+  through the installed function pointers with raw pointers into the shared struct, while a scripted world answers.
+  This covers: hull tokens coming back; the failure hull for a physent pointer outside the struct; `PM_StuckTouch`
+  appending to the struct while C holds the trace pointer; the texture and info answers; and the defaults and fault
+  when no world is lent. They run under Miri (6c-9). The console callbacks are left to the real-library test: they
+  go through a transmuted variadic pointer, which is outside Rust's abstract machine.
+
+**Not compared yet, recorded:**
+- The eighteen slots and the client callbacks were implemented from the C source and exercised by this test, but
+  have not been compared with a C call log of a client session. None exists yet. The M2 snapshot comparison against
+  a C session is where that happens.
+- Small deviations:
+  - `GetPhysicsInfoString` returns a per-client copy (C: the live buffer; the game only reads it);
+  - `GetPlayerAuthId` returns rotating result buffers (C: one static buffer);
+  - `SetClientKeyValue` on a buffer other than the client's own changes only the engine's copy (reported as
+    partial; ReGameDLL passes the client's own);
+  - console formats are logged unformatted.
+- Still open from part 1: the `FindClientInPVS` portal merge, the globals `trace_*` during internal `SV_Move`, and
+  the info reply's `team` (always 0).
+
+### 6c-9. Checks for the second part [verified, ran]
+
+- `scripts/gamedll-m1.sh` on i686 with the real library: unit, stand-in, probe and dual-store tests; M1 (6271 calls,
+  16,075/16,075 facts, now **89 of 159** slots implemented), `two_maps`, and `level_changes` (42,248/42,248 calls,
+  113,622/113,622 facts), all unchanged under `MALLOC_PERTURB_` 255 and 1. Then `client_move` strict on the SSE2
+  build (1,050/1,050) and diagnostic on x87 (162 of 1,050 differ).
+- Workspace tests: 97 binaries, 431 passed, 1 ignored. The new tokenizer test replaces the removed `csrs-netchan`
+  helper's. Two stub tests that used `GetPlayerWONId`, now implemented, use `GetEntityIllum`. Clippy is clean,
+  including the fuzz targets, whose `Peer` literals gained the port. `scripts/wasm-check.sh` ok.
+- `experiments/synth-run`: the three targets equal, and all 3,001 tick hashes identical to `d27e4fa` (run in a
+  scratch worktree, since removed). The `current_client` and info-string changes do not touch the synthetic game.
+- **Valgrind** (`experiments/valgrind/run.sh client_move`, with the SSE2 build): passes in 329 s under memcheck.
+  - Uninitialised values: 5 contexts, all in `cs_server.so`'s `CHalfLifeMultiplay::Think` (the game-rules members of
+    6c-7). None ours.
+  - Definitely lost: 10,509 bytes in 18 blocks. Every one is a Rust or `CHeap` allocation of the adapter and the test
+    (registrations, tables, the C heap), kept for the process lifetime (rule 7). None grows with the 1,050 commands.
+  - The other 11 counted contexts are "possibly lost" records, not printed with `--show-leak-kinds=definite`
+    (4.8 MB in 259 blocks; inferred to be interior pointers into the adapter's arena, not traced).
+- **Miri** (`experiments/miri/run.sh` on x86-64; `csrs-miri-i686` for i686, as in `experiments/miri/README.md`):
+  no undefined behaviour reported under strict provenance with Stacked Borrows and with Tree Borrows, on x86-64 and
+  i686. This covers the 18 unit tests, the two new trampoline tests among them, plus the stand-in, probe and
+  dual-store tests and the doctests. **The i686 Tree Borrows doctests, missing at 6c-7, now ran and passed.** The
+  kept 5a aliasing case is still reported, as it must be. The real-library tests (`client_move` among them) compile
+  under Miri but skip, since no library or game data is given there. One first attempt ran i686 in the x86-64 Miri
+  image, which has no i686 sysroot, and failed to build. Rerun in the right image.

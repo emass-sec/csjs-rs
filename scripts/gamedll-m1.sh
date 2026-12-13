@@ -3,6 +3,7 @@
 # S4 task 6b-R: the real-library checks of csrs-gamedll, on i686 in the csrs-rust-i686 image, offline, as the host
 # user. Fails when an input is missing (review M3: the tests used to pass silently without them).
 #   CSRS_GAMEDLL  ReGameDLL's cs_server.so (default target/refs/regamedll-x87/cs_server.so, scripts/build-ref.sh)
+#   CSRS_GAMEDLL_SSE2  its SSE2 build, the strict movement reference (D14; default target/refs/regamedll-sse2/...)
 #   GAME_DATA     the game data root, with cstrike/ and valve/ (required; never committed)
 #   CSRS_CALLLOG  the C reference call log (default e2e/s05/out/calllog-dust2-v3/calllog.jsonl)
 #   CSRS_LEVELS_LOG  the C level-change reference (default e2e/s05/out/calllog-levels-v1/calllog.jsonl)
@@ -13,16 +14,20 @@
 #   2. M1 (tests/map_load.rs) with MALLOC_PERTURB_=255, the standard form (malloc returns zeroed blocks, as in the
 #      reference run), then with MALLOC_PERTURB_=1 (blocks filled with 0xFE; freed memory poisoned);
 #   3. the two-map test (tests/two_maps.rs) under the same two fills;
-#   4. the level changes against C (tests/level_changes.rs, task 6c), under the same two fills.
+#   4. the level changes against C (tests/level_changes.rs, task 6c), under the same two fills;
+#   5. a client moving through the library's PM_Move against the Rust port (tests/client_move.rs, task 6c): strict
+#      with the SSE2 build, then counted (diagnostic) with the x87 build.
 # Writes target/gamedll-m1/ (the logs, the coverage, field and fact tables).
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LIB="${CSRS_GAMEDLL:-$ROOT/target/refs/regamedll-x87/cs_server.so}"
+SSE2="${CSRS_GAMEDLL_SSE2:-$ROOT/target/refs/regamedll-sse2/cs_server.so}"
 LOG="${CSRS_CALLLOG:-$ROOT/e2e/s05/out/calllog-dust2-v3/calllog.jsonl}"
 LEVELS="${CSRS_LEVELS_LOG:-$ROOT/e2e/s05/out/calllog-levels-v1/calllog.jsonl}"
 DATA="${GAME_DATA:-}"
 fail() { echo "gamedll-m1: $*" >&2; exit 1; }
 [ -f "$LIB" ] || fail "no game library at $LIB (CSRS_GAMEDLL; scripts/build-ref.sh builds it)"
+[ -f "$SSE2" ] || fail "no SSE2 game library at $SSE2 (CSRS_GAMEDLL_SSE2; scripts/build-ref.sh builds it)"
 [ -f "$LOG" ] || fail "no reference call log at $LOG (CSRS_CALLLOG)"
 [ -f "$LEVELS" ] || fail "no level-change reference at $LEVELS (CSRS_LEVELS_LOG)"
 for l in "$LOG" "$LEVELS"; do [ -f "$(dirname "$l")/seed.txt" ] || fail "no seed.txt beside $l (rng_oracle recovers it)"; done
@@ -30,9 +35,10 @@ for l in "$LOG" "$LEVELS"; do [ -f "$(dirname "$l")/seed.txt" ] || fail "no seed
 run() { perturb=$1; shift
   docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/src/target/.cargo-home \
     -e CARGO_NET_OFFLINE=true -e CSRS_REQUIRE_INPUTS=1 -e MALLOC_PERTURB_="$perturb" \
+    -e CSRS_MOVE_REFERENCE="${MOVE_REF:-strict}" \
     -e CSRS_GAMEDLL=/in/cs_server.so -e CSRS_CALLLOG="/in/ref/$(basename "$LOG")" -e GAME_DATA=/data \
     -e CSRS_LEVELS_LOG="/in/levels/$(basename "$LEVELS")" \
-    --mount "type=bind,src=$LIB,dst=/in/cs_server.so,readonly" --mount "type=bind,src=$(dirname "$LOG"),dst=/in/ref,readonly" \
+    --mount "type=bind,src=${RUN_LIB:-$LIB},dst=/in/cs_server.so,readonly" --mount "type=bind,src=$(dirname "$LOG"),dst=/in/ref,readonly" \
     --mount "type=bind,src=$(dirname "$LEVELS"),dst=/in/levels,readonly" \
     --mount "type=bind,src=$DATA,dst=/data,readonly" -v "$ROOT:/src" -w /src csrs-rust-i686 \
     sh -c "cargo test -q -p csrs-gamedll --target i686-unknown-linux-gnu $* -- --nocapture"; }
@@ -46,4 +52,8 @@ for p in 255 1; do
   echo "== level changes against C, MALLOC_PERTURB_=$p"
   run "$p" --test level_changes
 done
+echo "== a client through the library's PM_Move against the port: strict, SSE2 build (D14)"
+RUN_LIB="$SSE2" run 255 --test client_move
+echo "== the same with the x87 build: diagnostic (differences counted)"
+MOVE_REF=diagnostic run 255 --test client_move
 echo "gamedll-m1: all passed"

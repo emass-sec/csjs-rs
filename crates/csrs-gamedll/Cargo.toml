@@ -20,6 +20,12 @@ testkit = []
 csrs-abi = { path = "../csrs-abi" }
 # The native interface the adapter implements towards the engine (EntityStore, Record, Game) and calls (Context).
 csrs-game = { path = "../csrs-game" }
+# PM_Move through the library (task 6c): its callbacks are answered by the native movement world, the one
+# csrs-pmove's World trait describes and csrs-pmove-world implements (no C engine, no unsafe there).
+csrs-pmove = { path = "../csrs-pmove" }
+csrs-pmove-world = { path = "../csrs-pmove-world" }
+# Cmd_TokenizeString for ClientCommand's Cmd_Argc/Argv/Args (task 6c).
+csrs-signon = { path = "../csrs-signon" }
 
 [dev-dependencies]
 # The crate itself with `testkit`, for its integration tests (panic injection into a nested trampoline).

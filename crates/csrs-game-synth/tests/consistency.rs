@@ -47,7 +47,7 @@ fn run(probe_file: &'static [u8], consistency: bool) -> Run {
     assert_eq!(e.num_consistency(), 2, "both forced files are precached resources");
     let mut net = NetServer::new(tables.clone(), 4);
     let mut tr = MemoryTransport::default();
-    let peer = Peer { id: 3, addr: [10, 0, 0, 3] };
+    let peer = Peer { id: 3, addr: [10, 0, 0, 3], port: 27005 };
     let mut clock = ManualClock(5.0);
     let mut timer = HostTimer::new(clock.now(), 100.0);
     let mut p = Probe::new("\\name\\probe\\rate\\100000\\cl_updaterate\\60", tables, 11);

@@ -133,6 +133,16 @@ impl<S: EntityStore> Engine<S> {
     where
         G: for<'a> Game<Cx<'a, S>>,
     {
+        let old = self.current_client.replace(c);
+        let r = self.run_player_move_as_current(game, c, mv);
+        self.current_client = old;
+        r
+    }
+
+    fn run_player_move_as_current<G>(&mut self, game: &mut G, c: ClientId, mv: &BotMove) -> Result<(), NotRun>
+    where
+        G: for<'a> Game<Cx<'a, S>>,
+    {
         let ci = usize::from(c.0);
         let cl = self.clients.get(ci).filter(|cl| cl.spawned()).ok_or(NotRun::NotSpawned)?;
         if !cl.fake {

@@ -43,6 +43,10 @@ pub struct Config {
     pub trace: bool,
     /// What an engine function the adapter does not implement does (review M1).
     pub on_unsupported: OnUnsupported,
+    /// Diagnostics (task 6c): run the Rust movement port (`csrs_pmove`) on a copy of every `PM_Move`, on the same
+    /// world with a copy of the generator, and count where its result differs from the game library's
+    /// ([`crate::report::Report::movement_differences`]).
+    pub compare_movement: bool,
 }
 
 /// What an unsupported engine function does when the game calls it (section 20.2; review M1).
@@ -60,7 +64,15 @@ pub enum OnUnsupported {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { game_dir: "cstrike".into(), dedicated: true, command_line: Vec::new(), call_log: false, trace: false, on_unsupported: OnUnsupported::Stop }
+        Config {
+            game_dir: "cstrike".into(),
+            dedicated: true,
+            command_line: Vec::new(),
+            call_log: false,
+            trace: false,
+            on_unsupported: OnUnsupported::Stop,
+            compare_movement: false,
+        }
     }
 }
 
@@ -180,6 +192,16 @@ impl InfoBuf {
         String::from_utf8_lossy(crate::cmem::until_nul(b)).into_owned()
     }
 
+    /// The whole buffer replaced by `text`, cut to fit with its NUL (the engine's copy of a client's userinfo).
+    pub(crate) fn replace(&self, text: &str) {
+        let n = text.len().min(self.len - 1);
+        // SAFETY: `len` bytes of our block, `n < len`; C does not run.
+        unsafe {
+            core::ptr::copy_nonoverlapping(text.as_ptr(), self.ptr.as_ptr() as *mut u8, n);
+            core::ptr::write_bytes(self.ptr.as_ptr().add(n), 0, self.len - n);
+        }
+    }
+
     /// `Info_SetValueForKey` on the buffer.
     pub(crate) fn set(&self, key: &str, value: &str) -> bool {
         // SAFETY: as in `text`; the slice lives only for this call.
@@ -198,6 +220,8 @@ impl Drop for InfoBuf {
 /// `MAX_LOCALINFO_STRING` (`engine/server/server.h:61`), `MAX_SERVERINFO_STRING` (`engine/common/common.h:133`).
 pub(crate) const LOCALINFO_SIZE: usize = 32768;
 pub(crate) const SERVERINFO_SIZE: usize = 512;
+/// `MAX_INFO_STRING` (`common/com_model.h:419`): `cl->userinfo`.
+pub(crate) const USERINFO_SIZE: usize = 256;
 /// `MAX_QPATH` for `sv.name`.
 pub(crate) const MAP_NAME_SIZE: usize = 64;
 
@@ -211,6 +235,10 @@ pub(crate) struct Adapter {
     pub globals: CBox<GlobalVars>,
     pub engfuncs: CBox<EngineFuncs>,
     pub pmove: CBox<PlayerMove>,
+    /// `svgame.pmove->movevars`: the engine's `movevars_t`, copied in before each `PM_Move`.
+    pub pm_movevars: CBox<csrs_abi::pm::MoveVars>,
+    /// The movement callbacks' answers C reads (`crate::pmove`).
+    pub pm_memory: CBox<crate::pmove::PmMemory>,
     pub config: Config,
     /// `svs.maxclients`, from the first top-level call.
     pub max_clients: usize,
@@ -223,11 +251,18 @@ pub(crate) struct Adapter {
     pub msg: Option<MsgBuild>,
     pub localinfo: InfoBuf,
     pub serverinfo: InfoBuf,
+    /// `cl->userinfo` per client slot, mirrored from the engine at each `userinfo_changed` (made at `init`).
+    pub client_info: Vec<InfoBuf>,
     /// The `(char *)""` `GetInfoKeyBuffer` gives for an edict without a buffer.
     pub empty: InfoBuf,
     /// `Info_ValueForKey`'s rotating result buffers.
     pub info_values: [CText; 4],
     pub info_values_next: usize,
+    /// `cmd_argv` and `cmd_args` of the command being run (`ClientCommand`), as `Cmd_TokenizeString` left them.
+    pub cmd_argv: Vec<CText>,
+    pub cmd_args: Option<CText>,
+    /// `GetPhysicsInfoString` results, one per client slot.
+    pub physinfo_strings: Vec<CText>,
     /// `AddServerCommand`: name and the game's function, for a console the host does not have yet.
     pub commands: Vec<(String, Option<unsafe extern "C" fn()>)>,
     /// `DeltaAddEncoder`: name and the game's encoder.
@@ -278,6 +313,8 @@ impl Adapter {
             globals: CBox::zeroed(),
             engfuncs,
             pmove: CBox::zeroed(),
+            pm_movevars: CBox::zeroed(),
+            pm_memory: CBox::zeroed(),
             config,
             max_clients: 0,
             argv,
@@ -287,9 +324,13 @@ impl Adapter {
             msg: None,
             localinfo: InfoBuf::new(LOCALINFO_SIZE),
             serverinfo: InfoBuf::new(SERVERINFO_SIZE),
+            client_info: Vec::new(),
             empty: InfoBuf::new(1),
             info_values: Default::default(),
             info_values_next: 0,
+            physinfo_strings: Vec::new(),
+            cmd_argv: Vec::new(),
+            cmd_args: None,
             commands: Vec::new(),
             encoders: Vec::new(),
             server_commands: Vec::new(),

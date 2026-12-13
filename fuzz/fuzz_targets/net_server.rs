@@ -99,7 +99,7 @@ fuzz_target!(|data: &[u8]| {
     ];
     e.load_map(&mut g, "fuzz", &map()).expect("testkit map");
     let now = 10.0;
-    let peer = Peer { id: 1, addr: [10, 0, 0, 1] };
+    let peer = Peer { id: 1, addr: [10, 0, 0, 1], port: 27005 };
     let mut probe = Probe::new("\\name\\f\\rate\\100000\\cl_updaterate\\100", tables.clone(), 3);
     probe.set_files(Box::new(|p| (p == format!("sound/{SOUND}")).then(|| b"server copy".to_vec())));
     let mut rig = Rig { e, g, net: NetServer::new(tables, 2), tr: MemoryTransport::default(), timer: HostTimer::new(now, 100.0), now, probe, peer };
@@ -124,7 +124,7 @@ fuzz_target!(|data: &[u8]| {
             0 => rig.tr.inbox.push_back((peer, chunk(&mut it).to_vec())),
             1 => {
                 let a = [10, 0, 0, byte(&mut it) % 4];
-                rig.tr.inbox.push_back((Peer { id: u64::from(a[3]) + 2, addr: a }, chunk(&mut it).to_vec()));
+                rig.tr.inbox.push_back((Peer { id: u64::from(a[3]) + 2, addr: a, port: 27005 }, chunk(&mut it).to_vec()));
             }
             2 => {
                 let p = chunk(&mut it).to_vec();

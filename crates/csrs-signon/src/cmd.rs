@@ -15,8 +15,17 @@ pub const MAX_TOKEN: usize = 32768 - 1;
 /// - `"` starts a quoted token, in which `\"` is a quote; an unclosed quote runs to the end;
 /// - `{`, `}`, `,` and `'` are tokens of their own (brackets are part of words).
 pub fn tokenize(text: &[u8]) -> Vec<Vec<u8>> {
+    tokenize_with_args(text).0
+}
+
+/// [`tokenize`], and where `cmd_args` points: `Cmd_TokenizeString` sets it to `""` at the first token and to the
+/// text at the start of the second (`cmd.c:607-608`), so it is the rest of the text from there, newlines and later
+/// lines included. `None`: no second token (`""` after one token; C's `NULL` after none).
+pub fn tokenize_with_args(text: &[u8]) -> (Vec<Vec<u8>>, Option<usize>) {
     use csrs_text::parse::{parse_file, Flags};
     let mut out = Vec::new();
+    let mut args = None;
+    let mut seen = 0usize;
     let mut i = 0;
     let at = |i: usize| text.get(i).copied().unwrap_or(0);
     loop {
@@ -24,11 +33,16 @@ pub fn tokenize(text: &[u8]) -> Vec<Vec<u8>> {
             i += 1;
         }
         if at(i) == b'\n' || at(i) == b'\r' || at(i) == 0 {
-            return out;
+            return (out, args);
+        }
+        // C switches on `cmd_argc`, which stops growing at `MAX_CMD_TOKENS`; only its values 0 and 1 matter here.
+        if seen == 1 {
+            args = Some(i);
         }
         let p = parse_file(text, i, MAX_TOKEN + 1, Flags::NO_BRACKETS_AS_TOKEN);
-        let Some(next) = p.next else { return out };
+        let Some(next) = p.next else { return (out, args) };
         i = next;
+        seen += 1;
         if out.len() < MAX_CMD_TOKENS {
             out.push(p.token.text);
         }
@@ -84,6 +98,16 @@ pub fn name(line: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn args_start_at_the_second_token() {
+        let t = b"menuselect  \"1 2\" x\nnext";
+        let (argv, args) = super::tokenize_with_args(t);
+        assert_eq!(argv, [b"menuselect".to_vec(), b"1 2".to_vec(), b"x".to_vec()]);
+        assert_eq!(&t[args.unwrap()..], b"\"1 2\" x\nnext");
+        assert_eq!(super::tokenize_with_args(b"joinclass"), (vec![b"joinclass".to_vec()], None));
+        assert_eq!(super::tokenize_with_args(b"  \n"), (vec![], None));
+    }
+
     use super::*;
 
     fn t(s: &str) -> Vec<String> {

@@ -50,7 +50,8 @@ fn c_physent(e: &csrs_game::MoveEnt) -> CPhysEnt {
     pe
 }
 
-fn c_cmd(c: &csrs_game::UserCmd) -> CUserCmd {
+/// `usercmd_t` from the native command (also the game library's `CmdStart` argument).
+pub fn c_usercmd(c: &csrs_game::UserCmd) -> CUserCmd {
     CUserCmd {
         lerp_msec: c.lerp_msec,
         msec: c.msec,
@@ -136,7 +137,7 @@ pub fn write_state(pm: &mut PlayerMove, st: &PlayerMoveState) -> Result<(), Erro
     [pm.iuser1, pm.iuser2, pm.iuser3, pm.iuser4] = st.iuser;
     [pm.fuser1, pm.fuser2, pm.fuser3, pm.fuser4] = st.fuser;
     [pm.vuser1, pm.vuser2, pm.vuser3, pm.vuser4] = st.vuser;
-    pm.cmd = c_cmd(&st.cmd);
+    pm.cmd = c_usercmd(&st.cmd);
     pm.runfuncs = i32::from(st.runfuncs);
     pm.physinfo = [0; MAX_PHYSINFO_STRING];
     for (d, s) in pm.physinfo.iter_mut().zip(st.physinfo.bytes().take(MAX_PHYSINFO_STRING - 1)) {
@@ -232,6 +233,30 @@ impl MoveHost for WorldHost<'_> {
         let p = path.to_bytes();
         (p.eq_ignore_ascii_case(b"sound/materials.txt")).then(|| self.materials.map(<[u8]>::to_vec)).flatten()
     }
+}
+
+/// One command's movement world as a [`csrs_pmove::World`], for movement code that is not `csrs_pmove`: the C game
+/// library's own `PM_Move`, reached through `csrs-gamedll`'s `playermove_t` trampolines (S4 task 6c). The struct
+/// `pm` gives must hold the command's state already ([`write_state`]); its entity lists are read once, here, and the
+/// borrow ends there: it is got through a closure, not held as an argument for the call, because the movement code
+/// writes the struct while `f` runs. `f` runs the movement code; the first query the world could not answer comes
+/// back as the error afterwards (the result is then not meaningful), as does an entity list that could not be read
+/// (and `f` is not run).
+pub fn with_world<'p, R>(
+    pm: impl FnOnce() -> &'p PlayerMove,
+    st: &PlayerMoveState,
+    world: MoveWorld<'_>,
+    f: impl FnOnce(&mut dyn csrs_pmove::World) -> R,
+) -> Result<R, Error> {
+    let MoveWorld { map, studio, bones, features, rng, real_time, sounds, materials } = world;
+    let env = MoveEnv { map, hulls: &st.hulls, studio: Some(studio), bones, features };
+    let mut host = WorldHost { rng, real_time, sounds, materials };
+    let mut a = Adapter::new(env, &mut host, pm());
+    if let Some(e) = a.error() {
+        return Err(e.clone());
+    }
+    let r = f(&mut a);
+    a.error().map_or(Ok(r), |e| Err(e.clone()))
 }
 
 /// A native game's movement: one `playermove_t` and one `PmState` for the game's lifetime (as the C engine has

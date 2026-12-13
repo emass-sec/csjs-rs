@@ -68,6 +68,14 @@ pub struct Report {
     pub trace: bool,
     pub log: Vec<LogLine>,
     pub depth: u32,
+    /// `PM_Move` calls whose result was applied.
+    pub movement_runs: u64,
+    /// Of those, the ones also run through the Rust port ([`crate::Config::compare_movement`]).
+    pub movement_compared: u64,
+    /// The first differences between the game library's movement and the port's (the field, both values).
+    pub movement_differences: Vec<String>,
+    /// All differing commands, the first ones listed above.
+    pub movement_differing: u64,
 }
 
 impl Default for Report {
@@ -91,6 +99,10 @@ impl Default for Report {
             trace: false,
             log: Vec::new(),
             depth: 0,
+            movement_runs: 0,
+            movement_compared: 0,
+            movement_differences: Vec::new(),
+            movement_differing: 0,
         }
     }
 }
@@ -300,6 +312,24 @@ pub(crate) fn reraise_if_poisoned() {
 pub(crate) fn clear_poison() {
     POISONED.set(false);
     PAYLOAD.with_borrow_mut(|p| *p = None);
+}
+
+/// One applied `PM_Move`: `compared` is `None` without the comparison, else the differences found (none: equal).
+pub(crate) fn movement(compared: Option<Vec<String>>) {
+    with(|r| {
+        r.movement_runs += 1;
+        if let Some(d) = compared {
+            r.movement_compared += 1;
+            if !d.is_empty() {
+                r.movement_differing += 1;
+                for x in d {
+                    if r.movement_differences.len() < MAX_NOTES {
+                        r.movement_differences.push(x);
+                    }
+                }
+            }
+        }
+    });
 }
 
 pub(crate) fn note(msg: String) {

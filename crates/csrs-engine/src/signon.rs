@@ -45,6 +45,10 @@ pub const MAX_MODELS: u16 = 1 << 12;
 pub struct ClientNet {
     pub state: NetState,
     pub userinfo: String,
+    /// `NET_AdrToString(cl->netchan.remote_address)`, for the game's `ClientConnect`; empty with no transport.
+    pub address: String,
+    /// `cl->listeners`: bit `r` set when client slot `r` hears this client's voice (`Voice_SetClientListening`).
+    pub listeners: u32,
     /// `cl->userid`: unique per connection, from 1, never reused while the server runs.
     pub userid: i32,
     /// `cl->hashedcdkey`: the client's `uuid` protinfo key, 32 bytes and a NUL in a 34-byte buffer.
@@ -95,6 +99,8 @@ impl Default for ClientNet {
         ClientNet {
             state: NetState::Free,
             userinfo: String::new(),
+            address: String::new(),
+            listeners: 0,
             userid: 0,
             hashedcdkey: [0; 34],
             rate: DEFAULT_RATE,
@@ -182,7 +188,7 @@ impl<S: EntityStore> Engine<S> {
     /// `SV_ConnectClient`'s engine part, after the transport admitted the client: the slot connected, a new user
     /// id, the CD key hash from `protinfo`, the default update interval, no delta, then the userinfo applied (which
     /// calls the game's `ClientUserInfoChanged`). The game's `ClientConnect` comes later, at `new`.
-    pub fn net_connect<G>(&mut self, game: &mut G, c: ClientId, userinfo: &str, protinfo: &str)
+    pub fn net_connect<G>(&mut self, game: &mut G, c: ClientId, userinfo: &str, protinfo: &str, address: &str)
     where
         G: for<'a> Game<Cx<'a, S>>,
     {
@@ -196,7 +202,7 @@ impl<S: EntityStore> Engine<S> {
         let realtime = self.realtime;
         let frametime = self.frametime;
         let cl = &mut self.clients[ci];
-        cl.net = ClientNet { state: NetState::Connected, userinfo: userinfo.to_owned(), userid, connection_started: realtime, ..ClientNet::default() };
+        cl.net = ClientNet { state: NetState::Connected, userinfo: userinfo.to_owned(), userid, connection_started: realtime, address: address.to_owned(), ..ClientNet::default() };
         cl.net.frames = vec![Frame::default(); backup];
         let uuid = value_for_key(protinfo, "uuid").as_bytes();
         let n = uuid.len().min(32);

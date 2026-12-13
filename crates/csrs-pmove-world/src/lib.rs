@@ -24,7 +24,7 @@
 #![forbid(unsafe_code)]
 
 mod state;
-pub use state::{c_movevars, read_state, write_state, PlayerMover};
+pub use state::{c_movevars, c_usercmd, read_state, with_world, write_state, PlayerMover};
 
 use core::ffi::{c_char, c_int, c_void, CStr};
 
