@@ -1,8 +1,32 @@
 # STATUS (resume point)
 
-Updated: 2026-12-13, session 23 (**task 6 checkpoint 6b done: stopped for the independent architectural and
-memory-safety review**). **S4 in progress on `stage/s4` (D20, D21, D23). S3 accepted and closed; `stage/s3` merged
-into `main` (fast-forward, `13ef58e`).** S1 and S2 were closed and merged earlier (D18). Nothing pushed.
+Updated: 2026-12-13, session 24 (**task 6b-R done: stopped at the 6b-R review checkpoint**). **S4 in progress
+(D20, D21, D23, D26); 6b-R is on branch `s4/task-6b-r`, built on `stage/s4` plus UA (`2323c10`).** S3 accepted and
+closed; `stage/s3` merged into `main` (fast-forward, `13ef58e`). S1 and S2 were closed and merged earlier (D18).
+Nothing pushed.
+
+Session 24 (you accepted the 6b review, D24 with modifications, UA/D25, and asked for task 6b-R; details in
+`docs/s4-results.md` 6b-R, the design in `docs/game-interface.md` section 20):
+- **Committed first:** UA in `BUILD-PLAN.md` (`2323c10`), the review unchanged (`b5c90d4`), the decisions D24-D26
+  (`b456deb`), the 6b-R design before code (`da147ff`).
+- **Remediation, all confirmed by tests or runs** (matrix in 6b-R-1): jointly owned C memory with process lifetime
+  under a real library (C1); records cover `entvars_t` only (C2); one hosting per process (C3); a narrow public API
+  with `unsafe trait GameLibrary` (H1); the context lent down to nested `OnFreeEntPrivateData` and `SetAbsBox`
+  through `csrs_game::LegacyHooks` (H2, M7); a growable, reused string arena, lossless bytes, foreign strings (H3,
+  M6, D24); fail-stop stubs (M1); panic poisoning and re-raise (M2); fact comparison against the reference (M3);
+  the synthetic scenario on both stores (M5).
+- **Real library:** M1 6,271/6,271 calls and **3,160/3,160 facts**; `de_dust2` loaded three times in one hosting
+  with no arena growth after the first load, under both fills. A distinct second map stops at unimplemented engine
+  slots (`TraceLine`, `ModelFrames`, `FindEntityByString`, `GetModelPtr`): carried to 6c.
+- **Valgrind** (real library): every error context is in `cs_server.so` (the uninitialized game-rules members
+  behind `ForceCam`); none in the adapter or engine. **Miri:** Stacked and Tree Borrows, strict provenance, clean
+  on x86-64 and on **i686**.
+- **Found and fixed in the engine:** the state hash used string handles for most string fields (M5); the game's
+  time at the pre-map `ResetGlobalState`/`GetGameDescription` was 1 instead of 0 (M3).
+- **Checks:** workspace tests, Clippy, wasm check, three targets equal, hygiene. **Not run:** the browser join (host
+  free commit 2,620 MB, guard 8,000 MB).
+- **Next action: your 6b-R review.** Then 6c, which does not start without approval. `stage/s4` integration: see
+  `docs/s4-results.md` 6b-R-6.
 
 Session 23 (you accepted 6a and the S4-CF preliminary results (D23), asked for 6b up to the review stop; details in
 `docs/s4-results.md` 6b-1 to 6b-7):

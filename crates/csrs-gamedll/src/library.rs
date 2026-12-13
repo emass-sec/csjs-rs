@@ -22,7 +22,13 @@ pub const NEW_DLL_FUNCTIONS_VERSION: c_int = 1;
 pub type ClassFn = unsafe extern "C" fn(*mut EntVars);
 
 /// What the adapter needs from a game library.
-pub trait GameLibrary {
+///
+/// # Safety
+/// An `unsafe trait` (review H1): the adapter relies on what an implementation says. [`GameLibrary::readable_spans`]
+/// must name only memory that stays readable for as long as the library may run, and
+/// [`GameLibrary::process_global`] must be `true` for any library whose state outlives a [`crate::CGame`] (a
+/// shared object: its globals keep the engine's pointers until the process ends).
+pub unsafe trait GameLibrary {
     /// `GiveFnptrsToDll(engfuncs, globals)`.
     ///
     /// # Safety
@@ -44,6 +50,12 @@ pub trait GameLibrary {
     fn readable_spans(&self) -> Vec<(*const u8, usize)>;
     /// For messages.
     fn describe(&self) -> String;
+    /// Whether the library's state lives as long as the process (rule 7, section 20.4): then everything it was given
+    /// a pointer to is never freed, and it is hosted once per process. `false` only for a stand-in that no code can
+    /// reach once its `CGame` is gone (a test library written in Rust).
+    fn process_global(&self) -> bool {
+        false
+    }
 }
 
 /// Why a library could not be opened.
@@ -55,12 +67,15 @@ pub enum OpenError {
     Open(String),
     /// A required export is missing.
     Missing(&'static str),
+    /// A game library was already opened in this process (rule 6: one hosting per process, ever; review C1, C3).
+    AlreadyHosted,
 }
 
 impl core::fmt::Display for OpenError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             OpenError::WrongTarget => write!(f, "the C game library is hosted only by the i686 Linux build"),
+            OpenError::AlreadyHosted => write!(f, "a game library was already hosted in this process (one hosting per process)"),
             OpenError::Open(m) => write!(f, "dlopen: {m}"),
             OpenError::Missing(s) => write!(f, "the library has no {s} export"),
         }
@@ -75,8 +90,14 @@ pub use imp::SharedObject;
 mod imp {
     use core::ffi::{c_char, c_int, c_void, CStr};
     use std::ffi::CString;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+
+    /// Rule 6: claimed by the first [`SharedObject::open`] in the process, on any thread, and never released, not
+    /// even when its `CGame` is dropped or its load fails (review C1, C3). The library's globals (engine table,
+    /// `gpGlobals`, `cvar_t` redirections) are one copy per process.
+    static HOSTED: AtomicBool = AtomicBool::new(false);
 
     const RTLD_NOW: c_int = 2;
     const PT_LOAD: u32 = 1;
@@ -132,9 +153,13 @@ mod imp {
     type GetNew = unsafe extern "C" fn(*mut NewDllFunctions, *mut c_int) -> c_int;
 
     impl SharedObject {
-        /// Opens the library at `path` (resolving every symbol now, `RTLD_NOW`).
+        /// Opens the library at `path` (resolving every symbol now, `RTLD_NOW`). Only once per process: a second call
+        /// fails with [`OpenError::AlreadyHosted`], whatever happened to the first.
         pub fn open(path: &std::path::Path) -> Result<SharedObject, OpenError> {
             let c = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|_| OpenError::Open("path contains a NUL".into()))?;
+            if HOSTED.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                return Err(OpenError::AlreadyHosted);
+            }
             // SAFETY: a valid C string; dlopen runs the library's initialisers, which is what loading it means.
             let handle = unsafe { dlopen(c.as_ptr(), RTLD_NOW) };
             if handle.is_null() {
@@ -183,7 +208,13 @@ mod imp {
         1
     }
 
-    impl GameLibrary for SharedObject {
+    // SAFETY: the readable spans are the library's own `PT_LOAD` mappings, which stay mapped because the library is
+    // never closed; `process_global` is `true`.
+    unsafe impl GameLibrary for SharedObject {
+        fn process_global(&self) -> bool {
+            true
+        }
+
         unsafe fn give_fnptrs(&self, eng: *mut EngineFuncs, globals: *mut GlobalVars) -> bool {
             let p = self.sym(c"GiveFnptrsToDll");
             if p.is_null() {
@@ -257,7 +288,8 @@ mod imp {
         }
     }
 
-    impl GameLibrary for SharedObject {
+    // SAFETY: nothing is readable and nothing runs.
+    unsafe impl GameLibrary for SharedObject {
         unsafe fn give_fnptrs(&self, _eng: *mut EngineFuncs, _globals: *mut GlobalVars) -> bool {
             false
         }
@@ -279,9 +311,9 @@ mod imp {
     }
 }
 
-/// A C string for a class name or path; interior NULs cut it, as C would.
-pub(crate) fn c_name(s: &str) -> std::ffi::CString {
-    let cut = s.split('\0').next().unwrap_or("");
+/// A C string for a class name or path, from its bytes (lossless); interior NULs cut it, as C would.
+pub(crate) fn c_name(s: &[u8]) -> std::ffi::CString {
+    let cut = s.split(|&b| b == 0).next().unwrap_or(&[]);
     std::ffi::CString::new(cut).unwrap_or_default()
 }
 

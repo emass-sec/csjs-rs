@@ -1709,3 +1709,122 @@ M1 writes `target/gamedll-m1/` (both sequences, the per-function field table, th
 - 6c: `PlayerMove` through ReGameDLL's `PM_Move`, client connection events, baselines and delta encoders through the
   game, the browser join of ReGameDLL (M2). Carried: the nested `StartFrame` → `pfnRunPlayerMove` path, fake
   client drop, `ResetGlobalState`×2.
+
+## Task 6b-R: architectural and memory-safety remediation
+
+*2026-12-13. You accepted the independent review of 6b ("approve with required corrections", committed unchanged as
+`docs/s4-task6b-independent-review.md`), accepted D24 with the review's five modifications (D26), approved UA (D25),
+and asked for C1, C2, C3, H1, H2 and H3 to be implemented and verified before 6c. The design was committed before any
+code (`docs/game-interface.md` section 20, `da147ff`); 20.7 records what differs as built. Tags as elsewhere:
+**[verified (ran)]**, **[verified (read)]**, **[inferred]**, **[assumption]**.*
+
+### 6b-R-1. Remediation matrix
+
+"Confirmed" means a test or run shows the defect is gone; "assumption" names what still rests on reasoning.
+
+| Finding | What changed | Regression tests | Verification | Remaining limits |
+|---|---|---|---|---|
+| **C1** memory freed while the library can run | `CHeap` (edict block, side table, arena blocks, `CMemory`) owned jointly by store and game (`Rc`); installs the thread's region for exactly its lifetime; under a real library (`GameLibrary::process_global`) the game leaks its share and the adapter on drop and on a failed load; every top-level call asserts the region is the game's heap | `probes.rs` P4 (both variants), `store.rs` `the_memory_outlives_the_store_while_shared`, `two_maps.rs` drop orders | **Confirmed** [ran]: P4 refused (`RegionInUse`); stand-in heap freed with its last owner (Miri leak check clean); real library: store and game dropped in the other order, region kept for good | Leaks are intentional and bounded by one hosting; the P4 process-global variant is not run under Miri (it leaks on purpose) |
+| **C2** self-referencing record accessors | `CEdict` wraps `UnsafeCell<entvars_t>` only; the slot words (`free`, `serialnumber`, `pvPrivateData`) are read and written through the block's raw base; `Region` carries the side table | `probes.rs` P1, P2, P3; `store.rs` unit tests | **Confirmed** [ran]: P1, P2, P3 pass under Miri with Stacked Borrows and Tree Borrows, strict provenance, on x86-64 and i686 | none known |
+| **C3** one library per thread, not per process | `SharedObject::open` claims a process-wide `AtomicBool` (`compare_exchange`), never released; `OpenError::AlreadyHosted` | `two_maps.rs` (second `open` after the game is dropped) | **Confirmed** [ran] on the real library | none known |
+| **H1** public safe internals | modules private; public surface: `CEdictStore`, `CEdict`, `CGame`, `Config`, `OnUnsupported`, `LoadError`, `StoreError`, `MAX_EDICTS`, `ClassFn`, `GameLibrary` (now an `unsafe trait`, with `process_global`), `OpenError`, `library::SharedObject`, `report`; `Region` and `CMemory` crate-private; `try_cx` **takes** the published pointer; safe `slot_of`/`slot_in_use` replace the tests' use of `region::current()` | `compile_fail` examples (P5, P6, safe `impl GameLibrary`); `boundary.rs` | **Confirmed** [ran]: the examples fail to compile, as required | `GameLibrary::readable_spans` stays a promise of the implementer (that is what `unsafe trait` marks) |
+| **H2** nested hooks refused; 6c's nesting does not fit | the context is lent down (section 20.2): `with_active` publishes a reborrow from a `&mut` the caller holds, `try_cx` takes it; `csrs_game::LegacyHooks` (own module, three engine call sites) carries `free_private` and `abs_box`; `CGame::legacy_hooks()`; the engine re-reads slot state after each hook | `boundary.rs`: `OnFreeEntPrivateData` that allocates, sends a message and removes a second entity (nested `OnFree`); `SetAbsBox` that allocates and moves another entity (nested `SetAbsBox`); `the_game_refuses_to_run_without_its_legacy_hooks` | **Confirmed** [ran]: every chain runs, nested one level per call in the log, nothing refused; Miri clean under both models, strict provenance, x86-64 and i686 | `run_player_move` arrives in 6c on the same mechanism [design] |
+| **H3** fixed arena answering 0 | growable arena of never-moved blocks (wrapping 32-bit `string_t`; ±2 GiB check on 64-bit hosts), reused across maps; a refused allocation reports and panics (server stops) | `cmem.rs` growth and reuse tests; `two_maps.rs` (1 KiB first block) | **Confirmed** [ran]: the real library's strings span 4 blocks of 1 KiB; the second and third loads allocate nothing new | A refusal can only happen on a 64-bit test host or on allocation failure |
+| **M1** stubs return with out-parameters unwritten | stubs abort by default after the report line; `Config::on_unsupported = Continue` (exploration) zero-fills the out-parameters of the 12 slots that have them | `a_stub_stops_the_process_by_default` (child process, `SIGABRT`), `a_stub_in_continue_mode_reports_zero_fills_and_returns_zero` | **Confirmed** [ran]; also live: maps other than `de_dust2` stop at their first unimplemented slot with the report line (20.7) | — |
+| **M2** panics do not stop the server | whole trampoline body inside `guard`; first caught panic poisons (payload kept), later entries refused, re-raised after C returns by `CGame` and by the legacy hooks; `rust-version = "1.81"` | `a_panic_poisons_and_every_later_entry_is_refused`; `boundary.rs` `a_panic_in_a_nested_trampoline_poisons_and_is_re_raised_in_rust` (fault injected two calls deep) | **Confirmed** [ran], Miri clean | A C++ exception from the library would still unwind through Rust (out of scope, as designed). After a re-raised panic the engine is not reusable either (its own re-entry check fires); the server stops |
+| **M3** M1 compares too little | the adapter's log records facts read back through the store's `Record` accessors; M1 flattens the reference's `a`/`r`/`st`/`t` and compares every key both record; `MALLOC_PERTURB_=255` is the standard form; `scripts/gamedll-m1.sh` fails without inputs | `map_load.rs` | **Confirmed** [ran]: **3,160 of 3,160** facts equal over 45 (function, key) pairs; 6,271/6,271 calls, 893/893 edicts, 5,955/5,955 arguments, 817/817 answers; no `ForceCam` filter needed at fill 255 | 66 (function, key) pairs recorded only by the reference stay uncompared (listed in `target/gamedll-m1/facts.tsv`; mostly trace and message details); random results still bounds only |
+| **M4** Miri stand-in missed the defects | probes, nested chains, panic case, dual-store scenario under Miri | `probes.rs`, `boundary.rs`, `dual_store.rs` | **Confirmed** [ran] on x86-64 and **i686** (real i386 layouts, 32-bit `string_t`) | `Think`, `Touch`, `Blocked` and a full arena under Miri: not added (6c) |
+| **M5** C store never ran the engine scenario; `AbsBoxRule` dropped | side table holds the native rule; `SetAbsBox` called only for slots no native class claimed | `dual_store.rs`: the synthetic scenario on `NativeStore` and `CEdictStore`, 300 ticks (20 under Miri) | **Confirmed** [ran]: equal per-tick hashes and stats. It first failed at tick 0: the engine hash used string handles (fixed, 20.7) | — |
+| **M6** foreign strings, non-UTF-8 text | strings are bytes end to end (`StringStore`, `Query::string_bytes`); lossy only in the `string` convenience, counted; foreign `string_t`: known memory, then on i686 a fault-free copy (`process_vm_readv`, 64 KiB bound), else empty and counted | `foreign.rs`, `store.rs` `text_that_is_not_utf8_is_kept`, `probes.rs` P6 | **Confirmed** [ran]; 0 foreign and 0 non-UTF-8 strings on `de_dust2` | — |
+| **M7** store calls game code | `EntityStore` holds data only; `slot_init`/`slot_free` are data notifications; legacy hooks in `csrs_game::legacy` | `boundary.rs`, `dual_store.rs` | **Confirmed** [read and ran] | — |
+| L1 | capacity capped at `MAX_EDICTS` (8,192, the protocol's 13 bits) | `store.rs` | ran | — |
+| L2 | everything that can fail runs before the region is installed | — | read | — |
+| L3 | rule wording (rules 1 and 2) | — | read | — |
+| L4 | `StrId` opaque; emptiness by text | — | read | — |
+| L5 | `prepare` asks the engine outside the adapter's borrow | — | read | still syncs every cvar link per call |
+| L6 | `touch` passes the hit slot's edict even when stale, as C | — | read | `on_edict`/`pair` still skip stale handles without a note |
+| L7 | calls after `shutdown()` refused (assertion) | — | read | — |
+| L8 | documented (20.7) | — | — | no unwind information in the assembly entry |
+| L9 | — | — | — | open: no C level-change recording |
+
+### 6b-R-2. Real library: M1, two maps, Valgrind [verified (ran)]
+
+`scripts/gamedll-m1.sh` (i686 image, offline, inputs mounted read-only, fails if one is missing):
+- **M1, `MALLOC_PERTURB_=255`**: 6,271 of 6,271 calls; edicts 893/893, arguments 5,955/5,955, answers 817/817;
+  **facts 3,160/3,160**; `ForceCam` filter took out 0; teardown 89 private blocks freed through
+  `OnFreeEntPrivateData`. The first M3 run found 2 differences (`t` = 1 instead of 0 at the pre-map
+  `ResetGlobalState` and `GetGameDescription`); the engine's order was wrong and is fixed (20.7).
+- **M1, `MALLOC_PERTURB_=1`**: the same, with the `ForceCam` message taken out once (review 8.2).
+- **Two maps** (both fills): `de_dust2` ×3 in one hosting; calls per load 6,111, 1,956, 1,956; loads 2 and 3 equal
+  call for call; the first load's extra calls are ReGameDLL's one-time initialization (`RegUserMsg` 84/2,
+  `AddServerCommand` 2/0, bot-profile files, `RandomLong` 4,064/0), not compared with C (no level-change recording);
+  arena 4,074 bytes in 4 blocks of 1 KiB, the same after every load; 89 private blocks freed after each map; after
+  the engine and then the game are dropped, a new store is refused and a second `dlopen` hosting is refused.
+
+**Valgrind memcheck** (`experiments/valgrind/`, disposable image on the pinned base, valgrind 1:3.19.0-1):
+- M1: test passes under memcheck (163 s). **5 error contexts, 40 errors, all upstream**: conditional jumps in
+  `CHalfLifeMultiplay::Think` on values allocated uninitialized by `InstallGameRules` (`operator new`). This is the
+  `ForceCam` explanation of review 8.2, now observed directly. **0 contexts with a frame in the adapter or the
+  engine.**
+- Two maps (`de_dust2` ×3): test passes under memcheck (448 s). **The same 5 contexts (44 errors), all upstream**
+  (`Think` reading members `InstallGameRules` left uninitialized); 0 contexts with a frame in the adapter or the
+  engine. This run printed leak totals only (47,280 bytes definitely lost in 21 blocks; its arena is 1 KiB blocks,
+  so the totals are not comparable with M1's).
+- **Leaks** (M1 rerun with `--leak-check=full`, same 5 error contexts): 43,768 bytes definitely lost in 17 blocks,
+  61,654 indirectly. **Every one of the 17 records is an allocation our Rust code made and owns, in the
+  structures rule 7 retains on purpose under a real library:** the `CHeap` (`Rc`, holding edicts, side table,
+  arena and `CMemory`: most of the indirect bytes), the adapter's `Rc<SharedObject>`, `Config`, info buffers,
+  C texts, the engine table, the class map, cvar links, and the lent-file and server-command maps. `CGame`
+  forgets them when it is dropped, so memcheck sees them as lost when the process exits. No record has its
+  allocation in `cs_server.so` (where the library's frames appear, they are only callers into our trampolines).
+  The library's own allocations are still reachable at exit (1.8 MB "still reachable", not itemized).
+- `filesystem_stdio.so: cannot open shared object file` is printed by the library after each real-library test has
+  reported, apparently as the process exits: the library's own output, not a failure of the test or the
+  adapter [inferred from where it appears].
+
+### 6b-R-3. Miri [verified (ran)]
+
+`experiments/miri/run.sh` now runs `csrs-gamedll` under Stacked Borrows and under Tree Borrows every time, both with
+strict provenance. x86-64 (`csrs-miri`): unit 16 passed (1 ignored: spawns a process), stand-in 3, dual store 1,
+probes 5 (1 ignored: leaks on purpose), doc examples 3; both models clean. Miri found undefined behaviour once during
+this task, in a new test (it read a `TraceResult`'s padding through a transmute); the test was rewritten, the adapter
+was not involved.
+i686 (`csrs-miri-i686`, `i686.Dockerfile`, sysroot built once at image build, runs offline): the same counts under
+both models with strict provenance: unit 16 (1 ignored), stand-in 3, dual store 1 (20 ticks), probes 5 (1 ignored),
+doc examples 3; `map_load` and `two_maps` compile and skip (they need the C library, which Miri cannot run). Checked
+that the flags reach Miri (an unknown `-Zmiri-…` flag is rejected). Both models report the same virtual run times:
+Miri's clock under isolation advances per executed step, so equal times mean equal work, not a skipped run.
+
+### 6b-R-4. Other checks [verified (ran)]
+
+- Workspace tests (x86-64, `scripts/cargo.sh test --workspace`): 425 passed, 0 failed, 1 ignored.
+- Clippy (`scripts/clippy.sh`, warnings are errors): host workspace and the i686 crates including `csrs-gamedll`.
+- `scripts/wasm-check.sh`: passes.
+- Three targets (`experiments/synth-run`, `de_nuke`, 3,000 ticks): i686 and wasm32 equal to x86-64 (3,001 hashes).
+- Hygiene: clean (run before the commit).
+- **Not run: the browser join.** Its guard needs 8,000 MB of free commit on the Windows host; 2,620 MB were free
+  when checked (the VM itself had 10.6 GB available). Nothing in 6b-R changes the synthetic game's path
+  (`csrs-host`, `csrs-game-synth`) beyond the string API and the two engine fixes, which the workspace tests,
+  the three-target run and M5 cover **[inferred]**.
+
+### 6b-R-5. Decisions, kept explanations, open items
+
+- Kept as confirmed: the `ResetGlobalState` ×2 explanation (review 8.1, now in `game.rs` and `map_load.rs`) and the
+  `ForceCam` explanation (8.2, now also seen by Valgrind).
+- UA, D25: recorded in `BUILD-PLAN.md`; no archival work done in this task, as you asked. Fast-forward of
+  `stage/s4`: see 6b-R-6.
+- Open for 6c (not started): the engine slots that block other maps (`TraceLine`, `ModelFrames`,
+  `FindEntityByString`, `GetModelPtr`, 20.7); `run_player_move`; `Think`/`Touch`/`Blocked` and a full arena under
+  Miri; a C level-change recording (L9, two-map first-load calls); seed alignment for random results.
+
+### 6b-R-6. Commits and integration
+
+On branch `s4/task-6b-r` (local, not pushed), on top of `stage/s4` (`3574a75`): `2323c10` (UA), `b5c90d4` (the
+review, unchanged), `b456deb` (D24-D26, task 6b-R), `da147ff` (design, section 20), then the remediation commit
+(code, tests, scripts, these documents). **`stage/s4` is not yet moved**: it is checked out in the main checkout,
+which this session could not touch. Every commit above descends from it, so the integration is a fast-forward.
+Before running it, move aside the untracked copy of the review in the main checkout; it is identical to the
+committed file, but git refuses to overwrite an untracked file:
+```sh
+git -C ~/code/csjs-rs merge --ff-only s4/task-6b-r     # on stage/s4
+```

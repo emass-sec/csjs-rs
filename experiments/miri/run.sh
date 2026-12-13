@@ -7,8 +7,8 @@
 # kept regression case (tests/miri_regression.rs, ignored natively) and requires Miri to report undefined behaviour
 # there: the check fails if the old pattern stops being caught.
 #   experiments/miri/run.sh [extra cargo miri test arguments]
-# MIRIFLAGS can be set from outside (default: Stacked Borrows; MIRIFLAGS=-Zmiri-tree-borrows for Tree Borrows, where
-# the 5a case is shown but not required).
+# MIRIFLAGS can be set from outside for the spike (default: Stacked Borrows; MIRIFLAGS=-Zmiri-tree-borrows for Tree
+# Borrows, where the 5a case is shown but not required); csrs-gamedll always runs under both models.
 set -eu
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 docker image inspect csrs-miri >/dev/null 2>&1 || docker build -t csrs-miri "$ROOT/experiments/miri"
@@ -19,10 +19,19 @@ run() {
     sh -c "cargo +\$MIRI_NIGHTLY miri test --manifest-path $E/Cargo.toml --target-dir $E/target/miri $*"
 }
 run "$@"
-echo "== crates/csrs-gamedll"
-docker run --rm --network none -e CARGO_NET_OFFLINE=true -u "$(id -u):$(id -g)" -e HOME=/tmp \
-  -e CARGO_HOME=/src/target/.cargo-home -e MIRIFLAGS="${MIRIFLAGS:-}" -v "$ROOT:/src" -w /src csrs-miri \
-  sh -c 'cargo +$MIRI_NIGHTLY miri test -p csrs-gamedll --target-dir target/miri-gamedll'
+# csrs-gamedll (task 6b-R): the nested-callback design must be sound under both aliasing models, so it runs under
+# Stacked Borrows and under Tree Borrows every time (each with strict provenance), plus MIRIFLAGS when set. Covers the
+# unit tests, the stand-in (tests/boundary.rs: nested OnFree and SetAbsBox chains, the poisoned panic), the review's
+# probes (tests/probes.rs, P1-P6) and the dual-store scenario (tests/dual_store.rs, short under Miri).
+gamedll() {
+  echo "== crates/csrs-gamedll, MIRIFLAGS='$1'"
+  docker run --rm --network none -e CARGO_NET_OFFLINE=true -u "$(id -u):$(id -g)" -e HOME=/tmp \
+    -e CARGO_HOME=/src/target/.cargo-home -e MIRIFLAGS="$1" -v "$ROOT:/src" -w /src csrs-miri \
+    sh -c 'cargo +$MIRI_NIGHTLY miri test -p csrs-gamedll --target-dir target/miri-gamedll'
+}
+gamedll "-Zmiri-strict-provenance"
+gamedll "-Zmiri-strict-provenance -Zmiri-tree-borrows"
+[ -n "${MIRIFLAGS:-}" ] && gamedll "$MIRIFLAGS"
 # The 5a case breaks Stacked Borrows (the `&mut` retag invalidates a pointer derived from `&Store`). Tree Borrows
 # accepts it, since the published pointer only reads the store struct, which nothing writes [inferred from the
 # two models], so the report is required only under Stacked Borrows.

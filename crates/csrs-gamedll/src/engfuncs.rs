@@ -5,12 +5,14 @@
 //!
 //! Every trampoline follows the same shape: count the call, log it if the reference log does (`eng.<name>`, with
 //! everything it causes nested one level deeper), check the pointers it was given by address (rule 2), reach the
-//! engine only through [`active::with_cx`] for the length of one service call (rule 4), and catch panics (rule 5).
+//! engine only through [`active::with_cx`] for the length of one service call (rule 4), and run its **whole body**
+//! inside [`guard`], which refuses every call once a panic poisoned the adapter and turns a panic into poison
+//! (rule 5, review M2).
 //! The C behaviour each one mirrors is cited at the function (Xash3D, `engine/server/sv_game.c` unless named).
 //!
 //! What a slot does differently from C is reported, never hidden: [`report::partial`] for a slot that does only part
 //! of C's work (no command buffer behind `ServerCommand`), [`report::bad_arg`] for an argument C would have failed
-//! on, [`report::unsupported`] for a stub.
+//! on, [`report::unsupported`] for a stub. A stub **stops the process** by default (review M1, [`OnUnsupported`]).
 
 use core::ffi::{c_char, c_int, c_long, c_ushort, c_void, CStr};
 use core::panic::AssertUnwindSafe;
@@ -19,15 +21,15 @@ use std::sync::LazyLock;
 
 use csrs_abi::names::ENGINE_FUNCS;
 use csrs_abi::tables::EngineFuncs;
-use csrs_abi::types::{Cvar, Edict, EntVars};
+use csrs_abi::types::{Cvar, Edict, EntVars, TraceResult as CTrace};
 use csrs_game::{ClientId, Dest, EntityId, ForceType, MsgArg, MsgSize, StrId, UserMsgId, Vec3};
 
 use crate::active::{self, with_cx};
-use csrs_game::Record;
-use crate::adapter::{self, CBox, CText, CvarLink, MsgBuild};
+use crate::adapter::{self, CBox, CText, CvarLink, MsgBuild, OnUnsupported};
+use crate::legacy::free_private;
 use crate::region;
 use crate::report::{self, SLOTS};
-use crate::store::free_private;
+use csrs_game::Record;
 
 // ---- the call wrappers ----
 
@@ -38,36 +40,57 @@ fn panic_text(p: &(dyn core::any::Any + Send)) -> String {
     p.downcast_ref::<&str>().map(|s| (*s).to_owned()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "non-text panic".into())
 }
 
-/// Runs `f`, turning a panic into `fail` and a report line (rule 5).
+/// Every entry from C into Rust runs inside this (rule 5, review M2): refused, returning `fail`, once the adapter is
+/// poisoned; a panic in `f` is caught, poisons the adapter and returns `fail`. No unwind ever crosses into C; the
+/// first Rust frame that called into C re-raises the panic once C has returned ([`report::reraise_if_poisoned`]).
 pub(crate) fn guard<R>(who: &str, fail: R, f: impl FnOnce() -> R) -> R {
+    if report::is_poisoned() {
+        report::refused_poisoned(who);
+        return fail;
+    }
     match std::panic::catch_unwind(AssertUnwindSafe(f)) {
         Ok(r) => r,
         Err(p) => {
-            report::panicked(who, panic_text(&*p));
+            if !report::is_poisoned() {
+                report::panicked(who, panic_text(&*p));
+            }
+            report::poison(p);
             fail
         }
     }
 }
 
-/// A slot the reference log records: counted, logged, and what it causes nested one level deeper.
+/// A slot the reference log records: counted, logged, and what it causes nested one level deeper; all of it inside
+/// the guard.
 fn typed<R>(slot: usize, ent: Option<(u16, u32)>, arg: Option<String>, fail: R, f: impl FnOnce() -> R) -> R {
-    report::call(slot);
-    report::enter(&LOG_NAMES[slot], ent, arg.as_deref());
-    let r = guard(&LOG_NAMES[slot], fail, f);
-    report::exit();
-    r
+    guard(&LOG_NAMES[slot], fail, || {
+        report::call(slot);
+        report::enter(&LOG_NAMES[slot], ent, arg.as_deref());
+        report::testkit::fire(slot);
+        let r = f();
+        report::exit();
+        r
+    })
 }
 
 /// [`typed`], with what the call answered recorded in the log (`show`), as the reference log records it.
 fn typed_r<R>(slot: usize, ent: Option<(u16, u32)>, arg: Option<String>, fail: R, show: impl FnOnce(&R) -> String, f: impl FnOnce() -> R) -> R {
-    report::call(slot);
-    let at = report::enter(&LOG_NAMES[slot], ent, arg.as_deref());
-    let r = guard(&LOG_NAMES[slot], fail, f);
-    report::exit();
-    if at.is_some() {
-        report::set_result(at, show(&r));
-    }
-    r
+    guard(&LOG_NAMES[slot], fail, || {
+        report::call(slot);
+        let at = report::enter(&LOG_NAMES[slot], ent, arg.as_deref());
+        report::testkit::fire(slot);
+        let r = f();
+        report::exit();
+        if at.is_some() {
+            report::set_result(at, show(&r));
+        }
+        r
+    })
+}
+
+/// The log entry of the trampoline in progress, for its facts.
+fn open() -> Option<usize> {
+    report::open_entry()
 }
 
 /// A number as the comparison with the reference log writes it (Rust's shortest form of the `f32`).
@@ -83,8 +106,11 @@ fn shown(p: *const c_char) -> String {
 
 /// A slot the reference log only counts (the index conversions, `IsCareerMatch`, the message writes).
 fn counted<R>(slot: usize, fail: R, f: impl FnOnce() -> R) -> R {
-    report::call(slot);
-    guard(&LOG_NAMES[slot], fail, f)
+    guard(&LOG_NAMES[slot], fail, || {
+        report::call(slot);
+        report::testkit::fire(slot);
+        f()
+    })
 }
 
 // ---- argument helpers (rule 2: check, then read) ----
@@ -194,6 +220,9 @@ unsafe extern "C" fn SetModel(e: *mut Edict, m: *const c_char) {
             if let Err(err) = cx.set_model(id, &name) {
                 report::bad_arg(2, &format!("{name}: {err}"));
             }
+            if report::logging() {
+                report::state_facts(open(), "r.", &*cx, id, &["mi", "mins", "maxs", "absmin", "absmax"]);
+            }
         });
     })
 }
@@ -204,7 +233,16 @@ unsafe extern "C" fn SetSize(e: *mut Edict, rgflMin: *const f32, rgflMax: *const
     let (mins, maxs) = unsafe { (vec3(rgflMin), vec3(rgflMax)) };
     typed(5, tag(e), None, (), || {
         let (Some(id), Some(mins), Some(maxs)) = (entity(5, e), mins, maxs) else { return };
-        with_cx(5, (), |cx| cx.set_size(id, mins, maxs));
+        if report::logging() {
+            report::fact("a.mins", report::vec3(mins));
+            report::fact("a.maxs", report::vec3(maxs));
+        }
+        with_cx(5, (), |cx| {
+            cx.set_size(id, mins, maxs);
+            if report::logging() {
+                report::state_facts(open(), "r.", &*cx, id, &["size", "absmin", "absmax"]);
+            }
+        });
     })
 }
 
@@ -239,6 +277,12 @@ unsafe extern "C" fn MakeVectors(rgflVector: *const f32) {
             return;
         };
         let (f, r, u) = engine_angle_vectors(a);
+        if report::logging() {
+            report::fact("a.ang", report::vec3(a));
+            report::fact("r.f", report::vec3(f));
+            report::fact("r.r", report::vec3(r));
+            report::fact("r.u", report::vec3(u));
+        }
         let Some(g) = adapter::with(|ad| ad.globals()) else { return };
         // SAFETY: the adapter's own `globalvars_t`, from its raw allocation; no Rust reference to it is live.
         unsafe {
@@ -289,9 +333,9 @@ unsafe extern "C" fn RemoveEntity(e: *mut Edict) {
 }
 
 /// The class step `SV_AllocPrivateData` shares with the map load (`sv_game.c:1076-1120`): `classname` and the back
-/// pointer set, the class function looked up by name and called with the record's `entvars_t`, while the context
-/// stays published (constructors may call the engine) and no reference to the context is held.
-pub(crate) fn run_class(i: usize, classname: &str) -> bool {
+/// pointer set, the class function looked up by name (its bytes, losslessly) and called with the record's
+/// `entvars_t`, while the context stays lent (constructors may call the engine) and no reference to it is held.
+pub(crate) fn run_class(i: usize, classname: &[u8]) -> bool {
     let Some(f) = adapter::with(|a| a.class(classname)).flatten() else { return false };
     let p = region::current().ptr(i);
     if p.is_null() {
@@ -305,30 +349,36 @@ pub(crate) fn run_class(i: usize, classname: &str) -> bool {
 /// `pfnCreateNamedEntity` → `SV_CreateNamedEntity(NULL, className)`: a new edict with the class; an unknown class
 /// frees it again and returns null (no `custom` fallback here, `customentity` is null).
 unsafe extern "C" fn CreateNamedEntity(className: c_int) -> *mut Edict {
-    report::call(23);
-    // The class name for the log, before the call is entered.
-    let name = active::try_cx(|cx| cx.string(StrId(className as u32)).to_owned());
-    let at = report::enter(&LOG_NAMES[23], None, name.as_deref());
-    let r = guard(&LOG_NAMES[23], ptr::null_mut(), || {
+    let class = StrId::from_bits(className as u32);
+    guard(&LOG_NAMES[23], ptr::null_mut(), || {
+        report::call(23);
+        // The class name for the log, before the call is entered.
+        let name = active::try_cx(|cx| cx.string(class).into_owned());
+        let at = report::enter(&LOG_NAMES[23], None, name.as_deref());
         let made = with_cx(23, None, |cx| {
             let id = cx.create().ok()?;
-            cx.ent_mut(id)?.set_classname(StrId(className as u32));
-            Some((id, cx.string(StrId(className as u32)).to_owned()))
+            cx.ent_mut(id)?.set_classname(class);
+            Some((id, cx.string_bytes(class).into_owned()))
         });
-        let Some((id, name)) = made else { return ptr::null_mut() };
-        let i = usize::from(id.index());
-        if run_class(i, &name) {
-            return region::current().ptr(i);
-        }
-        report::note(format!("CreateNamedEntity: no spawn function for \"{name}\""));
-        with_cx(23, (), |cx| {
-            let _ = cx.remove(id);
-        });
-        ptr::null_mut()
-    });
-    report::exit();
-    report::set_result(at, tag(r).map_or("null".into(), |(i, s)| format!("{i}.{s}")));
-    r
+        let r = match made {
+            None => ptr::null_mut(),
+            Some((id, name)) => {
+                let i = usize::from(id.index());
+                if run_class(i, &name) {
+                    region::current().ptr(i)
+                } else {
+                    report::note(format!("CreateNamedEntity: no spawn function for \"{}\"", String::from_utf8_lossy(&name)));
+                    with_cx(23, (), |cx| {
+                        let _ = cx.remove(id);
+                    });
+                    ptr::null_mut()
+                }
+            }
+        };
+        report::exit();
+        report::set_result(at, tag(r).map_or("null".into(), |(i, s)| format!("{i}.{s}")));
+        r
+    })
 }
 
 // ---- 28: origin ----
@@ -339,7 +389,15 @@ unsafe extern "C" fn SetOrigin(e: *mut Edict, rgflOrigin: *const f32) {
     let org = unsafe { vec3(rgflOrigin) };
     typed(28, tag(e), None, (), || {
         let (Some(id), Some(org)) = (entity(28, e), org) else { return };
-        with_cx(28, (), |cx| cx.set_origin(id, org));
+        if report::logging() {
+            report::fact("a.org", report::vec3(org));
+        }
+        with_cx(28, (), |cx| {
+            cx.set_origin(id, org);
+            if report::logging() {
+                report::state_facts(open(), "r.", &*cx, id, &["absmin", "absmax"]);
+            }
+        });
     })
 }
 
@@ -546,6 +604,11 @@ unsafe extern "C" fn CVarRegister(pCvar: *mut Cvar) {
             report::bad_arg(56, "cvar without a name");
             return;
         };
+        if report::logging() {
+            report::fact("a.string", default.clone().unwrap_or_default());
+            // SAFETY: as above.
+            report::fact("a.flags", unsafe { (*pCvar).flags }.to_string());
+        }
         // SAFETY: as above.
         let flags = unsafe {
             (*pCvar).flags |= FCVAR_EXTDLL;
@@ -572,6 +635,8 @@ unsafe extern "C" fn CVarRegister(pCvar: *mut Cvar) {
             }
             a.cvars.push(link);
         });
+        // SAFETY: as above.
+        report::fact("r.value", report::num(unsafe { (*pCvar).value }));
     })
 }
 
@@ -613,6 +678,7 @@ unsafe extern "C" fn CVarSetFloat(szVarName: *const c_char, flValue: f32) {
     let name = unsafe { text(59, szVarName) };
     typed(59, None, name.clone(), (), || {
         let Some(name) = name else { return };
+        report::fact("a.v", report::num(flValue));
         with_cx(59, (), |cx| cx.cvar_set_float(&name, flValue));
         after_set(59, &name);
     })
@@ -753,20 +819,25 @@ mod variadic {
 // ---- 63..=73: private data, strings, index conversions ----
 
 /// `pfnPvAllocEntPrivateData` (`sv_game.c:2923-2936`): the old block freed first (with the game's
-/// `OnFreeEntPrivateData`, nested), then `(cb + 15) & ~15` zeroed bytes, or none for `cb <= 0`.
+/// `OnFreeEntPrivateData`, nested, with this call's context lent on: section 20.2), then `(cb + 15) & ~15` zeroed
+/// bytes, or none for `cb <= 0`.
 unsafe extern "C" fn PvAllocEntPrivateData(pEdict: *mut Edict, cb: c_long) -> *mut c_void {
-    let size = cb.to_string();
-    typed(63, tag(pEdict), Some(size), ptr::null_mut(), || {
+    typed(63, tag(pEdict), Some(cb.to_string()), ptr::null_mut(), || {
         let r = region::current();
         let Some(i) = r.index_of(pEdict) else {
             report::bad_arg(63, "an edict pointer that is not a record of the engine's block");
             return ptr::null_mut();
         };
-        let Some((mem, on_free)) = adapter::with(|a| (a.mem.clone(), a.hooks.get().on_free)) else { return ptr::null_mut() };
-        free_private(r, &mem, on_free, i);
+        let Some((heap, on_free)) = adapter::with(|a| (a.heap.clone(), a.on_free)) else { return ptr::null_mut() };
+        if !with_cx(63, false, |cx| {
+            free_private(cx, &heap, on_free, i);
+            true
+        }) {
+            return ptr::null_mut();
+        }
         // `long` is 32 bits on i686 and 64 on the host, so the conversion is needed on one of them.
         #[allow(clippy::useless_conversion)]
-        let p = mem.alloc_private(i64::from(cb));
+        let p = heap.mem.alloc_private(i64::from(cb));
         // SAFETY: a record of the block, from its raw base.
         unsafe { (*r.ptr(i)).pvPrivateData = p };
         p
@@ -795,8 +866,8 @@ unsafe extern "C" fn FreeEntPrivateData(pEdict: *mut Edict) {
     typed(65, tag(pEdict), None, (), || {
         let r = region::current();
         let Some(i) = r.index_of(pEdict) else { return };
-        let Some((mem, on_free)) = adapter::with(|a| (a.mem.clone(), a.hooks.get().on_free)) else { return };
-        free_private(r, &mem, on_free, i);
+        let Some((heap, on_free)) = adapter::with(|a| (a.heap.clone(), a.on_free)) else { return };
+        with_cx(65, (), |cx| free_private(cx, &heap, on_free, i));
     })
 }
 
@@ -809,13 +880,14 @@ unsafe extern "C" fn SzFromIndex(iString: c_int) -> *const c_char {
     })
 }
 
-/// `SV_AllocString`: into the store's arena (`StrId` is the `string_t`, decision D24).
+/// `SV_AllocString`: the C bytes, losslessly (D24, modification 3), into the store's arena; the `string_t` is the
+/// `StrId`'s C representation. A refused allocation stops the server (it panics in the store, which poisons).
 unsafe extern "C" fn AllocString(szValue: *const c_char) -> c_int {
     // SAFETY: a C string from the game.
-    let s = unsafe { text(67, szValue) };
-    typed(67, None, s.clone(), 0, || {
-        let Some(s) = s else { return 0 };
-        with_cx(67, 0, |cx| cx.alloc_string(&s).0 as c_int)
+    let bytes = (!szValue.is_null()).then(|| unsafe { CStr::from_ptr(szValue) }.to_bytes());
+    typed(67, None, bytes.map(|b| String::from_utf8_lossy(b).into_owned()), 0, || {
+        let Some(b) = bytes else { return 0 };
+        with_cx(67, 0, |cx| cx.alloc_bytes(b).to_bits() as c_int)
     })
 }
 
@@ -970,7 +1042,7 @@ fn lend(slot: Option<usize>, name: &str, plen: *mut c_int) -> *mut u8 {
     let (p, n) = match bytes {
         Some(b) => {
             let p = adapter::with(|a| {
-                let p = a.mem.lend_file(&b);
+                let p = a.heap.mem.lend_file(&b);
                 if !p.is_null() {
                     a.lent.insert(p as usize, name.to_owned());
                 }
@@ -1011,7 +1083,7 @@ unsafe extern "C" fn LoadFileForMe(filename: *const c_char, pLength: *mut c_int)
 unsafe extern "C" fn FreeFile(buffer: *mut c_void) {
     let name = adapter::with(|a| a.lent.remove(&(buffer as usize))).flatten();
     typed(96, None, name, (), || {
-        if !buffer.is_null() && adapter::with(|a| a.mem.return_file(buffer)) != Some(true) {
+        if !buffer.is_null() && adapter::with(|a| a.heap.mem.return_file(buffer)) != Some(true) {
             report::bad_arg(96, "a buffer the engine did not lend");
         }
     })
@@ -1238,7 +1310,7 @@ pub(crate) unsafe extern "C" fn pm_load_file(path: *mut c_char, _usehunk: c_int,
 pub(crate) unsafe extern "C" fn pm_free_file(buffer: *mut c_void) {
     guard("pm.COM_FreeFile", (), || {
         adapter::with(|a| a.lent.remove(&(buffer as usize)));
-        if !buffer.is_null() && adapter::with(|a| a.mem.return_file(buffer)) != Some(true) {
+        if !buffer.is_null() && adapter::with(|a| a.heap.mem.return_file(buffer)) != Some(true) {
             report::note("pm.COM_FreeFile: a buffer the engine did not lend".into());
         }
     })
@@ -1259,7 +1331,7 @@ pub(crate) unsafe extern "C" fn pm_memfgets(data: *mut u8, data_len: c_int, data
             return ptr::null_mut();
         }
         // The buffer must be one this adapter lent (rule 2): its region bounds the read.
-        let Some((start, avail)) = adapter::with(|a| a.mem.readable(data as usize + off as usize)).flatten() else {
+        let Some((start, avail)) = adapter::with(|a| a.heap.mem.readable(data as usize + off as usize)).flatten() else {
             report::note("pm.memfgets: a buffer the engine did not lend".into());
             return ptr::null_mut();
         };
@@ -1307,10 +1379,105 @@ impl<T> Zero for *const T {
     }
 }
 
+/// An engine function the adapter does not implement (review M1): reported, then the process stops, unless the
+/// configuration says to continue (exploration only). With nothing hosted, it stops.
 fn unsupported<const N: usize, R: Zero>() -> R {
+    unsupported_then::<N, R>(|| {})
+}
+
+/// [`unsupported`], running `zero_out` (which writes zeros to the slot's out-parameters) before returning when the
+/// configuration says to continue.
+fn unsupported_then<const N: usize, R: Zero>(zero_out: impl FnOnce()) -> R {
     typed(N, None, None, R::zero(), || {
         report::unsupported(N);
-        R::zero()
+        match adapter::with(|a| a.config.on_unsupported).unwrap_or_default() {
+            OnUnsupported::Continue => {
+                zero_out();
+                R::zero()
+            }
+            OnUnsupported::Stop => stop(N),
+        }
+    })
+}
+
+/// The fail-stop: the report line on stderr, then `abort` (no unwinding through C, no return into C with
+/// out-parameters unwritten).
+fn stop(slot: usize) -> ! {
+    eprintln!(
+        "csrs-gamedll: the game library called {} (engine slot {slot}), which the adapter does not implement; stopping (Config::on_unsupported is Stop)",
+        ENGINE_FUNCS[slot]
+    );
+    std::process::abort()
+}
+
+/// Zeros `n` values at `p` if it is not null.
+///
+/// # Safety
+/// `p` must be null or point at `n` writable values of `T`, for which all-zero bytes are valid.
+unsafe fn zero_n<T>(p: *mut T, n: usize) {
+    if !p.is_null() {
+        // SAFETY: by the caller.
+        unsafe { ptr::write_bytes(p, 0, n) };
+    }
+}
+
+// The slots with out-parameters: their own stubs, so `Continue` leaves no out-parameter unwritten. Signatures as in
+// `csrs_abi::tables::EngineFuncs` (from `engine/eiface.h`).
+unsafe extern "C" fn TraceLine(_v1: *const f32, _v2: *const f32, _no: c_int, _skip: *mut Edict, ptr: *mut CTrace) {
+    // SAFETY: the game's trace result.
+    unsupported_then::<31, ()>(|| unsafe { zero_n(ptr, 1) })
+}
+unsafe extern "C" fn TraceToss(_e: *mut Edict, _ign: *mut Edict, ptr: *mut CTrace) {
+    // SAFETY: as above.
+    unsupported_then::<32, ()>(|| unsafe { zero_n(ptr, 1) })
+}
+unsafe extern "C" fn TraceMonsterHull(_e: *mut Edict, _v1: *const f32, _v2: *const f32, _no: c_int, _skip: *mut Edict, ptr: *mut CTrace) -> c_int {
+    // SAFETY: as above.
+    unsupported_then::<33, c_int>(|| unsafe { zero_n(ptr, 1) })
+}
+unsafe extern "C" fn TraceHull(_v1: *const f32, _v2: *const f32, _no: c_int, _hull: c_int, _skip: *mut Edict, ptr: *mut CTrace) {
+    // SAFETY: as above.
+    unsupported_then::<34, ()>(|| unsafe { zero_n(ptr, 1) })
+}
+unsafe extern "C" fn TraceModel(_v1: *const f32, _v2: *const f32, _hull: c_int, _e: *mut Edict, ptr: *mut CTrace) {
+    // SAFETY: as above.
+    unsupported_then::<35, ()>(|| unsafe { zero_n(ptr, 1) })
+}
+unsafe extern "C" fn TraceSphere(_v1: *const f32, _v2: *const f32, _no: c_int, _r: f32, _skip: *mut Edict, ptr: *mut CTrace) {
+    // SAFETY: as above.
+    unsupported_then::<37, ()>(|| unsafe { zero_n(ptr, 1) })
+}
+unsafe extern "C" fn GetAimVector(_e: *mut Edict, _speed: f32, rgflReturn: *mut f32) {
+    // SAFETY: the game's three floats.
+    unsupported_then::<38, ()>(|| unsafe { zero_n(rgflReturn, 3) })
+}
+unsafe extern "C" fn VecToAngles(_v: *const f32, rgflVectorOut: *mut f32) {
+    // SAFETY: as above.
+    unsupported_then::<10, ()>(|| unsafe { zero_n(rgflVectorOut, 3) })
+}
+unsafe extern "C" fn GetBonePosition(_e: *const Edict, _bone: c_int, origin: *mut f32, angles: *mut f32) {
+    // SAFETY: the game's two vectors.
+    unsupported_then::<77, ()>(|| unsafe {
+        zero_n(origin, 3);
+        zero_n(angles, 3);
+    })
+}
+unsafe extern "C" fn GetAttachment(_e: *const Edict, _att: c_int, origin: *mut f32, angles: *mut f32) {
+    // SAFETY: as above.
+    unsupported_then::<85, ()>(|| unsafe {
+        zero_n(origin, 3);
+        zero_n(angles, 3);
+    })
+}
+unsafe extern "C" fn CRC32_Init(pulCRC: *mut u32) {
+    // SAFETY: the game's CRC.
+    unsupported_then::<86, ()>(|| unsafe { zero_n(pulCRC, 1) })
+}
+unsafe extern "C" fn GetPlayerStats(_e: *const Edict, ping: *mut c_int, packet_loss: *mut c_int) {
+    // SAFETY: the game's two ints.
+    unsupported_then::<139, ()>(|| unsafe {
+        zero_n(ping, 1);
+        zero_n(packet_loss, 1);
     })
 }
 
@@ -1399,13 +1566,14 @@ pub(crate) fn build() -> (CBox<EngineFuncs>, [bool; SLOTS]) {
 table! {
     0 pfnPrecacheModel = PrecacheModel, 1 pfnPrecacheSound = PrecacheSound, 2 pfnSetModel = SetModel,
     3 pfnModelIndex, 4 pfnModelFrames, 5 pfnSetSize = SetSize, 6 pfnChangeLevel, 7 pfnGetSpawnParms,
-    8 pfnSaveSpawnParms, 9 pfnVecToYaw, 10 pfnVecToAngles, 11 pfnMoveToOrigin, 12 pfnChangeYaw, 13 pfnChangePitch,
+    8 pfnSaveSpawnParms, 9 pfnVecToYaw, 10 pfnVecToAngles = VecToAngles, 11 pfnMoveToOrigin, 12 pfnChangeYaw, 13 pfnChangePitch,
     14 pfnFindEntityByString, 15 pfnGetEntityIllum, 16 pfnFindEntityInSphere, 17 pfnFindClientInPVS,
     18 pfnEntitiesInPVS, 19 pfnMakeVectors = MakeVectors, 20 pfnAngleVectors = AngleVectors,
     21 pfnCreateEntity = CreateEntity, 22 pfnRemoveEntity = RemoveEntity, 23 pfnCreateNamedEntity = CreateNamedEntity,
     24 pfnMakeStatic, 25 pfnEntIsOnFloor, 26 pfnDropToFloor, 27 pfnWalkMove, 28 pfnSetOrigin = SetOrigin,
-    29 pfnEmitSound, 30 pfnEmitAmbientSound, 31 pfnTraceLine, 32 pfnTraceToss, 33 pfnTraceMonsterHull,
-    34 pfnTraceHull, 35 pfnTraceModel, 36 pfnTraceTexture, 37 pfnTraceSphere, 38 pfnGetAimVector,
+    29 pfnEmitSound, 30 pfnEmitAmbientSound, 31 pfnTraceLine = TraceLine, 32 pfnTraceToss = TraceToss, 33 pfnTraceMonsterHull = TraceMonsterHull,
+    34 pfnTraceHull = TraceHull, 35 pfnTraceModel = TraceModel, 36 pfnTraceTexture, 37 pfnTraceSphere = TraceSphere,
+    38 pfnGetAimVector = GetAimVector,
     39 pfnServerCommand = ServerCommand, 40 pfnServerExecute = ServerExecute, 41 pfnClientCommand,
     42 pfnParticleEffect, 43 pfnLightStyle = LightStyle, 44 pfnDecalIndex = DecalIndex, 45 pfnPointContents,
     46 pfnMessageBegin = MessageBegin, 47 pfnMessageEnd = MessageEnd, 48 pfnWriteByte = WriteByte,
@@ -1419,9 +1587,9 @@ table! {
     68 pfnGetVarsOfEnt = GetVarsOfEnt, 69 pfnPEntityOfEntOffset = PEntityOfEntOffset,
     70 pfnEntOffsetOfPEntity = EntOffsetOfPEntity, 71 pfnIndexOfEdict = IndexOfEdict,
     72 pfnPEntityOfEntIndex = PEntityOfEntIndex, 73 pfnFindEntityByVars = FindEntityByVars, 74 pfnGetModelPtr,
-    75 pfnRegUserMsg = RegUserMsg, 76 pfnAnimationAutomove, 77 pfnGetBonePosition, 78 pfnFunctionFromName,
+    75 pfnRegUserMsg = RegUserMsg, 76 pfnAnimationAutomove, 77 pfnGetBonePosition = GetBonePosition, 78 pfnFunctionFromName,
     79 pfnNameForFunction, 80 pfnClientPrintf, 81 pfnServerPrint = ServerPrint, 82 pfnCmd_Args, 83 pfnCmd_Argv,
-    84 pfnCmd_Argc, 85 pfnGetAttachment, 86 pfnCRC32_Init, 87 pfnCRC32_ProcessBuffer, 88 pfnCRC32_ProcessByte,
+    84 pfnCmd_Argc, 85 pfnGetAttachment = GetAttachment, 86 pfnCRC32_Init = CRC32_Init, 87 pfnCRC32_ProcessBuffer, 88 pfnCRC32_ProcessByte,
     89 pfnCRC32_Final, 90 pfnRandomLong = RandomLong, 91 pfnRandomFloat = RandomFloat, 92 pfnSetView,
     93 pfnTime = Time, 94 pfnCrosshairAngle, 95 pfnLoadFileForMe = LoadFileForMe, 96 pfnFreeFile = FreeFile,
     97 pfnEndSection, 98 pfnCompareFileTime, 99 pfnGetGameDir = GetGameDir, 100 pfnCvar_RegisterVariable,
@@ -1435,7 +1603,7 @@ table! {
     126 pfnCheckVisibility, 127 pfnDeltaSetField, 128 pfnDeltaUnsetField, 129 pfnDeltaAddEncoder = DeltaAddEncoder,
     130 pfnGetCurrentPlayer, 131 pfnCanSkipPlayer, 132 pfnDeltaFindField, 133 pfnDeltaSetFieldByIndex,
     134 pfnDeltaUnsetFieldByIndex, 135 pfnSetGroupMask, 136 pfnCreateInstancedBaseline, 137 pfnCvar_DirectSet,
-    138 pfnForceUnmodified = ForceUnmodified, 139 pfnGetPlayerStats, 140 pfnAddServerCommand = AddServerCommand,
+    138 pfnForceUnmodified = ForceUnmodified, 139 pfnGetPlayerStats = GetPlayerStats, 140 pfnAddServerCommand = AddServerCommand,
     141 pfnVoice_GetClientListening, 142 pfnVoice_SetClientListening, 143 pfnGetPlayerAuthId, 144 pfnSequenceGet,
     145 pfnSequencePickSentence, 146 pfnGetFileSize, 147 pfnGetApproxWavePlayLen, 148 pfnIsCareerMatch = IsCareerMatch,
     149 pfnGetLocalizedStringLength, 150 pfnRegisterTutorMessageShown, 151 pfnGetTimesTutorMessageShown,
@@ -1444,9 +1612,16 @@ table! {
     158 pfnPEntityOfEntIndexAllEntities = PEntityOfEntIndexAllEntities,
 }
 
+/// The slots whose entry is an out-parameter stub (reports and stops, or zero-fills), not an implementation.
+const OUT_PARAM_STUBS: [usize; 12] = [10, 31, 32, 33, 34, 35, 37, 38, 77, 85, 86, 139];
+
 /// Which slots have a trampoline, for the coverage table.
-pub fn implemented() -> [bool; SLOTS] {
-    build().1
+pub(crate) fn implemented() -> [bool; SLOTS] {
+    let mut v = build().1;
+    for i in OUT_PARAM_STUBS {
+        v[i] = false;
+    }
+    v
 }
 
 #[cfg(test)]
@@ -1460,31 +1635,87 @@ mod tests {
         // SAFETY: our own table.
         let t = unsafe { &*t.as_ptr() };
         assert!(t.pfnTraceLine.is_some() && t.pfnClientCommand.is_some(), "stubs fill every unimplemented slot");
-        assert!(implemented[67] && !implemented[31]);
+        assert!(implemented[67] && implemented[31], "the table marks every non-generic entry");
+        assert!(!super::implemented()[31], "an out-parameter stub is not an implementation");
         assert_eq!(LOG_NAMES[1], "eng.PrecacheSound");
     }
 
     #[test]
-    fn a_stub_reports_and_returns_zero() {
+    fn a_stub_in_continue_mode_reports_zero_fills_and_returns_zero() {
+        let heap = crate::heap::CHeap::new(4, 64).unwrap();
+        let _a = crate::adapter::test_install(heap, crate::Config { on_unsupported: OnUnsupported::Continue, ..crate::Config::default() });
         let (t, _) = build();
-        // SAFETY: our own table; the stub reads nothing.
+        // SAFETY: our own table.
         let t = unsafe { &*t.as_ptr() };
         let before = report::snapshot().unsupported[31];
-        // SAFETY: the stub ignores its arguments.
-        unsafe { t.pfnTraceLine.unwrap()(ptr::null(), ptr::null(), 0, ptr::null_mut(), ptr::null_mut()) };
-        // SAFETY: as above.
+        // The trace result as plain bytes (so its padding is initialized too), aligned for the C layout, all 0xFF.
+        #[repr(C, align(8))]
+        struct Buf([u8; core::mem::size_of::<CTrace>()]);
+        let mut buf = Buf([0xFF; core::mem::size_of::<CTrace>()]);
+        // SAFETY: the stub writes only the trace result, every byte of it, through this pointer.
+        unsafe { t.pfnTraceLine.unwrap()(ptr::null(), ptr::null(), 0, ptr::null_mut(), buf.0.as_mut_ptr().cast::<CTrace>()) };
+        assert!(buf.0.iter().all(|&b| b == 0), "out-parameters zero-filled");
+        // SAFETY: the generic stub ignores its arguments.
         let r = unsafe { t.pfnGetPlayerWONId.unwrap()(ptr::null_mut()) };
         assert_eq!(r, 0);
         assert_eq!(report::snapshot().unsupported[31], before + 1);
     }
 
+    /// Run in a child process (`abort` cannot be caught): the parent test re-runs this binary with a filter and an
+    /// environment variable, and checks it was killed by `SIGABRT` with the report line on stderr. Not under Miri,
+    /// which cannot spawn processes.
+    #[test]
+    #[cfg_attr(miri, ignore = "spawns a process")]
+    fn a_stub_stops_the_process_by_default() {
+        const CHILD: &str = "CSRS_GAMEDLL_STOP_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let heap = crate::heap::CHeap::new(4, 64).unwrap();
+            let _a = crate::adapter::test_install(heap, crate::Config::default());
+            let (t, _) = build();
+            // SAFETY: our own table; the stub stops before it reads anything.
+            unsafe { (*t.as_ptr()).pfnGetPlayerWONId.unwrap()(ptr::null_mut()) };
+            unreachable!("the stub returned");
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "engfuncs::tests::a_stub_stops_the_process_by_default", "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "the child must not succeed: {err}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            assert_eq!(out.status.signal(), Some(6), "SIGABRT: {err}");
+        }
+        assert!(err.contains("pfnGetPlayerWONId (engine slot 117)"), "{err}");
+    }
+
+    #[test]
+    fn a_panic_poisons_and_every_later_entry_is_refused() {
+        assert!(!report::is_poisoned());
+        let r = guard("test.first", 7, || -> i32 { panic!("boom") });
+        assert_eq!(r, 7);
+        assert!(report::is_poisoned());
+        let mut ran = false;
+        assert_eq!(guard("test.second", 1, || {
+            ran = true;
+            0
+        }), 1);
+        assert!(!ran, "refused without running");
+        assert_eq!(report::snapshot().refused_poisoned, 1);
+        let p = std::panic::catch_unwind(report::reraise_if_poisoned).unwrap_err();
+        assert_eq!(panic_text(&*p), "boom", "the first panic is re-raised with its payload");
+        report::clear_poison();
+    }
+
     #[test]
     fn memfgets_matches_xash() {
-        let mem = std::rc::Rc::new(crate::cmem::CMemory::default());
-        let p = mem.lend_file(b"ab\ncdef\ng");
+        let heap = crate::heap::CHeap::new(4, 64).unwrap();
+        let p = heap.mem.lend_file(b"ab\ncdef\ng");
         let mut buf = [0 as c_char; 4];
         let mut off: c_int = 0;
-        let ok = crate::adapter::test_install(mem.clone());
+        let ok = crate::adapter::test_install(heap.clone(), crate::Config::default());
         let read = |off: &mut c_int, buf: &mut [c_char; 4]| {
             // SAFETY: a lent buffer, our own offset and line buffer.
             let r = unsafe { pm_memfgets(p, 9, off, buf.as_mut_ptr(), 4) };
@@ -1498,7 +1729,7 @@ mod tests {
         assert_eq!(read(&mut off, &mut buf).as_deref(), Some(&b"g"[..]));
         assert_eq!(read(&mut off, &mut buf), None);
         drop(ok);
-        assert!(mem.return_file(p.cast()));
+        assert!(heap.mem.return_file(p.cast()));
     }
 
     #[test]

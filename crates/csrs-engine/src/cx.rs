@@ -91,8 +91,8 @@ macro_rules! query_impl {
             fn max_clients(&self) -> u8 {
                 self.e.settings.max_clients
             }
-            fn string(&self, s: StrId) -> &str {
-                self.e.store.string(s)
+            fn string_bytes(&self, s: StrId) -> std::borrow::Cow<'_, [u8]> {
+                self.e.store.string_bytes(s)
             }
             fn point_contents(&self, p: Vec3) -> i32 {
                 match self.e.world.as_ref() {
@@ -171,7 +171,7 @@ impl<S: EntityStore> core::fmt::Debug for NetCx<'_, S> {
 fn find<S: EntityStore>(e: &Engine<S>, after: Option<EntityId>, name: &str, field: fn(&S::Rec) -> StrId) -> Option<EntityId> {
     // `FindEntityByString` walks slots from after's index + 1 (`sv_game.c`): a stale `after` keeps its place.
     let start = after.map_or(0, |a| usize::from(a.index()) + 1);
-    (start..e.num_entities).filter(|&i| e.in_use(i)).find(|&i| e.store.string(field(e.rec(i))) == name).map(|i| e.id_of(i))
+    (start..e.num_entities).filter(|&i| e.in_use(i)).find(|&i| *e.store.string_bytes(field(e.rec(i))) == *name.as_bytes()).map(|i| e.id_of(i))
 }
 
 /// `pfnCheckVisibility`: `SV_IsValidEdict`, then the beam upcast (`sv_game.c:4310-4319`), then the leaf test with
@@ -258,8 +258,8 @@ impl<S: EntityStore> Context for Cx<'_, S> {
         }
     }
 
-    fn alloc_string(&mut self, s: &str) -> StrId {
-        self.e.store.alloc_string(s)
+    fn alloc_bytes(&mut self, s: &[u8]) -> StrId {
+        self.e.store.alloc_bytes(s)
     }
 
     fn trace_line(&mut self, from: Vec3, to: Vec3, o: TraceOptions) -> TraceResult {

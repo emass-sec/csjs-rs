@@ -1,0 +1,31 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Valgrind memcheck on the real-library tests of csrs-gamedll (M1 and the two-map test), in the csrs-valgrind image,
+# offline, as the host user. Same inputs as scripts/gamedll-m1.sh (CSRS_GAMEDLL, GAME_DATA, CSRS_CALLLOG). Logs go to
+# target/valgrind/<test>.log; the summary separates errors whose first own frame is in the game library (upstream)
+# from errors with a frame in the adapter or the engine (ours). Leaks: full records of definitely lost blocks.
+#   GAME_DATA=... experiments/valgrind/run.sh [map_load] [two_maps]   # default: both
+set -eu
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+LIB="${CSRS_GAMEDLL:-$ROOT/target/refs/regamedll-x87/cs_server.so}"
+LOG="${CSRS_CALLLOG:-$ROOT/e2e/s05/out/calllog-dust2-v3/calllog.jsonl}"
+DATA="${GAME_DATA:-}"
+TESTS="${*:-map_load two_maps}"
+[ -f "$LIB" ] && [ -f "$LOG" ] && [ -n "$DATA" ] && [ -d "$DATA/cstrike/maps" ] || { echo "inputs missing (see scripts/gamedll-m1.sh)" >&2; exit 1; }
+docker image inspect csrs-valgrind >/dev/null 2>&1 || docker build -t csrs-valgrind "$ROOT/experiments/valgrind"
+mkdir -p "$ROOT/target/valgrind"
+docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/src/target/.cargo-home \
+  -e CARGO_NET_OFFLINE=true -e CSRS_REQUIRE_INPUTS=1 -e TESTS="$TESTS" -e MALLOC_PERTURB_="${MALLOC_PERTURB_:-255}" \
+  -e CSRS_GAMEDLL=/in/cs_server.so -e CSRS_CALLLOG=/in/calllog.jsonl -e GAME_DATA=/data \
+  --mount "type=bind,src=$LIB,dst=/in/cs_server.so,readonly" --mount "type=bind,src=$LOG,dst=/in/calllog.jsonl,readonly" \
+  --mount "type=bind,src=$DATA,dst=/data,readonly" -v "$ROOT:/src" -w /src csrs-valgrind sh -c '
+set -eu
+cat /opt/package-versions.txt
+for t in $TESTS; do
+  exe=$(cargo test -q -p csrs-gamedll --target i686-unknown-linux-gnu --target-dir target/valgrind/build --test $t --no-run 2>&1 | sed -n "s/.*Executable.*(\(.*\)).*/\1/p" | tail -1)
+  [ -n "$exe" ] || exe=$(ls -t target/valgrind/build/i686-unknown-linux-gnu/debug/deps/$t-* target/valgrind/build/i686-unknown-linux-gnu/debug/build/csrs-gamedll/*/out/$t-* 2>/dev/null | grep -v "\.d$" | head -1)
+  echo "== $t: $exe"
+  valgrind --tool=memcheck --error-exitcode=0 --track-origins=yes --num-callers=40 --error-limit=no --leak-check=full --show-leak-kinds=definite \
+    --log-file=target/valgrind/$t.log "$exe" --nocapture --test-threads=1 > target/valgrind/$t.out 2>&1 || echo "$t: exit $?"
+  grep -E "test result|ERROR SUMMARY|definitely lost|indirectly lost" target/valgrind/$t.out target/valgrind/$t.log || true
+done'

@@ -5,8 +5,15 @@ version = "0.1.0"
 description = "Stage S4 task 6: hosts the C ABI game library (ReGameDLL's cs_server.so) behind the native game interface"
 edition.workspace = true
 license.workspace = true
-rust-version.workspace = true
+# 1.81: an unwind that reaches an `extern "C"` function aborts instead of being undefined behaviour, the backstop
+# behind the guards of rule 5 (task 6b-R, review M2).
+rust-version = "1.81"
 publish = false
+
+[features]
+# Test-only fault injection (`report::testkit`): never enabled by a build of the server, only by this crate's own
+# tests through the dev-dependency on itself below.
+testkit = []
 
 [dependencies]
 # The i386 mirrors of edict_t, entvars_t, globalvars_t, cvar_t, playermove_t and the three function tables.
@@ -15,6 +22,10 @@ csrs-abi = { path = "../csrs-abi" }
 csrs-game = { path = "../csrs-game" }
 
 [dev-dependencies]
+# The crate itself with `testkit`, for its integration tests (panic injection into a nested trampoline).
+csrs-gamedll = { path = ".", features = ["testkit"] }
+# tests/dual_store.rs (review M5): the synthetic game on both store representations.
+csrs-game-synth = { path = "../csrs-game-synth" }
 # tests/boundary.rs (a C-shaped stand-in library, checked under Miri) and tests/map_load.rs (the real library on a
 # real map): the real engine, the host's game-data reader, and the testkit map.
 csrs-engine = { path = "../csrs-engine" }
