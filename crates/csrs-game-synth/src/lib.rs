@@ -24,11 +24,49 @@
 
 pub mod script;
 
-use csrs_game::{AbsBoxRule, ClientId, Context, EntFlags, EntityId, Game, MoveType, PlayerMoveState, Record, Solid, Spawned, TraceResult, Vec3};
+use csrs_game::{AbsBoxRule, ClientId, Context, EntFlags, EntityId, ForceType, Game, MoveType, PlayerMoveState, Record, Solid, Spawned, TraceResult, Vec3};
 use csrs_pmove_world::PlayerMover;
 
 /// `EF_NODRAW`.
 const EF_NODRAW: i32 = 128;
+/// Models the game shows (all in `cstrike/models`).
+pub const PLAYER_MODEL: &str = "models/player.mdl";
+pub const CT_MODEL: &str = "models/player/gign/gign.mdl";
+pub const CRATE_MODEL: &str = "models/w_backpack.mdl";
+pub const MISSILE_MODEL: &str = "models/w_hegrenade.mdl";
+/// The light styles a Half-Life game sets in worldspawn (the same 14 patterns `csrs-game-thin` sets, as ReGameDLL's
+/// `CWorld::Spawn` does): style 0 is the normal light, the others are the flicker and pulse patterns maps name.
+/// Without style 0 a client draws every lightmap black (S4 task 5c, the first browser join).
+pub const LIGHT_STYLES: [(u8, &str); 14] = [
+    (0, "m"),
+    (1, "mmnmmommommnonmmonqnmmo"),
+    (2, "abcdefghijklmnopqrstuvwxyzyxwvutsrqponmlkjihgfedcba"),
+    (3, "mmmmmaaaaammmmmaaaaaabcdefgabcdefg"),
+    (4, "mamamamamama"),
+    (5, "jklmnopqrstuvwxyzyxwvutsrqponmlkj"),
+    (6, "nmonqnmomnmomomno"),
+    (7, "mmmaaaabcdefgmmmmaaaammmaamm"),
+    (8, "mmmaaammmaaammmabcdefaaaammmmabcdefmmmaaaa"),
+    (9, "aaaaaaaazzzzzzzz"),
+    (10, "mmamammmmammamamaaamammma"),
+    (11, "abcdefghijklmnopqrrqponmlkjihgfedcba"),
+    (12, "mmnnmmnnnmmnn"),
+    (63, "a"),
+];
+/// The sounds player movement plays.
+pub const MOVEMENT_SOUNDS: [&str; 47] = [
+    "player/pl_step1.wav", "player/pl_step2.wav", "player/pl_step3.wav", "player/pl_step4.wav",
+    "player/pl_dirt1.wav", "player/pl_dirt2.wav", "player/pl_dirt3.wav", "player/pl_dirt4.wav",
+    "player/pl_duct1.wav", "player/pl_duct2.wav", "player/pl_duct3.wav", "player/pl_duct4.wav",
+    "player/pl_grate1.wav", "player/pl_grate2.wav", "player/pl_grate3.wav", "player/pl_grate4.wav",
+    "player/pl_metal1.wav", "player/pl_metal2.wav", "player/pl_metal3.wav", "player/pl_metal4.wav",
+    "player/pl_slosh1.wav", "player/pl_slosh2.wav", "player/pl_slosh3.wav", "player/pl_slosh4.wav",
+    "player/pl_snow1.wav", "player/pl_snow2.wav", "player/pl_snow3.wav", "player/pl_snow4.wav", "player/pl_snow5.wav", "player/pl_snow6.wav",
+    "player/pl_tile1.wav", "player/pl_tile2.wav", "player/pl_tile3.wav", "player/pl_tile4.wav", "player/pl_tile5.wav",
+    "player/pl_swim1.wav", "player/pl_swim2.wav", "player/pl_swim3.wav", "player/pl_swim4.wav",
+    "player/pl_ladder1.wav", "player/pl_ladder2.wav", "player/pl_ladder3.wav", "player/pl_ladder4.wav",
+    "player/pl_wade1.wav", "player/pl_wade2.wav", "player/pl_wade3.wav", "player/pl_wade4.wav",
+];
 /// The time the doors are first used.
 pub const DOOR_USE_TIME: f64 = 2.0;
 
@@ -125,6 +163,8 @@ pub struct Synth {
     doors_used: bool,
     spawn_point: Option<(Vec3, Vec3)>,
     gone: Vec<EntityId>,
+    /// Files worldspawn forces unmodified (`ForceUnmodified`), after its precaches: kind, box, path.
+    pub forced: Vec<(ForceType, Option<Vec3>, Option<Vec3>, String)>,
 }
 
 impl Default for Synth {
@@ -139,6 +179,7 @@ impl Default for Synth {
             doors_used: false,
             spawn_point: None,
             gone: Vec::new(),
+            forced: Vec::new(),
         }
     }
 }
@@ -318,6 +359,7 @@ impl Synth {
                 r.set_gravity(0.5);
             }
         }
+        let _ = cx.set_model(e, CRATE_MODEL);
         cx.set_size(e, [-16.0, -16.0, 0.0], [16.0, 16.0, 16.0]);
         cx.set_origin(e, origin);
         self.insert(e, Class::Crate);
@@ -372,12 +414,15 @@ impl<C: Context> Game<C> for Synth {
                 }
                 true
             }
-            "model" | "targetname" | "target" => {
+            // `message` is an entvars string (`EntvarsKeyvalue` in the game library); for the world it is the map's
+            // title, which the engine sends in `svc_serverdata`.
+            "model" | "targetname" | "target" | "message" => {
                 let s = cx.alloc_string(value);
                 if let Some(r) = cx.ent_mut(e) {
                     match key {
                         "model" => r.set_model_name(s),
                         "targetname" => r.set_targetname(s),
+                        "message" => r.set_message(s),
                         _ => r.set_target(s),
                     }
                 }
@@ -418,10 +463,26 @@ impl<C: Context> Game<C> for Synth {
         let classname = cx.ent(e).map(|r| cx.string(r.classname()).to_owned()).unwrap_or_default();
         match ent.class {
             Class::World => {
-                for s in ["doors/doormove1.wav", "doors/doorstop1.wav", "player/pl_step1.wav"] {
+                for s in ["doors/doormove1.wav", "doors/doorstop1.wav"] {
                     let _ = cx.precache_sound(s);
                 }
-                let _ = cx.precache_model("sprites/synth.spr");
+                // Every sound the movement code can start (`csrs-pmove`'s footsteps, ladders, water), as a game that
+                // runs it must precache them (ReGameDLL's `ClientPrecache` lists the same names).
+                for s in MOVEMENT_SOUNDS {
+                    let _ = cx.precache_sound(s);
+                }
+                for (style, pattern) in LIGHT_STYLES {
+                    cx.light_style(style, pattern);
+                }
+                for (kind, mins, maxs, path) in &self.forced {
+                    cx.force_unmodified(*kind, *mins, *maxs, path);
+                }
+                // Real Counter-Strike files, so a browser client that joins finds every resource it is told is
+                // required (S4 task 5c): the player model (the engine's baselines look it up by name), a CT model,
+                // and two item models for the crates and the missile.
+                for m in [PLAYER_MODEL, CT_MODEL, CRATE_MODEL, MISSILE_MODEL] {
+                    let _ = cx.precache_model(m);
+                }
                 // UTIL_PrecacheOther's shape: create, precache, remove, all inside this Spawn.
                 for _ in 0..self.probes {
                     let Ok(p) = cx.create() else { break };
@@ -551,6 +612,7 @@ impl<C: Context> Game<C> for Synth {
                 r.set_movetype(MoveType::FLYMISSILE);
                 r.set_velocity(v);
             }
+            let _ = cx.set_model(m, MISSILE_MODEL);
             cx.set_size(m, [-2.0; 3], [2.0; 3]);
             cx.set_origin(m, add(o, [0.0, 0.0, 48.0]));
             self.insert(m, Class::Missile);
@@ -707,7 +769,13 @@ impl<C: Context> Game<C> for Synth {
             r.set_view_ofs([0.0, 0.0, 17.0]);
             r.set_angles(a);
             r.set_v_angle(a);
+            // The client keeps its own view angles unless told: `fixangle` 1 makes the next snapshot carry the
+            // spawn's facing (`svc_setangle`), as ReGameDLL does when it places a player.
+            r.set_fixangle(1);
         }
+        // Drawn with the player model; the client picks the skin from the `model` userinfo key.
+        let _ = cx.set_model(e, PLAYER_MODEL);
+        cx.set_client_key_value(c, "model", "gign");
         cx.set_size(e, [-16.0, -16.0, -36.0], [16.0, 16.0, 36.0]);
         cx.set_origin(e, add(o, [0.0, 0.0, 1.0]));
         self.insert(e, Class::Player);
@@ -727,8 +795,14 @@ impl<C: Context> Game<C> for Synth {
     }
 
     fn player_move(&mut self, cx: &mut C, _c: ClientId, mv: &mut PlayerMoveState) {
-        if self.mover.run(mv, cx.move_world()).is_err() {
+        if let Err(err) = self.mover.run(mv, cx.move_world()) {
+            // The move is refused and the state stays as it came in, so report it (`AlertMessage`): the 1st, 10th,
+            // 100th... with the count, so a stream of them stays readable.
             self.stats.move_errors += 1;
+            let n = self.stats.move_errors;
+            if n == 1 || (n % 10 == 0 && n.to_string().trim_start_matches('1').bytes().all(|b| b == b'0')) {
+                cx.log(&format!("synth: player movement refused ({n} so far): {err:?}"));
+            }
         }
     }
 }

@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! `csrs-probe`: the headless client (`csrs-probe` crate) over a WebSocket, against any server with the engine's
+//! listener (the C engine's or `csrs-server`).
+//!
+//! Usage: `csrs-probe --connect host:port --delta <delta.lst> [--seconds 20] [--out run.jsonl] [--name probe]
+//! [--walk] [--root <game-data root>]`
+//!
+//! Writes one JSON line per server message (`seq`, `frag`, `name`, `debug`), then a summary line. With `--walk`
+//! the probe walks once it is in the game: forward, then turning, then backward, then standing, in 2-second steps.
+//! With `--root` the probe answers a consistency list with its own files' hashes (without, it answers zeros).
+
+use std::io::{ErrorKind, Read, Write};
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
+
+use csrs_delta::Tables;
+use csrs_probe::{name, Command, Probe};
+use csrs_ws::frame;
+use csrs_ws::handshake;
+use csrs_ws::parse::{Event, Parser, Side};
+
+const IN_FORWARD: u16 = 1 << 3;
+const IN_BACK: u16 = 1 << 4;
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let (mut connect, mut delta, mut seconds, mut out, mut pname, mut walk) = (String::new(), String::new(), 20.0f64, None::<String>, "probe".to_owned(), false);
+    let mut root: Option<String> = None;
+    while let Some(a) = args.next() {
+        let mut val = || args.next().unwrap_or_else(|| die(&format!("{a} needs a value")));
+        match a.as_str() {
+            "--connect" => connect = val(),
+            "--delta" => delta = val(),
+            "--seconds" => seconds = val().parse().unwrap_or_else(|_| die("bad --seconds")),
+            "--out" => out = Some(val()),
+            "--name" => pname = val(),
+            "--walk" => walk = true,
+            "--root" => root = Some(val()),
+            _ => die(&format!("unknown argument {a}")),
+        }
+    }
+    let tables = Tables::from_delta_lst(&std::fs::read(&delta).unwrap_or_else(|e| die(&format!("{delta}: {e}")))).unwrap_or_else(|e| die(&format!("{e:?}")));
+    let mut s = TcpStream::connect(&connect).unwrap_or_else(|e| die(&format!("connect {connect}: {e}")));
+    let (req, key) = handshake::client_request(&connect, "/ws", *b"csrs-probe-nonce");
+    s.write_all(&req).unwrap();
+    // The response head, read byte by byte so no frame byte is consumed with it.
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if s.read(&mut b).unwrap_or(0) == 0 {
+            die("connection closed during the handshake");
+        }
+        head.push(b[0]);
+    }
+    if !handshake::client_accepts(&head, &key) {
+        die(&format!("upgrade refused: {}", String::from_utf8_lossy(&head).lines().next().unwrap_or("")));
+    }
+    s.set_nonblocking(true).unwrap();
+    let mut parser = Parser::new(Side::Server);
+    parser.push(&head, &mut Vec::new());
+    let userinfo = format!("\\name\\{pname}\\rate\\25000\\cl_updaterate\\60\\cl_lw\\1\\cl_lc\\1\\model\\gign\\topcolor\\0\\bottomcolor\\0");
+    let mut p = Probe::new(&userinfo, tables, 4242);
+    if let Some(r) = root {
+        let files = csrs_host::files::DirResources::open(std::path::Path::new(&r)).unwrap_or_else(|e| die(&e.to_string()));
+        p.set_files(Box::new(move |path| csrs_engine::Resources::load(&files, path)));
+    }
+    let mask = |n: u64| -> [u8; 4] { (n as u32).wrapping_mul(2654435761).to_le_bytes() };
+    let mut sent = 0u64;
+    let mut send = |s: &mut TcpStream, d: Vec<u8>| {
+        sent += 1;
+        let f = frame::encode(frame::OP_BINARY, &d, Some(mask(sent)));
+        let mut at = 0;
+        while at < f.len() {
+            match s.write(&f[at..]) {
+                Ok(n) => at += n,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(1)),
+                Err(e) => die(&format!("write: {e}")),
+            }
+        }
+    };
+    for d in p.start() {
+        send(&mut s, d);
+    }
+    let start = Instant::now();
+    let mut last_resend = start;
+    let mut last_tick = start;
+    let mut active_at: Option<f64> = None;
+    let mut buf = vec![0u8; 1 << 16];
+    let mut closed = false;
+    let mut last_origin: Option<[f32; 3]> = None;
+    let mut path = 0.0f32;
+    while start.elapsed().as_secs_f64() < seconds && !closed {
+        let mut events = Vec::new();
+        loop {
+            match s.read(&mut buf) {
+                Ok(0) => {
+                    closed = true;
+                    break;
+                }
+                Ok(n) => parser.push(&buf[..n], &mut events),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(e) => die(&format!("read: {e}")),
+            }
+        }
+        for ev in events {
+            match ev {
+                Event::Binary(d) => {
+                    for r in p.receive(&d) {
+                        send(&mut s, r);
+                    }
+                }
+                Event::Control { opcode: frame::OP_CLOSE, .. } => closed = true,
+                Event::Error(e) => die(&format!("frame error: {e}")),
+                _ => {}
+            }
+        }
+        let now = start.elapsed().as_secs_f64();
+        if !p.active() && p.state() != &csrs_signon::client::State::Disconnected && last_resend.elapsed() > Duration::from_secs(6) && matches!(p.state(), csrs_signon::client::State::Connecting(_)) {
+            last_resend = Instant::now();
+            for d in p.resend() {
+                send(&mut s, d);
+            }
+        }
+        if p.active() && active_at.is_none() {
+            active_at = Some(now);
+        }
+        if let (true, Some(o)) = (p.active(), p.clientdata_origin()) {
+            if let Some(l) = last_origin {
+                let d: f32 = (0..3).map(|k: usize| (o[k] - l[k]) * (o[k] - l[k])).sum::<f32>().sqrt();
+                // Ignore teleport-sized jumps (the first frame after spawn).
+                if d < 64.0 {
+                    path += d;
+                }
+            }
+            last_origin = Some(o);
+        }
+        // `cl_cmdrate 60`: a packet every 1/60 s.
+        if last_tick.elapsed() >= Duration::from_micros(16_667) {
+            let dt = last_tick.elapsed().as_secs_f64();
+            last_tick = Instant::now();
+            if let (true, Some(t0)) = (walk, active_at) {
+                let phase = ((now - t0) / 2.0) as u32 % 4;
+                let yaw = if phase == 1 { ((now - t0) * 45.0) as f32 % 360.0 } else { 0.0 };
+                let (fwd, buttons) = match phase {
+                    0 | 1 => (250.0, IN_FORWARD),
+                    2 => (-250.0, IN_BACK),
+                    _ => (0.0, 0),
+                };
+                p.set_command(Command { msec: (dt * 1000.0).round().clamp(1.0, 255.0) as u8, viewangles: [0.0, yaw, 0.0], forwardmove: fwd, buttons, ..Command::default() });
+            } else {
+                p.set_command(Command { msec: (dt * 1000.0).round().clamp(1.0, 255.0) as u8, ..Command::default() });
+            }
+            if let Some(d) = p.tick() {
+                send(&mut s, d);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut w: Box<dyn Write> = match &out {
+        Some(path) => Box::new(std::io::BufWriter::new(std::fs::File::create(path).unwrap_or_else(|e| die(&format!("{path}: {e}"))))),
+        None => Box::new(std::io::sink()),
+    };
+    for r in &p.log {
+        let debug = format!("{:?}", r.msg).replace('\\', "\\\\").replace('"', "\\\"");
+        writeln!(w, "{{\"seq\":{},\"frag\":{},\"name\":\"{}\",\"debug\":\"{}\"}}", r.sequence, r.fragment, name(&r.msg), debug).unwrap();
+    }
+    let ents = p.entities();
+    let names = p.names();
+    let count = |n: &str| names.iter().filter(|x| *x == n).count();
+    let summary = format!(
+        "{{\"summary\":true,\"active\":{},\"active_at\":{},\"messages\":{},\"packetentities\":{},\"deltapacketentities\":{},\"clientdata\":{},\"moves\":{},\"read_errors\":{},\"refused\":{},\"entities_last_frame\":{},\"player_origin\":{:?},\"path\":{:.1},\"sent\":{:?}}}",
+        p.active(),
+        active_at.map_or("null".into(), |t| format!("{t:.3}")),
+        p.log.len(),
+        p.log.iter().filter(|r| matches!(&r.msg, csrs_msg::svc::Svc::PacketEntities(pe) if pe.delta_from.is_none())).count(),
+        p.log.iter().filter(|r| matches!(&r.msg, csrs_msg::svc::Svc::PacketEntities(pe) if pe.delta_from.is_some())).count(),
+        count("ClientData"),
+        p.moves,
+        p.read_errors.len(),
+        p.refused,
+        ents.len(),
+        p.clientdata_origin().unwrap_or_default(),
+        path,
+        p.sent_commands,
+    );
+    writeln!(w, "{summary}").unwrap();
+    println!("{summary}");
+    for e in p.read_errors.iter().take(5) {
+        eprintln!("read error: {e}");
+    }
+}
+
+fn die(msg: &str) -> ! {
+    eprintln!("csrs-probe: {msg}");
+    std::process::exit(2)
+}

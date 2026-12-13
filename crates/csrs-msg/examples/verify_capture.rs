@@ -2,7 +2,7 @@
 //! Checks csrs-msg against a capture of the unmodified client and server (S3 task 5).
 //!
 //!   cargo run --release -p csrs-msg --example verify_capture -- <capture.cap> --delta-lst <delta.lst>
-//!       [--spy <pmove-v2.bin>] [--prefix] [--resources <out.tsv>]
+//!       [--spy <pmove-v2.bin>] [--prefix] [--resources <out.tsv>] [--usercmds]
 //!
 //! The capture is walked with csrs-netchan as in its own verifier. Then every netchan message is
 //! read **in order**, command by command, with the context the earlier messages built (no
@@ -107,6 +107,8 @@ struct Ctx {
     bad: Counts,
     /// `--resources`: server data and resource list lines, in order.
     resources: Option<Vec<String>>,
+    /// `--usercmds`: print each new client command.
+    print_cmds: bool,
 }
 
 fn main() {
@@ -116,6 +118,7 @@ fn main() {
     let lst = std::fs::read(opt("--delta-lst").expect("--delta-lst <path>")).expect("read delta.lst");
     let tables = Tables::from_delta_lst(&lst).expect("delta.lst");
 
+    let print_cmds = args.iter().any(|a| a == "--usercmds");
     let spy = opt("--spy").map(|p| std::fs::read(p).expect("read spy stream"));
     let spy_calls: Vec<Box<csrs_spy::stream::RecCall>> = spy
         .as_deref()
@@ -141,7 +144,7 @@ fn main() {
         read_all(&bytes).expect("capture")
     };
 
-    let mut cx = Ctx { tables, spy_movevars, capture_cmds: HashMap::new(), backup_cmds: HashMap::new(), c: Counts::default(), m: Counts::default(), bad: Counts::default(), resources: opt("--resources").map(|_| Vec::new()) };
+    let mut cx = Ctx { tables, spy_movevars, capture_cmds: HashMap::new(), backup_cmds: HashMap::new(), c: Counts::default(), m: Counts::default(), bad: Counts::default(), resources: opt("--resources").map(|_| Vec::new()), print_cmds };
     let mut conns: BTreeMap<u32, Conn> = BTreeMap::new();
 
     for r in &records {
@@ -450,6 +453,24 @@ fn client_message(data: &[u8], start: usize, end: usize, seq: u32, dropped: i32,
                         }
                         for d in &mv.decoded[mv.numbackup as usize..] {
                             *cx.capture_cmds.entry(d.clone()).or_default() += 1;
+                        }
+                        if cx.print_cmds {
+                            // `--usercmds` (S4 task 5c): each new command's fields, from the `usercmd_t` layout.
+                            let l = layout(StructId::UserCmd);
+                            let at = |_: &[u8], n: &str| l.members.iter().find(|m| m.name == n || m.name.strip_suffix("[0]") == Some(n)).map(|m| m.offset).unwrap_or_else(|| panic!("usercmd member {n}"));
+                            let f = |d: &[u8], n: &str| { let o = at(d, n); f32::from_le_bytes(d[o..o + 4].try_into().unwrap()) };
+                            for d in &mv.decoded[mv.decoded.len() - mv.newcmds as usize..] {
+                                let o = at(d, "msec");
+                                let va = at(d, "viewangles");
+                                let ang: Vec<f32> = (0..3).map(|k| f32::from_le_bytes(d[va + 4 * k..va + 4 * k + 4].try_into().unwrap())).collect();
+                                let b = at(d, "buttons");
+                                println!(
+                                    "usercmd msec {} angles {:.1} {:.1} {:.1} fwd {} side {} up {} buttons {:#x} lerp {} impulse {} weapon {}",
+                                    d[o], ang[0], ang[1], ang[2], f(d, "forwardmove"), f(d, "sidemove"), f(d, "upmove"),
+                                    u16::from_le_bytes([d[b], d[b + 1]]), i16::from_le_bytes([d[at(d, "lerp_msec")], d[at(d, "lerp_msec") + 1]]),
+                                    d[at(d, "impulse")], d[at(d, "weaponselect")]
+                                );
+                            }
                         }
                         for d in &mv.decoded[..mv.numbackup as usize] {
                             *cx.backup_cmds.entry(d.clone()).or_default() += 1;

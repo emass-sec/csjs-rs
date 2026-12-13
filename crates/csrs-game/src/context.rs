@@ -10,11 +10,12 @@
 use crate::id::{ClientId, EntityId};
 use crate::movement::MoveWorld;
 use crate::record::EntityStore;
+use crate::net::{Dest, MsgArg, MsgSize, UserMsgId};
 use crate::types::{HullKind, IgnoreMonsters, ModelIndex, SoundIndex, StrId, Vec3};
 pub use csrs_world::vis::{SetKind, VisSet, Visibility};
 
 /// The record type of a context's store.
-pub type Rec<C> = <<C as Context>::Store as EntityStore>::Rec;
+pub type Rec<C> = <<C as Query>::Store as EntityStore>::Rec;
 
 /// A trace as the game sees it: `hit` is a handle (with the slot's current serial), not an edict number.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -53,6 +54,8 @@ pub enum EngineError {
     NotLoading,
     /// The resource table is full.
     TableFull,
+    /// A user message the engine refuses to register (empty or long name, too big, table full: `svc_bad` in C).
+    BadMessage,
 }
 
 impl core::fmt::Display for EngineError {
@@ -63,13 +66,18 @@ impl core::fmt::Display for EngineError {
             EngineError::Protected(e) => write!(f, "entity {e} cannot be removed"),
             EngineError::NotLoading => write!(f, "precache outside the load phase"),
             EngineError::TableFull => write!(f, "resource table full"),
+            EngineError::BadMessage => write!(f, "user message refused"),
         }
     }
 }
 
 impl std::error::Error for EngineError {}
 
-pub trait Context {
+/// Read-only engine queries (plus the visibility test, which keeps a leaf cache): everything a game may ask during
+/// a **network event** (`AddToFullPack`, `UpdateClientData`, …), which must not change the simulation
+/// (`docs/game-interface.md`, section 9). [`Context`] extends it, so a helper written against `Query` works in
+/// both kinds of event.
+pub trait Query {
     type Store: EntityStore;
 
     // ---- entities ----
@@ -77,13 +85,62 @@ pub trait Context {
     fn resolve(&self, e: EntityId) -> bool;
     /// The record behind a live handle; `None` for a stale one (never another entity's record).
     fn ent(&self, e: EntityId) -> Option<&Rec<Self>>;
-    fn ent_mut(&mut self, e: EntityId) -> Option<&mut Rec<Self>>;
     /// The world (slot 0).
     fn world(&self) -> EntityId;
     /// A client's player entity.
     fn client_entity(&self, c: ClientId) -> Option<EntityId>;
     /// The live entity at a slot, if any (for indices that come from the protocol or the game's own tables).
     fn entity_at(&self, index: u16) -> Option<EntityId>;
+    /// The next live entity after `after` in slot order (`None`: from the start).
+    fn next_entity(&self, after: Option<EntityId>) -> Option<EntityId>;
+    /// `FindEntityByString(…, "targetname", name)`.
+    fn find_by_targetname(&self, after: Option<EntityId>, name: &str) -> Option<EntityId>;
+    /// `FindEntityByString(…, "classname", name)`.
+    fn find_by_classname(&self, after: Option<EntityId>, name: &str) -> Option<EntityId>;
+    /// `svs.maxclients`.
+    fn max_clients(&self) -> u8;
+
+    // ---- strings ----
+    fn string(&self, s: StrId) -> &str;
+
+    // ---- collision ----
+    /// `PointContents`.
+    fn point_contents(&self, p: Vec3) -> i32;
+
+    // ---- visibility (`pfnSetFatPVS`, `pfnSetFatPAS`, `pfnCheckVisibility`; S4 task 5c) ----
+
+    /// The fat PVS or PAS around `org`: every cluster within 8 units of it, or of those clusters' audible set. Its
+    /// own value, not a shared buffer. Full when the map has no visibility, `org` is outside every cluster, `sv_novis`
+    /// is set, or (PAS) the server has one client slot.
+    fn fat_set(&self, org: Vec3, kind: SetKind) -> VisSet;
+    /// Whether an entity in use is potentially visible from a set (`None`: no set, always visible). A beam
+    /// (`FL_CUSTOMENTITY`) owned by a client is tested as its owner. Takes the query mutably: an entity linked
+    /// through its headnode caches the leaf it was found by, as the engine does. A stale handle is hidden.
+    fn check_visibility(&mut self, e: EntityId, set: Option<&VisSet>) -> Visibility;
+
+    // ---- resources ----
+    fn model_index(&self, path: &str) -> Option<ModelIndex>;
+
+    // ---- time ----
+    /// The game's clock, `globals->time`: the engine sets it exactly where the C engine does (`sv.time` at frame
+    /// start, load, activation and touches; the clamped think time before `Think`; the client's `timebase` around
+    /// its command), and leaves it alone elsewhere, so a later event can see the value an earlier one set.
+    fn time(&self) -> f64;
+    /// `globals->frametime`: the frame's length, or the last command's length after that command's `PostThink`.
+    fn frame_time(&self) -> f64;
+
+    // ---- cvars and client info (S4 task 5c) ----
+    /// `CVarGetFloat`: 0 for a cvar that does not exist, as in C.
+    fn cvar_float(&self, name: &str) -> f32;
+    /// `CVarGetString`: empty for a cvar that does not exist.
+    fn cvar_string(&self, name: &str) -> String;
+    /// `InfoKeyValue(GetInfoKeyBuffer(client), key)`: empty when the client or the key is missing.
+    fn userinfo(&self, c: ClientId, key: &str) -> String;
+}
+
+pub trait Context: Query {
+    // ---- entities ----
+    fn ent_mut(&mut self, e: EntityId) -> Option<&mut Rec<Self>>;
     /// `SV_AllocEdict`: a cleared slot, by the engine's reuse rule. The game then gives it a class and fields.
     fn create(&mut self) -> Result<EntityId, EngineError>;
     /// `pfnRemoveEntity`: frees at once (unlink, serial bump, clear). The game tidies its own objects itself; it
@@ -100,55 +157,60 @@ pub trait Context {
     /// [`AbsBoxRule`](crate::AbsBoxRule) and moves the area link (rule F1). Never touches triggers: a service
     /// never calls a game event (rule R2); trigger touches happen only in the engine's own physics and commands.
     fn link(&mut self, e: EntityId);
-    /// The next live entity after `after` in slot order (`None`: from the start).
-    fn next_entity(&self, after: Option<EntityId>) -> Option<EntityId>;
-    /// `FindEntityByString(…, "targetname", name)`.
-    fn find_by_targetname(&self, after: Option<EntityId>, name: &str) -> Option<EntityId>;
-    /// `FindEntityByString(…, "classname", name)`.
-    fn find_by_classname(&self, after: Option<EntityId>, name: &str) -> Option<EntityId>;
 
     // ---- strings ----
     /// `ALLOC_STRING`.
     fn alloc_string(&mut self, s: &str) -> StrId;
-    fn string(&self, s: StrId) -> &str;
 
     // ---- collision ----
     /// `TraceLine`.
     fn trace_line(&mut self, from: Vec3, to: Vec3, o: TraceOptions) -> TraceResult;
     /// `TraceHull`.
     fn trace_hull(&mut self, from: Vec3, to: Vec3, hull: HullKind, o: TraceOptions) -> TraceResult;
-    /// `PointContents`.
-    fn point_contents(&self, p: Vec3) -> i32;
-
-    // ---- visibility (`pfnSetFatPVS`, `pfnSetFatPAS`, `pfnCheckVisibility`; S4 task 5c) ----
-
-    /// The fat PVS or PAS around `org`: every cluster within 8 units of it, or of those clusters' audible set. Its
-    /// own value, not a shared buffer. Full when the map has no visibility, `org` is outside every cluster, `sv_novis`
-    /// is set, or (PAS) the server has one client slot.
-    fn fat_set(&self, org: Vec3, kind: SetKind) -> VisSet;
-    /// Whether an entity in use is potentially visible from a set (`None`: no set, always visible). A beam
-    /// (`FL_CUSTOMENTITY`) owned by a client is tested as its owner. Takes the context mutably: an entity linked
-    /// through its headnode caches the leaf it was found by, as the engine does. A stale handle is hidden.
-    fn check_visibility(&mut self, e: EntityId, set: Option<&VisSet>) -> Visibility;
 
     // ---- resources ----
     /// `PrecacheModel` (load phase only). Index 1 is the world, `2..` the map's inline models, then precached ones.
     fn precache_model(&mut self, path: &str) -> Result<ModelIndex, EngineError>;
     fn precache_sound(&mut self, path: &str) -> Result<SoundIndex, EngineError>;
-    fn model_index(&self, path: &str) -> Option<ModelIndex>;
+    /// `PrecacheEvent` (load phase only): an event script (`events/*.sc`), index from 1.
+    fn precache_event(&mut self, path: &str) -> Result<u16, EngineError>;
+    /// `PrecacheGeneric` (load phase only): any file the client must have.
+    fn precache_generic(&mut self, path: &str) -> Result<u16, EngineError>;
+    /// `ForceUnmodified` (load phase): a precached file each client must prove unmodified when it joins; `mins`
+    /// and `maxs` are the allowed box for [`ForceType::ModelSpecifyBounds`]. After loading it only reports a file
+    /// that was not listed.
+    fn force_unmodified(&mut self, kind: crate::ForceType, mins: Option<Vec3>, maxs: Option<Vec3>, path: &str);
 
     // ---- sound ----
-    /// `EmitSound`: queued for the network frame (the transport comes in 5c).
+    /// `EmitSound`: queued, then sent to the clients that can hear it at the end of the frame.
     #[allow(clippy::too_many_arguments)]
     fn emit_sound(&mut self, e: EntityId, channel: i32, sample: &str, volume: f32, attenuation: f32, flags: i32, pitch: i32);
 
+    // ---- messages and light (S4 task 5c) ----
+    /// `RegUserMsg`: a name and a size (`MsgSize::Variable` for -1). Registering a name again gives its first id.
+    fn register_message(&mut self, name: &str, size: MsgSize) -> Result<UserMsgId, EngineError>;
+    /// `MessageBegin` … `Write*` … `MessageEnd` in one call: the engine encodes the arguments the C engine's way
+    /// and routes the message by `dest` (`SV_Multicast`). A size that does not match the registration drops the
+    /// message, as in C.
+    fn message(&mut self, dest: Dest, msg: UserMsgId, args: &[MsgArg]);
+    /// `LightStyle`: kept for the sign-on, and sent to every client once the server is active.
+    fn light_style(&mut self, style: u8, pattern: &str);
+
+    // ---- cvars and clients (S4 task 5c) ----
+    /// `CVarRegister`: a game cvar with its default and `FCVAR_*` flags. Registering an existing name keeps it.
+    fn cvar_register(&mut self, name: &str, default: &str, flags: i32);
+    /// `CVarSetString`/`CVarSetFloat` (a float is formatted the engine's way by the caller).
+    fn cvar_set(&mut self, name: &str, value: &str);
+    /// `SetClientKeyValue(client, GetInfoKeyBuffer(client), key, value)`: the userinfo is sent again to every
+    /// client at the next frame.
+    fn set_client_key_value(&mut self, c: ClientId, key: &str, value: &str);
+    /// `SetClientMaxspeed`: bounded by `sv_maxspeed`, written to `physinfo` and to the record's `maxspeed`.
+    fn set_client_maxspeed(&mut self, c: ClientId, speed: f32);
+    /// `SetView`: the entity the client's view follows (`None`, or the client's own entity, resets it to the
+    /// player); the engine tells the client reliably at once. A camera (`trigger_camera`) uses it.
+    fn set_view(&mut self, c: ClientId, view: Option<EntityId>);
+
     // ---- time and randomness ----
-    /// The game's clock, `globals->time`: the engine sets it exactly where the C engine does (`sv.time` at frame
-    /// start, load, activation and touches; the clamped think time before `Think`; the client's `timebase` around
-    /// its command), and leaves it alone elsewhere, so a later event can see the value an earlier one set.
-    fn time(&self) -> f64;
-    /// `globals->frametime`: the frame's length, or the last command's length after that command's `PostThink`.
-    fn frame_time(&self) -> f64;
     /// `RandomLong`: the engine's generator (decision G7).
     fn random_long(&mut self, lo: i32, hi: i32) -> i32;
     fn random_float(&mut self, lo: f32, hi: f32) -> f32;

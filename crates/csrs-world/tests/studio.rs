@@ -237,14 +237,18 @@ fn movement_uses_hitboxes_for_the_point_hull_or_when_the_model_asks() {
     assert_eq!(pm(2).test_player_position([64.0, 64.0, 30.0], [0.0; 3]).unwrap().0, -1);
 }
 
+/// A physent with neither a brush nor a studio model (a `SOLID_BBOX` entity whose model lacks
+/// `STUDIO_TRACE_HITBOX`) is a box to traces as well as to position tests (`pm_trace.c:396-401`, `:567-575`).
+/// Task 4 part 2 had misread the trace as skipping it; S4 task 5c found that a player walking into such a box (the
+/// synthetic game's crate, on de_dust2) went inside it and then stayed stuck, since the position test saw it.
 #[test]
-fn a_physent_without_any_model_is_skipped_by_traces_but_not_by_position_tests() {
+fn a_physent_without_any_model_is_a_box_to_traces_and_position_tests() {
     let (w, _) = world(model(2));
     let mut ents = physents(0);
     ents[1].studio = None;
     let pm = PmWorld { map: &w.map, hulls: &HULLS, ents: &ents, usehull: 2, features: Features::default(), studio: Some(&w.studio), bones: w.ents.bones.as_ref() };
     let t = pm.player_trace([64.0, 64.0, 100.0], [64.0, 64.0, 50.0], pm_flags::NORMAL, -1).unwrap();
-    assert_eq!((t.ent, t.fraction), (None, 1.0));
+    assert_eq!((t.ent, t.fraction), (Some(1), (28.0 - DIST_EPSILON) / 50.0));
     assert_eq!(pm.test_player_position([64.0, 64.0, 50.0], [0.0; 3]).unwrap().0, 1);
 }
 

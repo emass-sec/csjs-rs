@@ -214,6 +214,10 @@ pub struct Texture {
     pub anim_max: i32,
     pub anim_next: Option<TextureId>,
     pub alternate_anims: Option<TextureId>,
+    /// The miptex has no pixel data of its own (`offsets[0] == 0`): the texture comes from a WAD the worldspawn
+    /// names. A dedicated server counts these per WAD to list the WADs as resources (`Mod_LoadTextureData`,
+    /// `mod_bmodel.c:2836-2852`). False for `*default`.
+    pub external: bool,
 }
 
 impl Texture {

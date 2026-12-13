@@ -26,6 +26,7 @@ csrs-world = { path = "../crates/csrs-world" }
 csrs-engine = { path = "../crates/csrs-engine" }
 csrs-game = { path = "../crates/csrs-game" }
 csrs-game-synth = { path = "../crates/csrs-game-synth" }
+csrs-probe = { path = "../crates/csrs-probe" }
 
 [workspace]
 members = [".", "common"]

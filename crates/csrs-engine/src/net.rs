@@ -15,14 +15,16 @@
 //!    outgoing sequence is drawn from the engine's generator (`net_chan.c:254`);
 //! 2. in band: each packet goes through the netchan, then the `clc` decoder; string commands drive the sign-on
 //!    machine (`csrs_signon::server::Slot`), `clc_move` goes to [`crate::Engine::client_move`];
-//! 3. every frame each connection transmits (its reliable data, and an empty unreliable part for now);
-//! 4. a spawned client silent for `sv_timeout` (65 s) of host time, or a connecting one for `sv_connect_timeout`
+//! 3. the sign-on payloads (`new`, `sendres`, `spawn`: [`crate::signon`]) go out as fragmented reliable buffers;
+//! 4. every frame (`SV_SendClientMessages`): the engine's pending reliable bits for each client go into its netchan
+//!    first, in the order the engine wrote them; then a client due a packet and not choked by its rate gets one
+//!    datagram, whose unreliable part is its snapshot ([`crate::snapshot`]) once it is spawned;
+//! 5. a spawned client silent for `sv_timeout` (65 s) of host time, or a connecting one for `sv_connect_timeout`
 //!    (60 s), is dropped; a dropped slot is a zombie for one frame.
 //!
-//! **Not yet here** (task 5c continues, then M2): the sign-on payload beyond `svc_serverdata`, an empty resource
-//! list and `svc_signonnum` (delta descriptions, user messages, baselines, the consistency list), and the per-frame
-//! snapshot (`svc_time`, client data, packet entities). The scripted client of the tests therefore reaches the
-//! spawned state and plays commands, but does not see entities.
+//! The engine keeps what is authoritative (entities, clocks, buffers of bits it wrote); this module keeps only the
+//! per-connection protocol state (netchan, sign-on machine, rate clock), so a host can drop a connection without
+//! touching the simulation.
 
 use std::collections::VecDeque;
 
@@ -31,8 +33,8 @@ use csrs_delta::table::Tables;
 use csrs_game::{ClientId, EntityStore, Game};
 use csrs_msg::clc::{self, Clc};
 use csrs_msg::server::ServerState;
-use csrs_msg::svc::{self, ResourceList, ServerData, Svc};
-use csrs_msg::{Step, Text};
+use csrs_msg::svc::{self, Svc};
+use csrs_msg::Step;
 use csrs_netchan::chan::{BlockSizes, Config, Netchan, Sock, DEFAULT_SEQUENCE_WINDOW};
 use csrs_netchan::packet::{self, Class};
 use csrs_netchan::random::RandomLong;
@@ -40,6 +42,7 @@ use csrs_signon::oob::{ClientOob, ServerOob};
 use csrs_signon::server::{self as signon, OobAnswer, Placement, Policy, Reply, Slot};
 
 use crate::client::{usercmd_from_bytes, ClientMove};
+use crate::msg::NetState;
 use crate::time::HostFrame;
 use crate::{Cx, Engine};
 
@@ -55,6 +58,11 @@ pub struct Peer {
 pub trait Transport {
     fn recv(&mut self) -> Option<(Peer, Vec<u8>)>;
     fn send(&mut self, to: Peer, data: Vec<u8>);
+    /// Whether big datagrams are cut into split packets (`NET_SendLong`): UDP does, a WebSocket carries any
+    /// datagram whole (`net_ws.c:1622-1628`).
+    fn splits(&self) -> bool {
+        false
+    }
 }
 
 /// Datagrams in memory: the host pushes into `inbox` and drains `outbox`.
@@ -147,19 +155,49 @@ impl RandomLong for EngineRng<'_> {
     }
 }
 
-/// One connected client.
+/// One connected client: what the transport keeps (the engine keeps the rest in [`crate::signon::ClientNet`]).
 #[derive(Debug)]
 struct Conn {
     peer: Peer,
     chan: Netchan,
     slot: Slot,
     sv: ServerState,
-    /// `cl->connection_started` and `netchan.last_received`, host time.
+    /// `cl->extensions`: `NET_EXT_SPLITSIZE` decides whether datagrams may be split.
+    extensions: i32,
+    /// `netchan.connect_time`, `netchan.last_received`, `netchan.cleartime`, host time.
     started: f64,
     last_received: f64,
-    /// Reliable messages waiting for the netchan's reliable buffer.
-    pending: Vec<Vec<u8>>,
+    cleartime: f64,
 }
+
+/// `SV_GetFragmentSize` (`sv_client.c:161-200`): the fragment chunk size from `cl_dlmax` (bounded 508..64000,
+/// halved in game unless `cl_frmax` names a size in that range), split packets only with `NET_EXT_SPLITSIZE`, and
+/// the unreliable limit from `cl_urmax` (the whole message when unset).
+pub fn block_sizes(userinfo: &str, extensions: i32, spawned: bool) -> BlockSizes {
+    use csrs_netchan::info::{q_atoi, value_for_key};
+    const FRAGMENT_MIN_SIZE: i32 = 508;
+    const FRAGMENT_MAX_SIZE: i32 = 64000;
+    let ur = q_atoi(value_for_key(userinfo, "cl_urmax"));
+    let unreliable = if ur == 0 { csrs_netchan::chan::NET_MAX_MESSAGE } else { ur.clamp(FRAGMENT_MAX_SIZE, csrs_netchan::chan::NET_MAX_MESSAGE as i32) as usize };
+    let size = q_atoi(value_for_key(userinfo, "cl_dlmax")).clamp(FRAGMENT_MIN_SIZE, FRAGMENT_MAX_SIZE);
+    let split = if extensions & csrs_netchan::cookie::NET_EXT_SPLITSIZE != 0 { size as usize } else { 0 };
+    let frag = if spawned {
+        let frmax = q_atoi(value_for_key(userinfo, "cl_frmax"));
+        if !(FRAGMENT_MIN_SIZE..=FRAGMENT_MAX_SIZE).contains(&frmax) {
+            size / 2
+        } else {
+            frmax
+        }
+    } else {
+        size
+    };
+    BlockSizes { frag: frag as usize, split, unreliable }
+}
+
+/// `sv_failuretime` (`sv_main.c`): a client silent for longer is sent nothing until it speaks again.
+pub const SV_FAILURETIME: f64 = 0.5;
+/// `UDP_HEADER_SIZE` (`net_chan.c:29`): counted against the rate for every datagram, whatever the transport.
+pub const UDP_HEADER_SIZE: usize = 28;
 
 /// The network part of the server.
 #[derive(Debug)]
@@ -172,6 +210,8 @@ pub struct NetServer {
     pub connect_timeout: f64,
     /// Counters for tests and logs.
     pub dropped_packets: u64,
+    /// `net.sequence_number` for split datagrams (one per process in C).
+    splitter: csrs_netchan::split::Splitter,
 }
 
 struct Admission<'a> {
@@ -193,9 +233,18 @@ impl Policy for Admission<'_> {
 }
 
 impl NetServer {
-    /// `tables`: the delta tables from the game's `delta.lst`, which `clc_move` is decoded with.
+    /// `tables`: the delta tables from the game's `delta.lst`, which `clc_move` is decoded with (the engine has
+    /// its own copy, [`Engine::set_delta`], for everything it encodes).
     pub fn new(tables: Tables, max_clients: u8) -> Self {
-        NetServer { tables, conns: (0..max_clients).map(|_| None).collect(), zombies: Vec::new(), timeout: SV_TIMEOUT, connect_timeout: SV_CONNECT_TIMEOUT, dropped_packets: 0 }
+        NetServer {
+            tables,
+            conns: (0..max_clients).map(|_| None).collect(),
+            zombies: Vec::new(),
+            timeout: SV_TIMEOUT,
+            connect_timeout: SV_CONNECT_TIMEOUT,
+            dropped_packets: 0,
+            splitter: Default::default(),
+        }
     }
 
     /// The sign-on state of a client slot, if connected.
@@ -203,7 +252,13 @@ impl NetServer {
         self.conns.get(usize::from(c.0)).and_then(|c| c.as_ref()).map(|c| &c.slot)
     }
 
-    /// One host frame with the network in it: `Host_ServerFrame` (`sv_main.c:754-797`).
+    /// The client a peer holds, if any.
+    pub fn client_of(&self, peer: Peer) -> Option<ClientId> {
+        self.conns.iter().position(|c| c.as_ref().is_some_and(|c| c.peer == peer)).map(|i| ClientId(i as u8))
+    }
+
+    /// One host frame with the network in it: `Host_ServerFrame` (`sv_main.c:754-797`): packets, movevars,
+    /// timeouts, the game frame, then each client's message.
     pub fn frame<S, G, T>(&mut self, e: &mut Engine<S>, game: &mut G, t: &mut T, host: HostFrame)
     where
         S: EntityStore,
@@ -222,12 +277,25 @@ impl NetServer {
         while let Some((peer, d)) = t.recv() {
             self.packet(e, game, t, peer, &d);
         }
-        self.check_timeouts(e, game);
+        e.update_movevars();
+        self.check_timeouts(e, game, t);
         if !e.frame_simulate(game) {
             return;
         }
-        self.send(t);
+        self.send_client_messages(e, game, t);
         e.frame_end();
+    }
+
+    /// The transport lost a peer (a WebSocket closed): the client is dropped as on a timeout, without waiting.
+    pub fn peer_closed<S, G, T>(&mut self, e: &mut Engine<S>, game: &mut G, t: &mut T, peer: Peer)
+    where
+        S: EntityStore,
+        G: for<'a> Game<Cx<'a, S>>,
+        T: Transport,
+    {
+        if let Some(c) = self.client_of(peer) {
+            self.drop_conn(e, game, t, usize::from(c.0), "connection closed");
+        }
     }
 
     fn packet<S, G, T>(&mut self, e: &mut Engine<S>, game: &mut G, t: &mut T, peer: Peer, d: &[u8])
@@ -244,9 +312,6 @@ impl NetServer {
                     return;
                 };
                 let Some(conn) = self.conns[ci].as_mut() else { return };
-                if matches!(conn.slot, Slot::Zombie) {
-                    return;
-                }
                 let a = match conn.chan.process(d) {
                     Ok(a) => a,
                     Err(_) => {
@@ -255,16 +320,26 @@ impl NetServer {
                     }
                 };
                 conn.last_received = e.realtime;
-                let mut msgs = Vec::new();
-                if let Some(m) = a.message {
-                    msgs.push((m.data, m.start_bit, m.end_bit));
-                }
-                while let Some(Ok(asm)) = conn.chan.copy_normal_fragments() {
-                    let n = asm.data.len() * 8;
-                    msgs.push((asm.data, 0, n));
+                // `Netchan_Process` returned false (only fragments came): nothing more (`sv_main.c:418-419`).
+                let Some(m) = a.message else { return };
+                let mut msgs = vec![(m.data, m.start_bit, m.end_bit)];
+                if conn.chan.incoming_ready(0) {
+                    if let Some(Ok(asm)) = conn.chan.copy_normal_fragments() {
+                        let n = asm.data.len() * 8;
+                        msgs.push((asm.data, 0, n));
+                    }
                 }
                 for (data, start, end) in msgs {
-                    self.client_message(e, game, ci, &data, start, end, a.dropped);
+                    let Some(conn) = self.conns[ci].as_ref() else { return };
+                    if matches!(conn.slot, Slot::Zombie | Slot::Free) {
+                        return;
+                    }
+                    // Reply at the end of the frame to a client not yet in the game (and always in single player).
+                    if e.settings.max_clients == 1 || !matches!(conn.slot, Slot::Spawned) {
+                        e.clients[ci].net.send_net_message = true;
+                    }
+                    self.client_message(e, game, t, ci, &data, start, end, a.dropped);
+                    e.restore_globals();
                 }
             }
             // Split and compressed datagrams come only from server to client in this protocol.
@@ -297,29 +372,30 @@ impl NetServer {
             OobAnswer::Accept(acc) => {
                 let Some(ci) = reuse.or(free) else { return };
                 let c = ClientId(ci as u8);
-                if let Some(old) = self.conns[ci].take() {
-                    let _ = old;
-                    e.drop_client(game, c);
+                // A reconnect from the same peer: the old connection is dropped first (`SV_DropClient`, quietly).
+                if self.conns[ci].is_some() {
+                    e.net_drop(game, c);
+                    self.conns[ci] = None;
                 }
-                let name = match &m {
-                    ClientOob::Connect(k) => csrs_netchan::info::value_for_key(&k.userinfo, "name").to_owned(),
-                    _ => String::new(),
-                };
-                if let Err(reason) = e.client_connect(game, c, &name) {
-                    for o in ServerOob::rejection(&format!("{reason}\n")) {
-                        if let Ok(b) = o.encode() {
-                            t.send(peer, b);
-                        }
-                    }
-                    return;
-                }
+                let ClientOob::Connect(k) = &m else { return };
                 let n = &acc.negotiated;
                 let config = Config { sock: Sock::Server, qport: n.qport as u16, use_lzss: true, use_cookie: n.cookie.is_some(), local: false, sequence_window: DEFAULT_SEQUENCE_WINDOW };
                 let mut chan = Netchan::setup(config, &mut EngineRng(&mut e.rng));
                 if let Some(k) = n.cookie {
                     chan.set_cookie(k);
                 }
-                self.conns[ci] = Some(Conn { peer, chan, slot: Slot::Connected(Default::default()), sv: ServerState::new(self.tables.clone()), started: e.realtime, last_received: e.realtime, pending: Vec::new() });
+                self.conns[ci] = Some(Conn {
+                    peer,
+                    chan,
+                    slot: Slot::Connected(Default::default()),
+                    sv: ServerState::new(self.tables.clone()),
+                    extensions: n.extensions,
+                    started: e.realtime,
+                    last_received: e.realtime,
+                    cleartime: 0.0,
+                });
+                // The game's `ClientConnect` waits for `new` (`SV_New_f`); here only the slot and the userinfo.
+                e.net_connect(game, c, &k.userinfo, &k.protinfo);
                 if let Ok(b) = acc.reply.encode() {
                     t.send(peer, b);
                 }
@@ -328,11 +404,13 @@ impl NetServer {
         }
     }
 
+    /// `SV_ExecuteClientMessage` (`sv_client.c:3674-3752`).
     #[allow(clippy::too_many_arguments)]
-    fn client_message<S, G>(&mut self, e: &mut Engine<S>, game: &mut G, ci: usize, data: &[u8], start: usize, end: usize, dropped: i32)
+    fn client_message<S, G, T>(&mut self, e: &mut Engine<S>, game: &mut G, t: &mut T, ci: usize, data: &[u8], start: usize, end: usize, dropped: i32)
     where
         S: EntityStore,
         G: for<'a> Game<Cx<'a, S>>,
+        T: Transport,
     {
         let c = ClientId(ci as u8);
         let mut r = BitReader::with_bits(data, end);
@@ -340,19 +418,29 @@ impl NetServer {
             return;
         }
         let Some(conn) = self.conns[ci].as_mut() else { return };
+        e.client_message_begin(c, conn.chan.incoming_acknowledged);
         conn.sv.begin();
         let seq = conn.chan.incoming_sequence;
         loop {
             let Some(conn) = self.conns[ci].as_mut() else { return };
+            if matches!(conn.slot, Slot::Zombie | Slot::Free) {
+                return;
+            }
             let m = match conn.sv.read(&mut r) {
                 Step::Msg(m) => m,
-                Step::End { .. } | Step::Err(_) => return,
+                Step::End { .. } => return,
+                // An overflowing read or an unknown command: the client is dropped.
+                Step::Err(_) => {
+                    self.drop_conn(e, game, t, ci, "bad message");
+                    return;
+                }
             };
             match &m.msg {
+                Clc::Delta(d) => e.client_delta(c, *d),
                 Clc::StringCmd(text) => {
                     let world = signon::World { spawncount: e.spawncount, maxclients: e.settings.max_clients };
                     let reply = conn.slot.string_cmd(&text.bytes, &world);
-                    self.reply(e, game, c, reply, &text.bytes);
+                    self.reply(e, game, t, c, reply, &text.bytes);
                 }
                 Clc::Move(mv) => {
                     let key = (m.start + 8) >> 3;
@@ -362,97 +450,254 @@ impl NetServer {
                     let cm = ClientMove { packet_loss: mv.packet_loss, numbackup: mv.numbackup, numcmds: mv.newcmds, cmds, checksum_ok };
                     if matches!(conn.slot, Slot::Spawned) {
                         e.client_move(game, c, &cm, dropped, seq);
-                    }
-                    if !e.clients.get(ci).is_some_and(|k| k.active) {
-                        if let Some(conn) = self.conns[ci].as_mut() {
-                            conn.slot.drop_client();
+                        // A move the engine refused (a bad checksum is a cheat, `sv_client.c:3410-3417`).
+                        if !e.clients.get(ci).is_some_and(|k| k.active) {
+                            self.drop_conn(e, game, t, ci, "bad move");
+                            return;
                         }
-                        return;
                     }
                 }
+                Clc::FileConsistency { replies, .. } => {
+                    // `SV_ParseConsistencyResponse`, only while an answer is due (`FCL_FORCE_UNMODIFIED`,
+                    // `sv_client.c` reads it in any state but the engine ignores a second one).
+                    if e.clients.get(ci).is_some_and(|k| k.net.force_unmodified) {
+                        if let Err(why) = e.consistency_response(game, c, replies) {
+                            self.drop_conn(e, game, t, ci, &why);
+                            return;
+                        }
+                    }
+                }
+                // Resource lists (customizations), voice and cvar answers are read and not used (no game here asks
+                // for them).
                 _ => {}
             }
         }
     }
 
-    /// The engine's part of a sign-on reply.
-    fn reply<S, G>(&mut self, e: &mut Engine<S>, game: &mut G, c: ClientId, reply: Reply, text: &[u8])
+    /// The engine's part of a sign-on reply: each payload is one fragmented reliable buffer, after whatever reliable
+    /// data the engine already had for this client.
+    fn reply<S, G, T>(&mut self, e: &mut Engine<S>, game: &mut G, t: &mut T, c: ClientId, reply: Reply, text: &[u8])
     where
         S: EntityStore,
         G: for<'a> Game<Cx<'a, S>>,
+        T: Transport,
     {
         let ci = usize::from(c.0);
         match reply {
             Reply::ServerData | Reply::ServerDataAgain => {
-                let d = ServerData {
-                    protocol: csrs_signon::oob::PROTOCOL_VERSION,
-                    spawncount: e.spawncount,
-                    map_crc: e.map_crc as i32,
-                    playernum: c.0,
-                    maxclients: e.settings.max_clients,
-                    max_edicts: e.settings.max_edicts as u16,
-                    max_models: 512,
-                    map: Text::new(format!("maps/{}.bsp", e.map_name).as_bytes()),
-                    title: Text::new(e.map_name.as_bytes()),
-                    background: false,
-                    gamefolder: Text::new(b"cstrike"),
-                    features: 0,
-                    hulls: hull_bytes(&e.hulls),
-                };
-                self.queue(ci, &Svc::ServerData(d));
+                // `SV_New_f`: a client that was in the game leaves it first.
+                if e.clients[ci].net.state == NetState::Spawned {
+                    e.drop_client(game, c);
+                    e.set_net_state(c, NetState::Connected);
+                }
+                match e.net_new(game, c) {
+                    Ok(msg) => self.fragments(e, ci, &msg),
+                    Err(reason) => {
+                        for o in ServerOob::rejection(&format!("{reason}\n")) {
+                            if let Ok(b) = o.encode() {
+                                if let Some(conn) = self.conns[ci].as_ref() {
+                                    t.send(conn.peer, b);
+                                }
+                            }
+                        }
+                        self.drop_conn(e, game, t, ci, "refused by the game");
+                    }
+                }
             }
-            Reply::Resources => self.queue(ci, &Svc::ResourceList(ResourceList { resources: Vec::new(), consistency: None })),
+            Reply::Resources => {
+                let msg = e.net_resources(c);
+                // The client's consistency answer is read against this list (`SV_ParseConsistencyResponse` reads
+                // the server's own resource flags).
+                if let Some(Some(conn)) = self.conns.get_mut(ci) {
+                    conn.sv.learn_resources(&e.resource_list_for_reader());
+                }
+                self.fragments(e, ci, &msg);
+            }
             Reply::PutInServer => {
-                e.put_in_server(game, c);
-                self.queue(ci, &Svc::SignonNum(1));
+                let msg = e.net_spawn(game, c);
+                self.fragments(e, ci, &msg);
             }
-            Reply::Spawned => e.begin(game, c),
-            Reply::Dropped => {
-                e.drop_client(game, c);
-                self.zombies.push(ci);
+            Reply::Spawned => e.net_begin(game, c),
+            Reply::Dropped => self.drop_conn(e, game, t, ci, "disconnect"),
+            Reply::NotSignon => {
+                let text = String::from_utf8_lossy(text).into_owned();
+                let toks = csrs_text::parse::tokens(text.as_bytes(), 1024, csrs_text::parse::Flags::NONE);
+                let word = |i: usize| toks.get(i).map(|t| String::from_utf8_lossy(&t.text).into_owned()).unwrap_or_default();
+                match word(0).as_str() {
+                    "setinfo" => e.net_setinfo(c, &word(1), &word(2)),
+                    // The engine's other commands (`ucmds`, `sv_client.c:3073-3099`): no game here needs them, and
+                    // `kill` calls a game function (`ClientKill`) the native interface does not have yet.
+                    "_sv_build_info" | "dlfile" | "god" | "info" | "kill" | "noclip" | "notarget" | "pause" | "status" => {}
+                    _ => e.client_command(game, c, &text),
+                }
             }
-            Reply::NotSignon => e.client_command(game, c, &String::from_utf8_lossy(text)),
             Reply::NotValid | Reply::ResourcesAlreadySent => {}
         }
     }
 
-    fn queue(&mut self, ci: usize, m: &Svc) {
+    /// The engine's pending reliable bits for client `ci` into its netchan, in order (`MSG_WriteBits` when they
+    /// fit, a fragmented buffer otherwise, as `SV_UpdateToReliableMessages` does).
+    fn drain<S: EntityStore>(&mut self, e: &mut Engine<S>, ci: usize) {
         let Some(conn) = self.conns[ci].as_mut() else { return };
-        let mut w = BitWriter::new(1 << 16);
-        svc::write(&mut w, &self.tables, m);
-        let n = w.pos();
-        let mut b = w.finish();
-        b.truncate(n.div_ceil(8));
-        conn.pending.push(b);
+        let Some(w) = e.take_reliable(ClientId(ci as u8)) else { return };
+        if w.bytes_written() < crate::msg::bytes_left(conn.chan.message()) {
+            crate::msg::append(conn.chan.message(), &w);
+        } else {
+            let sizes = block_sizes(&e.clients[ci].net.userinfo, conn.extensions, matches!(conn.slot, Slot::Spawned));
+            conn.chan.create_fragments(&w, sizes.frag);
+        }
     }
 
-    /// `SV_SendClientMessages`, the netchan part: queued reliable data into the reliable buffer when it is free,
-    /// then one datagram per connection.
-    fn send<T: Transport>(&mut self, t: &mut T) {
-        let sizes = BlockSizes { frag: 1400, split: 0, unreliable: 1400 };
-        for conn in self.conns.iter_mut().flatten() {
+    /// `Netchan_CreateFragments` for a sign-on payload, after the engine's pending reliable data.
+    fn fragments<S: EntityStore>(&mut self, e: &mut Engine<S>, ci: usize, msg: &BitWriter) {
+        self.drain(e, ci);
+        let Some(conn) = self.conns[ci].as_mut() else { return };
+        let sizes = block_sizes(&e.clients[ci].net.userinfo, conn.extensions, matches!(conn.slot, Slot::Spawned));
+        conn.chan.create_fragments(msg, sizes.frag);
+    }
+
+    /// `SV_DropClient` (`sv_client.c:641-712`) for a connection: `svc_disconnect` after anything pending, the
+    /// engine's part (the game's `ClientDisconnect` if the client was in the game, the other clients told), one
+    /// last datagram at once, and the slot a zombie.
+    fn drop_conn<S, G, T>(&mut self, e: &mut Engine<S>, game: &mut G, t: &mut T, ci: usize, why: &str)
+    where
+        S: EntityStore,
+        G: for<'a> Game<Cx<'a, S>>,
+        T: Transport,
+    {
+        let Some(conn) = self.conns[ci].as_ref() else { return };
+        if matches!(conn.slot, Slot::Zombie | Slot::Free) {
+            return;
+        }
+        self.drain(e, ci);
+        let c = ClientId(ci as u8);
+        let name = e.clients[ci].name.clone();
+        e.messages.push(format!("{name} dropped: {why}"));
+        let Some(conn) = self.conns[ci].as_mut() else { return };
+        svc::write(conn.chan.message(), &self.tables, &Svc::Disconnect);
+        e.net_drop(game, c);
+        let Some(conn) = self.conns[ci].as_mut() else { return };
+        conn.slot.drop_client();
+        let sizes = block_sizes("", conn.extensions, false);
+        let realtime = e.realtime;
+        if let Some(d) = conn.chan.transmit(&[], 0, sizes) {
+            Self::count_rate(conn, d.len(), DEFAULT_RATE_F, realtime);
+            t.send(conn.peer, d);
+        }
+        if !self.zombies.contains(&ci) {
+            self.zombies.push(ci);
+        }
+    }
+
+    /// `Netchan_CanPacket` (`net_chan.c:308-318`): a client not in the game is never choked.
+    fn can_packet(conn: &mut Conn, choke: bool, realtime: f64) -> bool {
+        if !choke {
+            conn.cleartime = realtime;
+            return true;
+        }
+        conn.cleartime < realtime
+    }
+
+    /// The rate bookkeeping after a send (`net_chan.c:1813-1820`): the datagram and a UDP header's worth of bytes
+    /// at the client's rate, as a C `float` reciprocal.
+    fn count_rate(conn: &mut Conn, bytes: usize, rate: f64, realtime: f64) {
+        let f_rate = 1.0f32 / rate as f32;
+        if conn.cleartime < realtime {
+            conn.cleartime = realtime;
+        }
+        conn.cleartime += (bytes + UDP_HEADER_SIZE) as f64 * f64::from(f_rate);
+    }
+
+    /// `SV_SendClientMessages` (`sv_frame.c:811-890`), after `SV_UpdateToReliableMessages`.
+    fn send_client_messages<S, G, T>(&mut self, e: &mut Engine<S>, game: &mut G, t: &mut T)
+    where
+        S: EntityStore,
+        G: for<'a> Game<Cx<'a, S>>,
+        T: Transport,
+    {
+        e.update_to_reliable_messages(game);
+        let realtime = e.realtime;
+        let frametime = e.frametime;
+        for ci in 0..self.conns.len() {
+            let Some(conn) = self.conns[ci].as_ref() else { continue };
             if matches!(conn.slot, Slot::Zombie | Slot::Free) {
                 continue;
             }
-            if !conn.pending.is_empty() {
-                for b in conn.pending.drain(..) {
-                    conn.chan.message().write_bytes(&b);
+            self.drain(e, ci);
+            let c = ClientId(ci as u8);
+            let Some(conn) = self.conns[ci].as_mut() else { continue };
+            let spawned = matches!(conn.slot, Slot::Spawned);
+            let n = &mut e.clients[ci].net;
+            if spawned {
+                let until = n.next_messagetime - (realtime + frametime);
+                if until <= 0.0 || until > 2.0 {
+                    n.send_net_message = true;
                 }
             }
-            if let Some(d) = conn.chan.transmit(&[], 0, sizes) {
-                t.send(conn.peer, d);
+            let mut dropped = false;
+            if conn.chan.message().overflowed() {
+                conn.chan.message().clear();
+                n.datagram.clear();
+                e.messages.push(format!("reliable overflow for {}", e.clients[ci].name));
+                self.drop_conn(e, game, t, ci, "overflowed");
+                dropped = true;
+                if let Some(conn) = self.conns[ci].as_mut() {
+                    conn.cleartime = 0.0;
+                }
+                e.clients[ci].net.send_net_message = true;
+            } else if n.send_net_message && SV_FAILURETIME < realtime - conn.last_received {
+                n.send_net_message = false;
+            }
+            if !e.clients[ci].net.send_net_message {
+                continue;
+            }
+            let Some(conn) = self.conns[ci].as_mut() else { continue };
+            let spawned = spawned && !dropped;
+            if !Self::can_packet(conn, spawned, realtime) {
+                e.clients[ci].net.chokecount += 1;
+                continue;
+            }
+            let n = &mut e.clients[ci].net;
+            n.next_messagetime = realtime + frametime + n.next_messageinterval;
+            n.send_net_message = false;
+            let rate = n.rate;
+            let sizes = block_sizes(&n.userinfo, conn.extensions, spawned);
+            let seq = conn.chan.outgoing_sequence;
+            let datagram = if spawned { e.client_datagram(game, c, seq) } else { None };
+            // `client_datagram` may write reliable messages for this client (none today): keep them in order.
+            self.drain(e, ci);
+            let Some(conn) = self.conns[ci].as_mut() else { continue };
+            let sent = match &datagram {
+                Some(w) => conn.chan.transmit(w.data(), w.pos(), sizes),
+                None => conn.chan.transmit(&[], 0, sizes),
+            };
+            match sent {
+                Some(d) => {
+                    Self::count_rate(conn, d.len(), rate, realtime);
+                    let peer = conn.peer;
+                    if t.splits() && sizes.split > 0 {
+                        for piece in self.splitter.split(&d, sizes.split) {
+                            t.send(peer, piece);
+                        }
+                    } else {
+                        t.send(peer, d);
+                    }
+                }
+                None => e.messages.push(format!("{}: reliable message overflowed, nothing sent", e.clients[ci].name)),
             }
         }
     }
 
     /// `SV_CheckTimeouts` (`sv_main.c:508-560`).
-    fn check_timeouts<S, G>(&mut self, e: &mut Engine<S>, game: &mut G)
+    fn check_timeouts<S, G, T>(&mut self, e: &mut Engine<S>, game: &mut G, t: &mut T)
     where
         S: EntityStore,
         G: for<'a> Game<Cx<'a, S>>,
+        T: Transport,
     {
         for ci in std::mem::take(&mut self.zombies) {
             self.conns[ci] = None;
+            e.set_net_state(ClientId(ci as u8), NetState::Free);
         }
         let realtime = e.realtime;
         for ci in 0..self.conns.len() {
@@ -463,27 +708,14 @@ impl NetServer {
                 _ => false,
             };
             if late {
-                e.drop_client(game, ClientId(ci as u8));
-                if let Some(conn) = self.conns[ci].as_mut() {
-                    conn.slot.drop_client();
-                }
-                self.zombies.push(ci);
+                self.drop_conn(e, game, t, ci, "timed out");
             }
         }
     }
 }
 
-/// `svc_serverdata`'s hull bytes: per hull, mins then maxs, each as a signed char.
-fn hull_bytes(h: &csrs_world::pm::PlayerHulls) -> [u8; 24] {
-    let mut out = [0u8; 24];
-    for i in 0..4 {
-        for k in 0..3 {
-            out[i * 6 + k] = h.mins[i][k] as i8 as u8;
-            out[i * 6 + 3 + k] = h.maxs[i][k] as i8 as u8;
-        }
-    }
-    out
-}
+/// `DEFAULT_RATE` as the netchan starts with it.
+const DEFAULT_RATE_F: f64 = crate::signon::DEFAULT_RATE;
 
 #[cfg(test)]
 mod tests {

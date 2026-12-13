@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Console variables (S4 task 5c): the engine's own, with the C defaults and flags (`engine/server/sv_main.c:20-170`),
+//! and the game's (`CVarRegister`). Only what the server reads is here: the movement variables that make up
+//! `movevars_t`, the network rates and windows, and the sign-on switches.
+//!
+//! The C engine keeps one global, name-sorted list (`common/cvar.c`). Here the list belongs to the engine value and is
+//! looked up by name, case-sensitively as `Cvar_FindVar` does. A value is the string as set and its `Q_atof`, as in C.
+//!
+//! **Movement variables** carry [`FCVAR_MOVEVARS`]: changing one marks the movevars changed, and the next frame
+//! sends the difference to every client (`SV_UpdateMovevars`, `sv_main.c:187-241`).
+//!
+//! **The server info string.** On a dedicated server, `svs.serverinfo` is written only by cvars flagged
+//! `FCVAR_USERINFO` (`Cvar_UpdateInfo`, `cvar.c:138-150`, a quirk the source itself remarks on) and by the
+//! `serverinfo` console command. No server cvar here has that flag, so the string stays empty, as in the C server.
+
+use csrs_delta::script::q_atof;
+
+pub const FCVAR_ARCHIVE: i32 = 1 << 0;
+pub const FCVAR_USERINFO: i32 = 1 << 1;
+pub const FCVAR_SERVER: i32 = 1 << 2;
+pub const FCVAR_EXTDLL: i32 = 1 << 3;
+pub const FCVAR_PROTECTED: i32 = 1 << 5;
+pub const FCVAR_SPONLY: i32 = 1 << 6;
+pub const FCVAR_PRINTABLEONLY: i32 = 1 << 7;
+pub const FCVAR_UNLOGGED: i32 = 1 << 8;
+pub const FCVAR_MOVEVARS: i32 = 1 << 22;
+
+/// One variable.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cvar {
+    pub name: String,
+    pub string: String,
+    pub value: f32,
+    pub flags: i32,
+}
+
+/// The engine cvars this server reads: name, default, flags (`sv_main.c`; `edgefriction` and `mp_footsteps` are
+/// the console names of `sv_edgefriction` and `sv_footsteps`, `mp_consistency` of `sv_consistency`).
+const ENGINE_CVARS: &[(&str, &str, i32)] = &[
+    ("sv_gravity", "800", FCVAR_SERVER | FCVAR_MOVEVARS),
+    ("sv_stopspeed", "100", FCVAR_SERVER | FCVAR_MOVEVARS),
+    ("sv_maxspeed", "320", FCVAR_SERVER | FCVAR_MOVEVARS),
+    ("sv_spectatormaxspeed", "500", FCVAR_MOVEVARS | FCVAR_UNLOGGED),
+    ("sv_accelerate", "10", FCVAR_SERVER | FCVAR_MOVEVARS),
+    ("sv_airaccelerate", "10", FCVAR_SERVER | FCVAR_MOVEVARS),
+    ("sv_wateraccelerate", "10", FCVAR_SERVER | FCVAR_MOVEVARS),
+    ("sv_friction", "4", FCVAR_SERVER | FCVAR_MOVEVARS),
+    ("edgefriction", "2", FCVAR_SERVER | FCVAR_MOVEVARS),
+    ("sv_waterfriction", "1", FCVAR_SERVER | FCVAR_MOVEVARS),
+    ("sv_bounce", "1", FCVAR_SERVER | FCVAR_MOVEVARS),
+    ("sv_stepsize", "18", FCVAR_SERVER | FCVAR_MOVEVARS),
+    ("sv_maxvelocity", "2000", FCVAR_MOVEVARS | FCVAR_UNLOGGED),
+    ("sv_zmax", "4096", FCVAR_MOVEVARS | FCVAR_SPONLY),
+    ("sv_wateramp", "0", FCVAR_MOVEVARS | FCVAR_UNLOGGED),
+    ("mp_footsteps", "1", FCVAR_SERVER | FCVAR_MOVEVARS),
+    ("sv_skyname", "desert", FCVAR_MOVEVARS | FCVAR_UNLOGGED),
+    ("sv_rollangle", "0", FCVAR_MOVEVARS | FCVAR_UNLOGGED | FCVAR_ARCHIVE),
+    ("sv_rollspeed", "200", FCVAR_MOVEVARS | FCVAR_UNLOGGED),
+    ("sv_skycolor_r", "0", FCVAR_MOVEVARS | FCVAR_UNLOGGED),
+    ("sv_skycolor_g", "0", FCVAR_MOVEVARS | FCVAR_UNLOGGED),
+    ("sv_skycolor_b", "0", FCVAR_MOVEVARS | FCVAR_UNLOGGED),
+    ("sv_skyvec_x", "0", FCVAR_MOVEVARS | FCVAR_UNLOGGED),
+    ("sv_skyvec_y", "0", FCVAR_MOVEVARS | FCVAR_UNLOGGED),
+    ("sv_skyvec_z", "0", FCVAR_MOVEVARS | FCVAR_UNLOGGED),
+    ("sv_wateralpha", "1", FCVAR_MOVEVARS | FCVAR_UNLOGGED),
+    ("sv_minupdaterate", "10.0", FCVAR_ARCHIVE),
+    ("sv_maxupdaterate", "60.0", FCVAR_ARCHIVE),
+    ("sv_minrate", "5000", FCVAR_SERVER),
+    ("sv_maxrate", "0", FCVAR_SERVER),
+    ("sv_failuretime", "0.5", 0),
+    ("sv_timeout", "65", 0),
+    ("sv_connect_timeout", "60", 0),
+    ("sv_unlagsamples", "1", 0),
+    ("sv_instancedbaseline", "1", 0),
+    ("mp_consistency", "1", FCVAR_SERVER),
+    ("sv_voicequality", "3", FCVAR_ARCHIVE),
+    ("sv_voice_singleplayer", "0", FCVAR_ARCHIVE | FCVAR_SERVER),
+    ("sv_downloadurl", "", FCVAR_PROTECTED),
+    ("sv_cheats", "0", FCVAR_SERVER),
+    ("sv_password", "", FCVAR_SERVER | FCVAR_PROTECTED),
+    ("hostname", "", FCVAR_PRINTABLEONLY),
+    ("sv_userinfo_enable_penalty", "1", FCVAR_ARCHIVE),
+    ("sv_userinfo_penalty_time", "0.3", FCVAR_ARCHIVE),
+    ("sv_userinfo_penalty_multiplier", "2", FCVAR_ARCHIVE),
+    ("sv_userinfo_penalty_attempts", "4", FCVAR_ARCHIVE),
+];
+
+/// The registry.
+#[derive(Clone, Debug, Default)]
+pub struct Cvars {
+    vars: Vec<Cvar>,
+    /// `host.movevars_changed`: a movement variable changed since the last `SV_UpdateMovevars`.
+    pub movevars_changed: bool,
+}
+
+impl Cvars {
+    /// The engine's variables at their defaults.
+    pub fn engine() -> Self {
+        let mut c = Cvars::default();
+        for &(name, default, flags) in ENGINE_CVARS {
+            c.register(name, default, flags);
+        }
+        c.movevars_changed = true;
+        c
+    }
+
+    /// The engine's variables with the movement ones taken from a host's [`crate::Settings`] (tests and replays
+    /// fix them there). The value is stored exactly, so the engine reads back the very float it was given; the
+    /// string is its shortest decimal form.
+    pub fn from_settings(s: &crate::Settings) -> Self {
+        let mut c = Cvars::engine();
+        let mv = &s.movevars;
+        let pairs: [(&str, f32); 19] = [
+            ("sv_gravity", s.gravity),
+            ("sv_stopspeed", s.stopspeed),
+            ("sv_maxspeed", mv.maxspeed),
+            ("sv_spectatormaxspeed", mv.spectatormaxspeed),
+            ("sv_accelerate", mv.accelerate),
+            ("sv_airaccelerate", mv.airaccelerate),
+            ("sv_wateraccelerate", mv.wateraccelerate),
+            ("sv_friction", s.friction),
+            ("edgefriction", mv.edgefriction),
+            ("sv_waterfriction", mv.waterfriction),
+            ("sv_bounce", mv.bounce),
+            ("sv_stepsize", mv.stepsize),
+            ("sv_maxvelocity", s.maxvelocity),
+            ("sv_zmax", mv.zmax),
+            ("sv_wateramp", mv.wave_height),
+            ("mp_footsteps", if mv.footsteps { 1.0 } else { 0.0 }),
+            ("sv_rollangle", mv.rollangle),
+            ("sv_rollspeed", mv.rollspeed),
+            ("sv_novis", if s.novis { 1.0 } else { 0.0 }),
+        ];
+        c.register("sv_novis", "0", 0);
+        for (name, v) in pairs {
+            c.set_exact(name, v);
+        }
+        c.movevars_changed = true;
+        c
+    }
+
+    /// Sets a value exactly (the string is derived from it).
+    pub fn set_exact(&mut self, name: &str, v: f32) {
+        if let Some(var) = self.vars.iter_mut().find(|x| x.name == name) {
+            var.string = format!("{v}");
+            var.value = v;
+            if var.flags & FCVAR_MOVEVARS != 0 {
+                self.movevars_changed = true;
+            }
+        }
+    }
+
+    pub fn find(&self, name: &str) -> Option<&Cvar> {
+        self.vars.iter().find(|v| v.name == name)
+    }
+
+    /// `Cvar_Get` / `pfnCvar_RegisterServerVariable`: an existing name keeps its value (and gains the flags).
+    pub fn register(&mut self, name: &str, default: &str, flags: i32) {
+        if let Some(v) = self.vars.iter_mut().find(|v| v.name == name) {
+            v.flags |= flags;
+            return;
+        }
+        self.vars.push(Cvar { name: name.to_owned(), string: default.to_owned(), value: q_atof(default.as_bytes()), flags });
+    }
+
+    /// `Cvar_Set`/`Cvar_DirectSet`: an unknown name is ignored, as `Cvar_Set` refuses it on a dedicated server.
+    pub fn set(&mut self, name: &str, value: &str) {
+        let Some(v) = self.vars.iter_mut().find(|v| v.name == name) else { return };
+        if v.string == value {
+            return;
+        }
+        v.string = value.to_owned();
+        v.value = q_atof(value.as_bytes());
+        if v.flags & FCVAR_MOVEVARS != 0 {
+            self.movevars_changed = true;
+        }
+    }
+
+    pub fn float(&self, name: &str) -> f32 {
+        self.find(name).map_or(0.0, |v| v.value)
+    }
+
+    pub fn string(&self, name: &str) -> String {
+        self.find(name).map(|v| v.string.clone()).unwrap_or_default()
+    }
+
+    /// `svs.serverinfo` on a dedicated server: the `FCVAR_USERINFO` variables (none of the engine's).
+    pub fn serverinfo(&self) -> String {
+        let mut s = String::new();
+        for v in self.vars.iter().filter(|v| v.flags & FCVAR_USERINFO != 0) {
+            s.push('\\');
+            s.push_str(&v.name);
+            s.push('\\');
+            s.push_str(&v.string);
+        }
+        s
+    }
+}
+
+/// A float as the engine formats it for `Cvar_SetValue` (`%g`-like: no trailing zeros, at most 6 significant
+/// digits), so a value set as a float reads back as the same string the C engine would hold.
+pub fn format_value(v: f32) -> String {
+    if v == v.trunc() && v.abs() < 1e9 {
+        return format!("{}", v as i64);
+    }
+    let s = format!("{v:.6}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_defaults_and_changes() {
+        let mut c = Cvars::engine();
+        assert_eq!(c.float("sv_gravity"), 800.0);
+        assert_eq!(c.string("sv_skyname"), "desert");
+        assert_eq!(c.float("sv_rollspeed"), 200.0);
+        c.movevars_changed = false;
+        c.set("sv_cheats", "1");
+        assert!(!c.movevars_changed, "not a movement variable");
+        c.set("sv_gravity", "600");
+        assert!(c.movevars_changed);
+        assert_eq!(c.float("sv_gravity"), 600.0);
+        c.set("no_such_cvar", "1");
+        assert_eq!(c.float("no_such_cvar"), 0.0);
+        c.register("mp_timelimit", "0", FCVAR_SERVER);
+        c.register("mp_timelimit", "20", 0);
+        assert_eq!(c.string("mp_timelimit"), "0", "registering again keeps the value");
+        assert_eq!(c.serverinfo(), "");
+        assert_eq!(format_value(900.0), "900");
+        assert_eq!(format_value(0.5), "0.5");
+    }
+}

@@ -14,6 +14,67 @@ use crate::Engine;
 pub trait Resources {
     /// The file's bytes, by game path (`models/player.mdl`), or `None` when it is missing.
     fn load(&self, path: &str) -> Option<Vec<u8>>;
+    /// The file's size (`FS_FileSize`), for the resource list. The default loads it; a directory host overrides it.
+    fn size(&self, path: &str) -> Option<u64> {
+        self.load(path).map(|b| b.len() as u64)
+    }
+    /// A description of where the files come from, for messages (no absolute paths in reports).
+    fn describe(&self) -> String {
+        "resources".into()
+    }
+}
+
+/// Why a game data root was refused (S4 task 5c: a wrong root once cost 50 unexplained texture-type differences,
+/// because `sound/materials.txt` was not found and every texture became concrete).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GameDataError {
+    /// A file every Counter-Strike server needs is missing; `hint` says what the root probably is instead.
+    Missing { file: &'static str, hint: &'static str },
+    /// `sound/materials.txt` exists but holds no texture type line.
+    EmptyMaterials,
+}
+
+impl core::fmt::Display for GameDataError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            GameDataError::Missing { file, hint } => write!(f, "game data root: {file} not found ({hint})"),
+            GameDataError::EmptyMaterials => write!(f, "game data root: sound/materials.txt has no texture types"),
+        }
+    }
+}
+
+impl std::error::Error for GameDataError {}
+
+/// Checks that `r` is a Counter-Strike game data root as the engine expects it: game paths resolve from the game
+/// folder (`cstrike`) with the base game (`valve`) behind it, so `sound/materials.txt` (the movement code's texture
+/// types), `delta.lst` (the network field tables) and `models/player.mdl` all load. Returns the materials file.
+pub fn validate_game_data(r: &dyn Resources) -> Result<Vec<u8>, GameDataError> {
+    const HINT: &str = "the root must be the folder that holds cstrike/ and valve/, searched as cstrike then valve";
+    let materials = r.load("sound/materials.txt").ok_or(GameDataError::Missing { file: "sound/materials.txt", hint: HINT })?;
+    // A texture type line is a letter and a name (`PM_InitTextureTypes`): at least one must be there.
+    let has_type = materials.split(|&b| b == b'\n').any(|l| {
+        let l = l.trim_ascii();
+        l.len() > 2 && l[0].is_ascii_alphabetic() && l[1].is_ascii_whitespace()
+    });
+    if !has_type {
+        return Err(GameDataError::EmptyMaterials);
+    }
+    r.load("delta.lst").ok_or(GameDataError::Missing { file: "delta.lst", hint: HINT })?;
+    r.size("models/player.mdl").ok_or(GameDataError::Missing { file: "models/player.mdl", hint: HINT })?;
+    Ok(materials)
+}
+
+/// The lump names of a WAD2/WAD3 directory, lowercased (empty for anything else). The header is the magic, the
+/// lump count and the directory offset; each 32-byte entry ends with a 16-byte name.
+pub(crate) fn wad_lump_names(data: &[u8]) -> Vec<String> {
+    let u32_at = |o: usize| data.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let Some(magic) = data.get(0..4) else { return Vec::new() };
+    if magic != b"WAD3" && magic != b"WAD2" {
+        return Vec::new();
+    }
+    let (Some(count), Some(dir)) = (u32_at(4), u32_at(8)) else { return Vec::new() };
+    let Some(table) = count.checked_mul(32).and_then(|n| n.checked_add(dir)).and_then(|end| data.get(dir..end)) else { return Vec::new() };
+    table.chunks_exact(32).map(|e| String::from_utf8_lossy(csrs_text::cstr(&e[16..32])).to_ascii_lowercase()).collect()
 }
 
 /// No files at all.
@@ -35,6 +96,9 @@ pub struct MemResources {
 impl Resources for MemResources {
     fn load(&self, path: &str) -> Option<Vec<u8>> {
         self.files.iter().find(|(k, _)| k.eq_ignore_ascii_case(path)).map(|(_, v)| v.clone())
+    }
+    fn describe(&self) -> String {
+        format!("{} files in memory", self.files.len())
     }
 }
 
@@ -62,4 +126,34 @@ pub(crate) fn load_model<S: EntityStore>(e: &mut Engine<S>, path: &str) -> Optio
         return Some(ModelRef::Studio(StudioRef { id: (w.studio.models.len() - 1) as u32, flags }));
     }
     Some(ModelRef::Other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn game_data_validation() {
+        let mut m = MemResources::default();
+        assert!(matches!(validate_game_data(&m), Err(GameDataError::Missing { file: "sound/materials.txt", .. })));
+        m.files.insert("sound/materials.txt".into(), b"// comment only\n".to_vec());
+        assert_eq!(validate_game_data(&m), Err(GameDataError::EmptyMaterials));
+        m.files.insert("sound/materials.txt".into(), b"// types\nM metal1\nC concrete\n".to_vec());
+        assert!(matches!(validate_game_data(&m), Err(GameDataError::Missing { file: "delta.lst", .. })));
+        m.files.insert("delta.lst".into(), b"x".to_vec());
+        m.files.insert("models/player.mdl".into(), b"IDST".to_vec());
+        assert!(validate_game_data(&m).is_ok());
+    }
+
+    #[test]
+    fn wad_names() {
+        let mut d = b"WAD3".to_vec();
+        d.extend_from_slice(&1u32.to_le_bytes());
+        d.extend_from_slice(&12u32.to_le_bytes());
+        let mut e = [0u8; 32];
+        e[16..21].copy_from_slice(b"CRATE");
+        d.extend_from_slice(&e);
+        assert_eq!(wad_lump_names(&d), vec!["crate".to_owned()]);
+        assert!(wad_lump_names(b"WAD3").is_empty());
+    }
 }

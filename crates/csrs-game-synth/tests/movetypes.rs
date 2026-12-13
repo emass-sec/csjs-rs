@@ -12,7 +12,7 @@ mod common;
 
 use common::{engine, map, FnGame};
 use csrs_bsp::testkit::Builder;
-use csrs_game::{Context, EntFlags, EntityId, MoveType, Record, Solid};
+use csrs_game::{Context, EntFlags, EntityId, MoveType, Record, Solid, Query};
 
 /// The testkit floor with hull 1 expanded as a compiler would: the floor plane moved up by the standing hull's 36.
 fn step_map() -> Vec<u8> {

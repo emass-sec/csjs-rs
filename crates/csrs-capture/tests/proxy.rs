@@ -72,8 +72,12 @@ fn forwards_unchanged_and_records_both_directions() {
     std::fs::remove_dir_all(&dir).unwrap();
     let kinds: Vec<(Kind, Dir)> = recs.iter().map(|r| (r.kind, r.dir)).collect();
     assert_eq!(kinds[0], (Kind::Open, Dir::ToServer));
-    let bin: Vec<(Dir, &[u8])> = recs.iter().filter(|r| r.kind == Kind::Binary).map(|r| (r.dir, &r.data[..])).collect();
-    assert_eq!(bin, vec![(Dir::ToServer, &datagram[..]), (Dir::ToClient, &reply[..])]);
+    // Each direction is pumped by its own thread, which forwards a read before it records it: the order between
+    // the two directions in the file is not fixed (the reply can be recorded first; seen once in S4 task 5c), only
+    // the order within each.
+    let bin = |d: Dir| -> Vec<&[u8]> { recs.iter().filter(|r| r.kind == Kind::Binary && r.dir == d).map(|r| &r.data[..]).collect() };
+    assert_eq!(bin(Dir::ToServer), vec![&datagram[..]]);
+    assert_eq!(bin(Dir::ToClient), vec![&reply[..]]);
     assert_eq!(recs.iter().filter(|r| r.kind == Kind::Http).count(), 2);
     assert_eq!(recs.iter().filter(|r| r.kind == Kind::Close).count(), 2);
     assert!(recs.iter().all(|r| r.conn == 1));

@@ -12,4 +12,5 @@
 pub mod format;
 pub mod proxy;
 pub mod summary;
-pub mod ws;
+/// The frame parser, now in `csrs-ws` (shared with the S4 host).
+pub use csrs_ws::parse as ws;

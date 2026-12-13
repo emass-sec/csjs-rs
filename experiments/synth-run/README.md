@@ -18,11 +18,16 @@ GAME_DATA=<your game-data directory> experiments/synth-run/run.sh       # TICKS=
 ```
 Output in `out/{x86_64,i686,wasm32}.tsv` (gitignored): tick hashes and a summary of counts, nothing from the map.
 
-**Result (2026-12-11, 3000 ticks, seed 7)** [verified, ran]:
+**Result (2026-12-12, 3000 ticks, seed 7, after S4 task 5c)** [verified, ran]:
 - i686: equal to x86_64 (3001 tick hashes); wasm32: equal to x86_64 (3001 tick hashes).
-- Summary (identical on all three): 167 entities at the end; 211 spawned, 51 removed during `Spawn`; 61 thinks;
-  18,072 touches; 34 door moves, 0 blocked; 2 engine frees notified; child born in frame 1/1; 0 movement errors;
-  0 stale handles resolved; 0 world errors; 59 sounds.
+- Summary (identical on all three): 170 entities at the end; 211 spawned, 51 removed during `Spawn`; 61 thinks;
+  17,900 touches; 34 door moves, 0 blocked; 2 engine frees notified; children born 0 in the same frame and 2 in the
+  next, 0 order violations; 0 movement errors; 0 stale handles resolved; 0 world errors; 59 sounds.
+- Changed from the task 5b result (167 entities, 18,072 touches, children 1/1) by task 5c part 6, which added the
+  STEP, PUSHSTEP and COMPOUND entities to the script but left this README behind: the committed part 7 code gives
+  the counts above, with the same `player_bits`. Parts 8-12 change no count and not `player_bits`, also checked
+  with the new models removed and with the movement-trace fix reverted. They do change the per-tick hashes,
+  most likely because the hashed record gained network fields (5c-8) [inferred, not traced field by field].
 
 **Limits.** One map and one script; the synthetic game is a test game, not CS rules. Equality across targets shows
 determinism of this code, not agreement with the C engine; that is checked separately (the C call-log shape

@@ -35,6 +35,7 @@
 #![forbid(unsafe_code)]
 pub mod clc;
 pub mod client;
+pub mod md5;
 pub mod server;
 pub mod svc;
 pub mod user;

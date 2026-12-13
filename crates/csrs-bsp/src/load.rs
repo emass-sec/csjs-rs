@@ -185,7 +185,7 @@ fn load_textures(raw: &Raw, warnings: &mut Vec<String>) -> Result<Vec<Texture>, 
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
         let ofs = i32_at(lump, 4 + 4 * i);
-        let blank = Texture { name: [0; 16], width: 0, height: 0, anim_total: 0, anim_min: 0, anim_max: 0, anim_next: None, alternate_anims: None };
+        let blank = Texture { name: [0; 16], width: 0, height: 0, anim_total: 0, anim_min: 0, anim_max: 0, anim_next: None, alternate_anims: None, external: false };
         if ofs == -1 {
             // No data: `Mod_CreateDefaultTexture` (`:722-740`); a dedicated server leaves the size at zero.
             out.push(Texture { name: texture_name(b"*default"), ..blank });
@@ -193,7 +193,7 @@ fn load_textures(raw: &Raw, warnings: &mut Vec<String>) -> Result<Vec<Texture>, 
         }
         let mip = usize::try_from(ofs).ok().and_then(|o| lump.get(o..o.checked_add(40)?)).ok_or_else(|| oor(format!("texture {i} header outside the lump")))?;
         let name = if mip[0] == 0 { texture_name(format!("miptex_{i}").as_bytes()) } else { texture_name(&mip[..16]) };
-        out.push(Texture { name, width: u32_at(mip, 16), height: u32_at(mip, 20), ..blank });
+        out.push(Texture { name, width: u32_at(mip, 16), height: u32_at(mip, 20), external: u32_at(mip, 24) == 0, ..blank });
     }
     sequence_animations(&mut out, warnings);
     Ok(out)

@@ -1,8 +1,39 @@
 # STATUS (resume point)
 
-Updated: 2026-12-11, session 20 (task 5c in progress: parts 1-7 done). **S4 in progress on `stage/s4` (D20, D21). S3
-accepted and closed; `stage/s3` merged into `main` (fast-forward, `13ef58e`).** S1 and S2 were closed and merged earlier
-(D18). Nothing pushed.
+Updated: 2026-12-12, session 21 (**task 5c done, waiting for review before task 6**). **S4 in progress on `stage/s4`
+(D20, D21). S3 accepted and closed; `stage/s3` merged into `main` (fast-forward, `13ef58e`).** S1 and S2 were closed
+and merged earlier (D18). Nothing pushed.
+
+Session 21, S4 task 5c parts 8-14 (you accepted parts 1-7, approved the scheduler correction and the stale-parent
+deviation, kept the RNG and move-type limitations open, and asked for the sign-on, snapshots and a browser join
+without ReGameDLL; details in `docs/s4-results.md` 5c-8 to 5c-14):
+- **Sign-on payload** (`cvar.rs`, `info.rs`, `msg.rs`, `signon.rs`, `consistency.rs`): delta descriptions, movevars,
+  user messages, light styles, resource list with generic files and consistency, baselines, voice init, view.
+  `signon_compare` against the C captures with a mimic game: 17 differences at first, **0** on both now. `ClientConnect`
+  moved to `new`, as in C.
+- **Snapshots** (`snapshot.rs`, `wire.rs`): a 64-frame ring per client, delta against the acknowledged frame or a full
+  frame when it is out of date, client data and `fixangle`, packet entities through S3's writers, reliable data
+  drained in write order, rate limiting and `cl_updaterate`. Authoritative state stays in records; native network
+  values are full precision; only `csrs-delta` quantizes.
+- **Hosts outside the core**: `csrs-ws` (RFC 6455, SHA-1, base64, no outside crates), `csrs-host` (`csrs-server`,
+  directory files with **game-data root and `materials.txt` validation**, also in `pm_adapter_replay`), `csrs-probe`
+  (a headless client from S3's client code).
+- **Browser**: the unmodified client joins the synthetic game on `de_dust2`, plays at 9.5 s, gets 518 delta frames
+  that decode strictly, and walks about 2,100 units by console commands (`e2e/s4/browser.sh`, demo8).
+- **Found on the way**:
+  - the synthetic game lacked light styles, `fixangle` and most of the movement sounds (fixed);
+  - key holds are unreliable in headless Chromium (the walk uses console commands);
+  - **a movement-trace bug from task 4 part 2**: box-only physents were skipped by `PM_PlayerTrace`, contrary to
+    `pm_trace.c:396-401`, so the player stuck in the synthetic crate. Fixed, with a regression test (`dust2_walk`)
+    that fails without the fix. The 4e item 18 claim is withdrawn. `world_parity` (483,034) and the movement corpus
+    (21,346; 21,337 chained) are unchanged.
+- **Checks**: workspace 373 passed, 1 ignored; i686 225 passed (touched crates); wasm32 builds (14 crates);
+  synth-run equal on three targets; Clippy clean (host, i686, fuzz, experiment); fuzz `net_server` 28,500 runs in 682 s, clean;
+  hygiene clean (the rule now allows the RFC 5737 documentation addresses). A flaky S3 proxy test was fixed.
+- **Waiting on you:** review of 5c, then task 6 (ReGameDLL through `csrs-gamedll`). Open items are in 5c-14.
+- **Machine state:** `private/s4/net/` (browser runs, captures), `private/s4/fuzz-net-server-final.log`; the WSL VM
+  restarted once during an uncapped four-fork fuzz run. Heavy jobs now run one at a time with a memory cap
+  (`FUZZ_MEM`). No containers left running.
 
 Session 20, S4 task 5c (you accepted 5b, approved `csrs-pmove-world` and the split of native engine code from the C
 ABI, accepted the Miri fixes and asked to keep the failing case as a regression test, and asked for the engine core):
@@ -108,7 +139,8 @@ Session 17, S4 task 4 part 2 (studio hitboxes; task 4 is done):
 - **Found:**
   - the shield rule drops the last of CS's 21 player hitboxes for every player without a shield (20 hulls), measured;
   - the sphere test is skipped for slide boxes, and its "radius squared" is a sum of maxima;
-  - a part 1 bug the oracle could not see (a physent without any model must be skipped by `PM_PlayerTrace`), fixed;
+  - ~~a part 1 bug the oracle could not see (a physent without any model must be skipped by `PM_PlayerTrace`), fixed~~
+    (withdrawn in session 21: a misreading; C traces it as a box, see `s4-results.md` 5c-12);
   - four more engine defects (4f, 5-8).
 - **Checks:** 37 crate tests (11 new on a synthetic studio model, 4 new unit tests); fuzz target extended (studio models, bones, clients,
   movement queries); native and wasm32 equal on all 150 maps with studio entities (21,453 hitgroup answers); workspace

@@ -79,6 +79,9 @@ dependencies = [
 [[package]]
 name = "csrs-capture"
 version = "0.1.0"
+dependencies = [
+ "csrs-ws",
+]
 
 [[package]]
 name = "csrs-delta"
@@ -124,6 +127,7 @@ dependencies = [
  "csrs-netchan",
  "csrs-pmove",
  "csrs-pmove-world",
+ "csrs-probe",
  "csrs-signon",
 ]
 
@@ -133,6 +137,24 @@ version = "0.1.0"
 dependencies = [
  "csrs-abi",
  "csrs-pmove",
+]
+
+[[package]]
+name = "csrs-host"
+version = "0.1.0"
+dependencies = [
+ "csrs-bitio",
+ "csrs-capture",
+ "csrs-delta",
+ "csrs-engine",
+ "csrs-game",
+ "csrs-game-synth",
+ "csrs-msg",
+ "csrs-netchan",
+ "csrs-probe",
+ "csrs-signon",
+ "csrs-text",
+ "csrs-ws",
 ]
 
 [[package]]
@@ -188,6 +210,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "csrs-probe"
+version = "0.1.0"
+dependencies = [
+ "csrs-bitio",
+ "csrs-delta",
+ "csrs-msg",
+ "csrs-netchan",
+ "csrs-signon",
+]
+
+[[package]]
 name = "csrs-signon"
 version = "0.1.0"
 dependencies = [
@@ -233,6 +266,10 @@ dependencies = [
  "csrs-bsp",
  "csrs-math",
 ]
+
+[[package]]
+name = "csrs-ws"
+version = "0.1.0"
 
 [[package]]
 name = "digest"

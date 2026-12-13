@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 
 use csrs_engine::{Cx, Engine, Settings};
-use csrs_game::{ClientId, Context, EntityId, EntityStore, Game, NativeRecord, NativeStore, PlayerMoveState, Record, Spawned, UserCmd};
+use csrs_game::{ClientId, EntityId, EntityStore, Game, NativeRecord, Query, NativeStore, PlayerMoveState, Record, Spawned, UserCmd};
 
 /// `csrs_bsp::testkit::Builder::minimal` (a 128-unit floor at z = 0 and one inline model `*1`) with `lump` as its
 /// entity text.

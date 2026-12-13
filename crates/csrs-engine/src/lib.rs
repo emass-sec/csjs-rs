@@ -11,8 +11,10 @@
 //!   touches, `Blocked`, `FL_KILLME`, and trigger touches through the area tree;
 //! - **player commands** (`SV_RunCmd`, `sv_pmove.c:878-1003`) with the physent lists gathered from the area tree.
 //!
-//! What it does not have yet (5c): the scheduler and transport, client sign-on, PVS/PAS, network frames, cvars,
-//! `FOLLOW`/`STEP`/`COMPOUND` physics. A frame is advanced by the host calling [`Engine::frame`].
+//! Task 5c added the scheduler and transport ([`time`], [`net`]), PVS/PAS, every move type, and the network side:
+//! cvars ([`cvar`]), user messages and their routing ([`msg`]), the sign-on payloads (`signon`), per-client
+//! snapshots (`snapshot`) and the boundary between the game's network values and the protocol's byte images
+//! (`wire`). A frame is advanced by the host calling [`Engine::frame`] or, with a network, [`net::NetServer::frame`].
 //!
 //! Rules it keeps: no `unsafe`, no C ABI (D21: no dependency on `csrs-abi`), no OS, no globals; the game is a
 //! separate value passed into each call, never stored; an event is never called while another runs (checked in
@@ -21,12 +23,19 @@
 
 mod cx;
 pub mod client;
+pub mod consistency;
+pub mod cvar;
 mod hash;
+pub mod info;
 mod lump;
+pub mod msg;
 mod phys;
 pub mod pmove;
 mod resources;
+pub mod signon;
+pub mod snapshot;
 mod view;
+pub mod wire;
 
 pub mod log;
 pub mod net;
@@ -37,9 +46,9 @@ use csrs_game::{ClientId, EntFlags, EntityId, EntityStore, Game, ModelIndex, Mov
 use csrs_world::studio::{Bones, NoBones};
 use csrs_world::{Map, ModelRef, PlayerHulls, SvWorld};
 
-pub use cx::Cx;
+pub use cx::{Cx, NetCx};
 pub use hash::Fnv;
-pub use resources::{MemResources, NoResources, Resources};
+pub use resources::{validate_game_data, GameDataError, MemResources, NoResources, Resources};
 pub use view::StoreView;
 
 /// `EF_MUZZLEFLASH` and `EF_NOINTERP` (`common/const.h:109,113`).
@@ -69,13 +78,22 @@ pub struct Settings {
     pub features: csrs_world::consts::Features,
     /// `sv_novis` (`sv_main.c`): every fat set is full.
     pub novis: bool,
+    /// `GI->gamefolder`, sent in `svc_serverdata`.
+    pub game_folder: String,
+    /// `host.features` as sent in `svc_serverdata` and `movevars_t`: Counter-Strike gets
+    /// `ENGINE_STEP_POSHISTORY_LERP` (bit 31) alone (`host.c:410-411`, `enginefeatures.h:31`).
+    pub host_features: u32,
+    /// `Q_buildnum()` for the sign-on banner (`svc_print`), which the client only prints.
+    pub build_number: i32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             max_clients: 32,
-            max_edicts: 1365,
+            // `DEFAULT_MAX_EDICTS` (`common/defaults.h:184-186`), used when the game's `gameinfo.txt`/`liblist.gam`
+            // names no limit; a host reads those files (`csrs_host::files::game_info`).
+            max_edicts: 1200,
             frame_time: 0.01,
             sv_fps: 0.0,
             gravity: 800.0,
@@ -101,10 +119,13 @@ impl Default for Settings {
                 wave_height: 0.0,
                 footsteps: true,
                 rollangle: 0.0,
-                rollspeed: 0.0,
+                rollspeed: 200.0,
             },
             features: csrs_world::consts::Features::default(),
             novis: false,
+            game_folder: "cstrike".into(),
+            host_features: 1 << 31,
+            build_number: 0,
         }
     }
 }
@@ -143,6 +164,8 @@ pub struct Client {
     pub packet_loss: u8,
     /// `cmdtime`, `connecttime`, `ignorecmdtime`: the speed-hack window, on host time.
     pub cmd_clock: client::CmdClock,
+    /// The network side: userinfo, rates, buffers, the frame ring (S4 task 5c).
+    pub net: signon::ClientNet,
 }
 
 /// A sound a game or the movement code started, kept for the network frame (5c) and for tests.
@@ -242,6 +265,43 @@ pub struct Engine<S: EntityStore> {
     pub(crate) resources: Box<dyn Resources>,
     /// Studio models the host built in memory, found by name at precache (tests).
     pub(crate) preloaded: Vec<(String, csrs_world::studio::StudioModel)>,
+    // ---- the network side (S4 task 5c) ----
+    pub(crate) cvars: cvar::Cvars,
+    /// The delta tables (`delta.lst`) and the game's custom encoders; without tables the engine sends nothing.
+    pub(crate) tables: Option<csrs_delta::table::Tables>,
+    pub(crate) encoder: Box<dyn csrs_delta::encoders::Encoder>,
+    /// `sv.model_precache_flags`, parallel to `models`.
+    pub(crate) model_flags: Vec<u8>,
+    /// `sv.event_precache` and `sv.files_precache`; index 0 is empty.
+    pub(crate) events: Vec<String>,
+    pub(crate) generic: Vec<String>,
+    /// The worldspawn's WADs that exist, with how many of the map's external textures each provides.
+    pub(crate) wad_usage: Vec<(String, u32)>,
+    pub(crate) user_msgs: Vec<msg::UserMsg>,
+    pub(crate) light_styles: Vec<msg::LightStyle>,
+    /// `sv.signon`, `sv.reliable_datagram`, `sv.datagram`.
+    pub(crate) signon: csrs_bitio::BitWriter,
+    pub(crate) reliable_datagram: csrs_bitio::BitWriter,
+    pub(crate) datagram: csrs_bitio::BitWriter,
+    /// `svgame.movevars` and `svgame.oldmovevars` as `movevars_t` images.
+    pub(crate) movevars_wire: Vec<u8>,
+    pub(crate) old_movevars: Vec<u8>,
+    /// `svs.baselines` (per slot), `sv.instanced`, `sv.last_valid_baseline`.
+    pub(crate) baselines: Vec<Option<Vec<u8>>>,
+    pub(crate) instanced: Vec<(Vec<u8>, Vec<u8>)>,
+    pub(crate) last_valid_baseline: i32,
+    /// `sv.resources` as sent at `sendres`.
+    pub(crate) resource_list: Vec<csrs_msg::svc::Resource>,
+    /// The game's `ForceUnmodified` files, and per resource whether it is checked and its MD5 (`sv.consistency_list`,
+    /// `RES_CHECKFILE`, `rgucMD5_hash`).
+    pub(crate) consistency_list: Vec<consistency::Consistency>,
+    pub(crate) resource_checked: Vec<bool>,
+    pub(crate) resource_md5: Vec<[u8; 16]>,
+    pub(crate) num_consistency: usize,
+    /// `svs.next_client_entities`.
+    pub(crate) next_client_entities: u64,
+    /// `g_userid`.
+    pub(crate) next_userid: i32,
 }
 
 impl<S: EntityStore> core::fmt::Debug for Engine<S> {
@@ -284,6 +344,7 @@ impl<S: EntityStore> Engine<S> {
         let mut strings = Strings::default();
         strings.clear();
         let clients = vec![Client::default(); usize::from(settings.max_clients)];
+        let cvars = cvar::Cvars::from_settings(&settings);
         Engine {
             store,
             slots: Vec::new(),
@@ -326,7 +387,140 @@ impl<S: EntityStore> Engine<S> {
             materials: None,
             resources: Box::new(NoResources),
             preloaded: Vec::new(),
+            cvars,
+            tables: None,
+            encoder: Box::new(csrs_delta::encoders::NoEncoder),
+            model_flags: vec![0],
+            events: vec![String::new()],
+            generic: vec![String::new()],
+            wad_usage: Vec::new(),
+            user_msgs: Vec::new(),
+            light_styles: vec![msg::LightStyle::default(); msg::MAX_LIGHTSTYLES],
+            signon: msg::buffer(msg::MAX_INIT_MSG),
+            reliable_datagram: msg::buffer(msg::MAX_DATAGRAM),
+            datagram: msg::buffer(msg::MAX_DATAGRAM),
+            movevars_wire: vec![0; csrs_delta::layout::layout(csrs_delta::layout::StructId::MoveVars).size],
+            old_movevars: vec![0; csrs_delta::layout::layout(csrs_delta::layout::StructId::MoveVars).size],
+            baselines: Vec::new(),
+            instanced: Vec::new(),
+            last_valid_baseline: 0,
+            resource_list: Vec::new(),
+            consistency_list: Vec::new(),
+            resource_checked: Vec::new(),
+            resource_md5: Vec::new(),
+            num_consistency: 0,
+            next_client_entities: 0,
+            next_userid: 1,
         }
+    }
+
+    /// The delta tables from the game's `delta.lst` and its custom encoders (`DELTA_ADDENCODER`): what the engine
+    /// encodes every network structure with. Without them the engine runs but sends nothing.
+    pub fn set_delta(&mut self, tables: csrs_delta::table::Tables, encoder: Box<dyn csrs_delta::encoders::Encoder>) {
+        self.tables = Some(tables);
+        self.encoder = encoder;
+    }
+    pub fn delta_tables(&self) -> Option<&csrs_delta::table::Tables> {
+        self.tables.as_ref()
+    }
+    pub fn cvars(&self) -> &cvar::Cvars {
+        &self.cvars
+    }
+    /// Sets a cvar as the console would (`Cvar_Set`); a movement variable reaches the clients at the next frame.
+    pub fn set_cvar(&mut self, name: &str, value: &str) {
+        self.cvars.set(name, value);
+        self.apply_physics_cvars();
+    }
+    pub fn resource_list(&self) -> &[csrs_msg::svc::Resource] {
+        &self.resource_list
+    }
+    pub fn user_messages(&self) -> &[msg::UserMsg] {
+        &self.user_msgs
+    }
+    pub fn light_styles(&self) -> &[msg::LightStyle] {
+        &self.light_styles
+    }
+    /// The sign-on buffer's bits (`sv.signon`): `MSG_INIT` messages, the voice codec and the baselines.
+    pub fn signon(&self) -> &csrs_bitio::BitWriter {
+        &self.signon
+    }
+    pub fn events(&self) -> &[String] {
+        &self.events
+    }
+    pub fn generic_files(&self) -> &[String] {
+        &self.generic
+    }
+    /// `svgame.movevars` as the clients are sent it.
+    pub fn movevars_image(&self) -> &[u8] {
+        &self.movevars_wire
+    }
+
+    /// The physics reads `sv_gravity`, `sv_stopspeed`, `sv_friction` and `sv_maxvelocity` live (`sv_phys.c`), so a
+    /// change takes effect at once; `movevars_t` (what player movement reads) is refreshed at frame start.
+    pub(crate) fn apply_physics_cvars(&mut self) {
+        self.settings.gravity = self.cvars.float("sv_gravity");
+        self.settings.stopspeed = self.cvars.float("sv_stopspeed");
+        self.settings.friction = self.cvars.float("sv_friction");
+        self.settings.maxvelocity = self.cvars.float("sv_maxvelocity");
+    }
+
+    /// `SV_UpdateMovevars(true)`'s copy (`sv_main.c:187-232`): `movevars_t` from the cvars, `sv_zmax` clamped to
+    /// `[256, 2^24]` first.
+    pub(crate) fn refresh_movevars(&mut self) {
+        let z = self.cvars.float("sv_zmax");
+        if z < 256.0 {
+            self.cvars.set("sv_zmax", "256");
+        } else if z > 16_777_216.0 {
+            self.cvars.set("sv_zmax", "16777216");
+        }
+        let f = |n: &str| self.cvars.float(n);
+        let mv = MoveVars {
+            gravity: f("sv_gravity"),
+            stopspeed: f("sv_stopspeed"),
+            maxspeed: f("sv_maxspeed"),
+            spectatormaxspeed: f("sv_spectatormaxspeed"),
+            accelerate: f("sv_accelerate"),
+            airaccelerate: f("sv_airaccelerate"),
+            wateraccelerate: f("sv_wateraccelerate"),
+            friction: f("sv_friction"),
+            edgefriction: f("edgefriction"),
+            waterfriction: f("sv_waterfriction"),
+            entgravity: 1.0,
+            bounce: f("sv_bounce"),
+            stepsize: f("sv_stepsize"),
+            maxvelocity: f("sv_maxvelocity"),
+            zmax: f("sv_zmax"),
+            wave_height: f("sv_wateramp"),
+            footsteps: f("mp_footsteps") != 0.0,
+            rollangle: f("sv_rollangle"),
+            rollspeed: f("sv_rollspeed"),
+        };
+        let wire = wire::WireMoveVars {
+            mv,
+            skyname: self.cvars.string("sv_skyname"),
+            skycolor: [f("sv_skycolor_r"), f("sv_skycolor_g"), f("sv_skycolor_b")],
+            skyvec: [f("sv_skyvec_x"), f("sv_skyvec_y"), f("sv_skyvec_z")],
+            wateralpha: f("sv_wateralpha"),
+            features: self.settings.host_features as i32,
+        };
+        self.settings.movevars = mv;
+        self.movevars_wire = wire::movevars_image(&wire);
+    }
+
+    /// `SV_UpdateMovevars(false)`, once per frame after the packets: when a movement variable changed, the
+    /// difference from what the clients were last sent goes into the shared reliable buffer.
+    pub(crate) fn update_movevars(&mut self) {
+        if self.state == State::Dead || !self.cvars.movevars_changed {
+            return;
+        }
+        self.refresh_movevars();
+        if let Some(t) = self.tables.as_ref() {
+            let wrote = csrs_delta::codec::write_movevars(&mut self.reliable_datagram, t, self.encoder.as_mut(), &self.old_movevars, &self.movevars_wire).unwrap_or(false);
+            if wrote {
+                self.old_movevars = self.movevars_wire.clone();
+            }
+        }
+        self.cvars.movevars_changed = false;
     }
 
     // ---- read access for hosts and tests ----
@@ -376,6 +570,15 @@ impl<S: EntityStore> Engine<S> {
     pub fn sounds(&self) -> &[String] {
         &self.sounds
     }
+    /// The engine's messages so far, taken (a long-running host drains them each frame; tests read
+    /// [`Engine::messages`]).
+    pub fn take_messages(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.messages)
+    }
+    /// The sounds started so far, taken (each was also multicast to the clients when it started).
+    pub fn take_sound_events(&mut self) -> Vec<SoundEvent> {
+        std::mem::take(&mut self.sound_out)
+    }
     pub fn messages(&self) -> &[String] {
         &self.messages
     }
@@ -399,9 +602,15 @@ impl<S: EntityStore> Engine<S> {
     pub fn set_bones(&mut self, b: Box<dyn Bones>) {
         self.bones = b;
     }
-    /// Where the engine's files come from. `sound/materials.txt` (the movement code's texture types) is read here.
+    /// Where the engine's files come from. `sound/materials.txt` (the movement code's texture types) is read here;
+    /// when it is missing, player movement treats every texture as concrete, which changes footstep sounds and the
+    /// texture type the game sees, so it is reported in [`Engine::messages`]. A host that wants to refuse such a
+    /// root checks it first with [`validate_game_data`].
     pub fn set_resources(&mut self, r: Box<dyn Resources>) {
         self.materials = r.load("sound/materials.txt");
+        if self.materials.is_none() {
+            self.messages.push("game data: sound/materials.txt is missing; every texture is concrete to player movement".into());
+        }
         self.resources = r;
     }
     /// A studio model built in memory, used when a game precaches `name` (tests, synthetic models).
@@ -656,6 +865,28 @@ impl<S: EntityStore> Engine<S> {
             self.model_refs.push(Some(ModelRef::Brush(i)));
         }
         self.sounds = vec![String::new()];
+        // `memset( &sv, 0, sizeof( sv ))` (`SV_SpawnServer`): the per-map network tables start empty; the world and
+        // its inline models are fatal if missing (`sv_init.c:1026`, `:1042`). User messages belong to the game and
+        // survive the map (`svgame.msg`).
+        self.model_flags = vec![0; self.models.len()];
+        for f in self.model_flags.iter_mut().skip(1) {
+            *f = signon::RES_FATALIFMISSING as u8;
+        }
+        self.events = vec![String::new()];
+        self.generic = vec![String::new()];
+        self.light_styles = vec![msg::LightStyle::default(); msg::MAX_LIGHTSTYLES];
+        self.signon = msg::buffer(msg::MAX_INIT_MSG);
+        self.reliable_datagram = msg::buffer(msg::MAX_DATAGRAM);
+        self.datagram = msg::buffer(msg::MAX_DATAGRAM);
+        self.baselines = vec![None; self.settings.max_edicts];
+        self.resource_list.clear();
+        self.consistency_list.clear();
+        self.resource_checked.clear();
+        self.resource_md5.clear();
+        self.num_consistency = 0;
+        self.wad_usage = wad_usage(&lump, &self.world.as_ref().expect("world").map.bsp, self.resources.as_ref());
+        // `SV_UpdateMovevars( true )` (`sv_init.c:1064`).
+        self.refresh_movevars();
         // The world and the client slots.
         let nclients = usize::from(self.settings.max_clients);
         self.ensure_slots(nclients + 1);
@@ -702,13 +933,28 @@ impl<S: EntityStore> Engine<S> {
         let maxc = self.settings.max_clients;
         self.globals_time = self.time;
         self.event(game, "dll.ServerActivate", None, |g, cx| g.activate(cx, maxc));
+        self.create_generic_resources();
         let frames = if maxc <= 1 { 2 } else { 8 };
         self.frametime = 0.1;
         for _ in 0..frames {
             phys::physics(self, game);
         }
-        self.state = State::Active;
         self.deliver_freed(game);
+        // Baselines and the resource list (`SV_CreateBaseline`, `SV_CreateResourceList`), then every connected
+        // client restarts its delta and its connect timer, and the clients will be sent the movevars whole
+        // (`sv_init.c:600-645`).
+        self.create_baseline(game);
+        self.create_resource_list();
+        self.transfer_consistency_info();
+        let realtime = self.realtime;
+        for cl in &mut self.clients {
+            if matches!(cl.net.state, msg::NetState::Connected | msg::NetState::Spawned) {
+                cl.net.delta_sequence = -1;
+                cl.net.connection_started = realtime;
+            }
+        }
+        self.old_movevars = vec![0; self.movevars_wire.len()];
+        self.state = State::Active;
     }
 
     /// `SV_DeactivateServer` (`sv_init.c:686-718`): `ServerDeactivate`, then every slot freed (the world and the
@@ -775,6 +1021,7 @@ impl<S: EntityStore> Engine<S> {
             pmove::run_cmd(self, game, *c, cmd, *seed);
             self.deliver_freed(game);
         }
+        self.update_movevars();
         if !self.frame_simulate(game) {
             return;
         }
@@ -981,9 +1228,21 @@ impl<S: EntityStore> Engine<S> {
         cl.timebase = self.time;
         cl.cmd_clock = client::CmdClock { connecttime: self.realtime, ..client::CmdClock::default() };
         cl.lastcmd = csrs_game::UserCmd::default();
+        let name = cl.name.clone();
         self.init_edict(i);
+        let netname = self.strings.alloc(&name);
+        let r = self.rec_mut(i);
+        r.set_flags(EntFlags(0));
+        r.set_netname(netname);
+        r.set_colormap(i as i32);
         self.globals_time = self.time;
         self.event(game, "dll.ClientPutInServer", Some(i), |g, cx| g.client_put_in_server(cx, c));
+        // `pViewEntity = NULL`, then the userinfo and the movevars go out again at the next frame (they may have
+        // changed while the client connected).
+        let n = &mut self.clients[usize::from(c.0)].net;
+        n.view_entity = None;
+        n.resend_userinfo = true;
+        n.resend_movevars = true;
     }
 
     /// `SV_Begin_f` (`sv_client.c:2175-2193`): the command clock starts at host time, and this fork runs
@@ -1018,7 +1277,7 @@ impl<S: EntityStore> Engine<S> {
         let k = self.rng.random_long(0, ENTITY_WATER.len() as i32 - 1);
         if let Some(s) = ENTITY_WATER.get(k as usize) {
             let ent = self.id_of(i);
-            self.sound_out.push(SoundEvent { ent, channel: CHAN_BODY, sample: (*s).to_owned(), volume: 1.0, attenuation: 0.8, flags: 0, pitch: 100 });
+            self.start_sound(SoundEvent { ent, channel: CHAN_BODY, sample: (*s).to_owned(), volume: 1.0, attenuation: 0.8, flags: 0, pitch: 100 }, None);
         }
     }
 
@@ -1028,7 +1287,7 @@ impl<S: EntityStore> Engine<S> {
         let k = self.rng.random_long(0, list.len() as i32 - 1);
         if let Some(s) = list.get(k as usize) {
             let ent = self.id_of(i);
-            self.sound_out.push(SoundEvent { ent, channel: 0, sample: (*s).to_owned(), volume: 1.0, attenuation: 0.8, flags: 0, pitch: 100 });
+            self.start_sound(SoundEvent { ent, channel: 0, sample: (*s).to_owned(), volume: 1.0, attenuation: 0.8, flags: 0, pitch: 100 }, None);
         }
     }
 }
@@ -1055,4 +1314,37 @@ pub(crate) fn vec_ma(a: Vec3, s: f32, b: Vec3) -> Vec3 {
 
 pub(crate) fn is_null(v: Vec3) -> bool {
     v[0] == 0.0 && v[1] == 0.0 && v[2] == 0.0
+}
+
+/// The worldspawn's WADs and how many of the map's external textures each provides (`Mod_LoadEntities`'s `wad`
+/// key handler, `mod_bmodel.c:2262-2290`; `Mod_LoadTextureData`'s count on a dedicated server, `:2836-2852`): each
+/// `;`-separated entry, reduced to its file name, kept if it ends in `.wad` and the file exists; then every texture
+/// whose pixels are not in the BSP counts once for the last listed WAD that has it (`r_wadtextures` is 0).
+pub(crate) fn wad_usage(lump: &[u8], bsp: &csrs_bsp::Bsp, files: &dyn Resources) -> Vec<(String, u32)> {
+    let text = String::from_utf8_lossy(lump);
+    let Some(value) = lump::worldspawn_value(&text, "wad") else { return Vec::new() };
+    let mut wads: Vec<(String, u32, Vec<String>)> = Vec::new();
+    for entry in value.split(';') {
+        let entry = entry.replace('\\', "/");
+        if entry.trim().is_empty() {
+            continue;
+        }
+        let name = entry.rsplit('/').next().unwrap_or("").to_owned();
+        if !name.to_ascii_lowercase().ends_with(".wad") {
+            continue;
+        }
+        if let Some(data) = files.load(&name) {
+            wads.push((name, 0, resources::wad_lump_names(&data)));
+        }
+    }
+    for t in &bsp.textures {
+        let n = String::from_utf8_lossy(t.name()).to_ascii_lowercase();
+        if !t.external || (n.starts_with("sky") && t.height > 0 && t.width / t.height == 2) {
+            continue;
+        }
+        if let Some(w) = wads.iter_mut().rev().find(|w| w.2.contains(&n)) {
+            w.1 += 1;
+        }
+    }
+    wads.into_iter().map(|(n, u, _)| (n, u)).collect()
 }

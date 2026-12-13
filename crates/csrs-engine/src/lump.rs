@@ -26,6 +26,26 @@ fn text(b: &[u8]) -> String {
     b.iter().map(|&c| c as char).collect()
 }
 
+/// A key of the first entity (the worldspawn), case-insensitively (`Mod_LoadEntities` reads `wad` this way).
+pub(crate) fn worldspawn_value(text: &str, key: &str) -> Option<String> {
+    let data = text.as_bytes();
+    let (open, mut pos) = token(data, 0, TOKEN_SIZE)?;
+    if open != b"{" {
+        return None;
+    }
+    loop {
+        let (k, n) = token(data, pos, KEY_SIZE)?;
+        if k.first() == Some(&b'}') {
+            return None;
+        }
+        let (v, n) = token(data, n, VALUE_SIZE)?;
+        pos = n;
+        if k.eq_ignore_ascii_case(key.as_bytes()) {
+            return Some(String::from_utf8_lossy(&v).into_owned());
+        }
+    }
+}
+
 /// C's `printf("%g", v)` for a float promoted to double: 6 significant digits, trailing zeros removed, exponent
 /// form below 1e-4 or from 1e6.
 pub(crate) fn fmt_g(v: f32) -> String {

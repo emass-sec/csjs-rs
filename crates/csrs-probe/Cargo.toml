@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-probe"
+version = "0.1.0"
+description = "Stage S4: a headless protocol-49 client built from the S3 client-side crates, for tests and the reference comparison"
+edition.workspace = true
+license.workspace = true
+rust-version = "1.80"
+publish = false
+
+[dependencies]
+csrs-bitio = { path = "../csrs-bitio" }
+csrs-delta = { path = "../csrs-delta" }
+csrs-msg = { path = "../csrs-msg" }
+csrs-netchan = { path = "../csrs-netchan" }
+csrs-signon = { path = "../csrs-signon" }

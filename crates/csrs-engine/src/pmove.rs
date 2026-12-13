@@ -391,10 +391,11 @@ where
             }
         }
     }
-    // The movement code's sounds join the engine's queue.
+    // The movement code's sounds (`pfnPlaySound`, `sv_pmove.c:386-394`): started with `SND_FILTER_CLIENT`, so the
+    // moving client, which predicts them, is not sent its own.
     let ent = e.id_of(i);
     for s in std::mem::take(&mut e.move_sounds) {
-        e.sound_out.push(crate::SoundEvent { ent, channel: s.channel, sample: s.sample, volume: s.volume, attenuation: s.attenuation, flags: s.flags, pitch: s.pitch });
+        e.start_sound(crate::SoundEvent { ent, channel: s.channel, sample: s.sample, volume: s.volume, attenuation: s.attenuation, flags: s.flags, pitch: s.pitch }, Some(c));
     }
     e.globals_time = timebase;
     e.globals_frametime = ft;

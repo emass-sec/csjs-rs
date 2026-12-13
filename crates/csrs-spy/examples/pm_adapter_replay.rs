@@ -9,7 +9,9 @@
 //! engine's nondeterministic inputs come from the recording (`RandomLong`, `Sys_FloatTime`), and the file the
 //! movement code loads (`sound/materials.txt`) comes from the game data, its length checked against the recording.
 //!
-//!   pm_adapter_replay --bsp <map.bsp> --game <game dir> --stream <pmove-v2.bin> [--examples <n>] [--chain]
+//!   pm_adapter_replay --bsp <map.bsp> --game <game data root> --stream <pmove-v2.bin> [--examples <n>] [--chain]
+//!
+//! The root (holding `cstrike/` and `valve/`) is validated first; a missing materials file stops the replay.
 //!
 //! `--chain` (S4 task 5c, toward continuous simulation): each player keeps an edict (`NativeRecord`) that is never
 //! restored from the recording after the first command. After each `PM_Move`, Rust's result is written into it with
@@ -124,6 +126,29 @@ mod imp {
             }
             Some(bytes)
         }
+    }
+
+    /// The game data root as the replay reads it (`cstrike/` before `valve/`, case ignored).
+    struct Root(PathBuf);
+
+    impl csrs_engine::Resources for Root {
+        fn load(&self, path: &str) -> Option<Vec<u8>> {
+            ["cstrike", "valve"].iter().find_map(|dir| read_nocase(&self.0.join(dir), path))
+        }
+    }
+
+    /// Refuses a root the replay cannot trust before any call runs (S4 task 5c): both search folders must exist
+    /// (a `--game` naming `cstrike/` itself is the usual mistake, and is named), and the files the movement code and
+    /// engine need must load: `sound/materials.txt` with at least one texture type (without it every texture is
+    /// concrete, which once showed up as 50 unexplained footstep differences), `delta.lst`, `models/player.mdl`.
+    fn check_root(game: &Path) -> Result<(), String> {
+        for dir in ["cstrike", "valve"] {
+            if !game.join(dir).is_dir() {
+                let hint = if game.join("liblist.gam").is_file() || game.join("delta.lst").is_file() { " (this looks like a game folder: give its parent)" } else { "" };
+                return Err(format!("--game: no {dir}/ folder{hint}"));
+            }
+        }
+        csrs_engine::validate_game_data(&Root(game.to_owned())).map(drop).map_err(|e| format!("--game: {e}"))
     }
 
     fn read_nocase(dir: &Path, rel: &str) -> Option<Vec<u8>> {
@@ -255,6 +280,10 @@ mod imp {
         }
         let bsp = bsp.expect("--bsp <map.bsp>");
         let game = game.expect("--game <dir>");
+        if let Err(e) = check_root(&game) {
+            eprintln!("{e}");
+            return 2;
+        }
         let map_name = bsp.file_stem().unwrap().to_string_lossy().into_owned();
         let bytes = std::fs::read(&bsp).expect("read the map");
         let map = Map::new(csrs_bsp::load(&bytes, &LoadOptions { world: true, hulls: CS_HULLS, entities: None }).expect("load the map"));

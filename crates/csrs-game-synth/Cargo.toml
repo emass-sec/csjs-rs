@@ -23,4 +23,5 @@ csrs-msg = { path = "../csrs-msg" }
 csrs-netchan = { path = "../csrs-netchan" }
 csrs-signon = { path = "../csrs-signon" }
 csrs-engine = { path = "../csrs-engine" }
+csrs-probe = { path = "../csrs-probe" }
 csrs-bsp = { path = "../csrs-bsp", features = ["testkit"] }
