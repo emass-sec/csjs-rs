@@ -403,8 +403,10 @@ without interior mutability.
 - **R2.** Native services never call game events. Results come back to the caller.
 - **R3.** Hooks, where they run code at all (`Bones`), get read access to the store and to model data only. They cannot
   reach mutating services: the type of their context does not offer them.
-- **R4.** In the adapter, a C hook that tries to call the engine is refused and logged, never allowed to alias the active
-  context. The spike tests this (section 10). The logs show ReGameDLL never does it (3.2).
+- **R4.** *(Superseded 2026-12-13 by section 20, D26.)* Was: in the adapter, a C hook that tries to call the engine is
+  refused. Now: the context is **lent down**. A C hook gets a reborrow of the engine's context, published for that call
+  only; a trampoline takes it while in use. ReGameDLL's source does call the engine from `OnFreeEntPrivateData`
+  (review H2), and 6c needs `pfnRunPlayerMove`.
 - **R5.** Notifications (`entity_freed`) are queued and delivered at the next top-level point, in the order they
   happened, before the next event for any entity.
 - **R6.** The engine iterates slots by index and re-checks each slot after every game call. It never holds an iterator
@@ -1139,3 +1141,178 @@ depth through `ServerActivate` and the settle frames; edicts 893/893, arguments 
 named differences: C's doubled `ResetGlobalState`, and one `ForceCam` message that ReGameDLL sends or not depending
 on uninitialized memory). Coverage **62 of 159**. The boundary code passes Miri (Stacked and Tree Borrows, with and
 without strict provenance) with a C-shaped stand-in. Still carried: the nested `StartFrame` → `pfnRunPlayerMove` call and fake client drop (6c).
+
+## 20. Task 6b-R: lending the context down, memory lifetime and the revised rules
+
+*Written 2026-12-13, before any 6b-R code (D26). It answers the independent review of 6b
+(`docs/s4-task6b-independent-review.md`, findings C1-C3, H1-H3, M2, M6, M7). It replaces rule R4 (7.3) and the
+withdrawn-context rule of section 11. Tags: **[design]** is a decision taken here, **[verified (read)]** was read in
+source.*
+
+### 20.1 Why the "withdrawn" rule goes
+
+Rule R4 refused every engine call from a nested C hook (`SetAbsBox`, `OnFreeEntPrivateData`). It rested on two
+recorded sessions. ReGameDLL's source shows calls that rule refuses **[verified (read), review H2]**:
+- `OnFreeEntPrivateData` on a weapon that is its owner's active item reaches `DefaultDeploy`, which calls
+  `ALLOC_STRING` twice and sends a message;
+- `CPointBaseCommand::OnDestroy` runs server commands.
+
+Task 6c also needs a nested service: `StartFrame` → `pfnRunPlayerMove` → `CmdStart`, `PlayerPreThink`, `PM_Move`,
+`PlayerPostThink`, `CmdEnd`, all in C while `StartFrame` is still on the stack. The context is therefore **lent
+down** instead of withdrawn **[design, approved direction D26]**.
+
+### 20.2 The mechanism
+
+**One discipline, at any depth:** a pointer to the engine context is published to C only from a `&mut` that the
+publishing frame holds, and only while that frame is suspended in the call into C. A trampoline that uses the
+published pointer **takes** it, so nothing else can use it, and puts it back afterwards. Every `&mut` the
+trampolines make is therefore a child of the one below it on the stack. That is the shape both Stacked Borrows and
+Tree Borrows accept for reborrows **[to be shown under Miri, 20.6]**.
+
+```
+engine event ── &mut Cx (A) ──► CGame::call ── publish(A) ──► C StartFrame / Spawn / …
+                                                               │
+            trampoline: take P(A) → &mut DynCx (B, child of A) ◄┘
+            B.service(…) ── engine ── Cx::new(&mut *engine) (C, child of B)
+                                   └─► legacy hook ── publish(C) ──► C OnFreeEntPrivateData / SetAbsBox / …
+                                                                     │
+                       trampoline: take P(C) → &mut DynCx (D, child of C) ◄┘   … at any depth
+```
+
+Pieces:
+
+1. **`active` (adapter).** `with_active(cx: &mut DynCx, f)` publishes `cx` for `f`, and restores the previous value
+   on every exit, unwinding included. `try_cx(f)` replaces the published pointer with *nothing* while `f` holds the
+   `&mut` it made, then restores it. A nested trampoline reached while `f` runs therefore finds no context and is
+   refused, unless `f` republished its own `&mut` with `with_active` for a call into C. That is the only way to
+   publish. The mechanism enforces the rule; it no longer depends on a comment (review H1).
+2. **Legacy hooks object (`csrs_game::legacy::LegacyHooks<S>`), installed on the engine.** It has two methods, and a
+   third in 6c:
+   - `free_private(&self, cx: &mut dyn Context<Store = S>, slot)`: `SV_FreePrivateData`;
+   - `abs_box(&self, cx: &mut dyn Context<Store = S>, slot) -> bool`: `pfnSetAbsBox` at a link;
+   - *(6c)* `run_player_move(&self, cx, …)`: `pfnRunPlayerMove`'s nested `CmdStart` … `CmdEnd`.
+   The engine calls each method with a reborrow of itself (`Cx::new(self)`), at the point where the C engine calls the
+   game:
+   - `SV_InitEdict` and `SV_FreeEdict` call `free_private`. Both do so before the slot is marked free and before
+     its serial changes, as `sv_game.c:969-1018` does;
+   - `SV_LinkEdict` calls `abs_box`, after the unlink (`sv_world.c:636`).
+   The object is held as `Rc<dyn …>` and cloned for each call, so a nested call can reach it again. The C
+   implementation (`csrs-gamedll`) publishes the reborrow with `with_active` and calls the game's function.
+3. **The engine re-reads its state after every hook**, as C does after `SV_FreePrivateData`:
+   - after `free_private`, a slot a nested call has already freed is not freed again;
+   - after `abs_box`, a slot no longer in use is not linked, and the box is read back from the record.
+4. **The store calls no game code** (review M7). `EntityStore::link_abs_box` is removed. `slot_init` and `slot_free`
+   stay as **data notifications only**: the C store mirrors `free` and `serialnumber` into the C words, which `Region`
+   needs, and never calls out. The string methods move to their own trait (20.5).
+5. **Native games are unchanged** (G3): a native game installs no legacy hooks; it gets data
+   (`AbsBoxRule`) and top-level notifications (`entity_freed`). `Game` events are still never nested; legacy hooks are
+   not `Game` events and never reach a native game. The trait lives in its own module (`csrs_game::legacy`), and the
+   engine calls it in exactly three places (four after 6c). Removing it when ReGameDLL goes deletes that module, three
+   call sites and one engine field.
+6. **`AbsBoxRule` on the C store** (review M5). A side table per slot, beside the edict block and never covered by a
+   Rust reference, holds native-only record state: the rule a native class set, and whether one was set. The C hook
+   calls the game's `SetAbsBox` only for slots no native class claimed. Every other slot gets the rule, so a native
+   class in the C store (S5) keeps its box. ReGameDLL's own entities keep their nested call, so M1's `dll.SetAbsBox`
+   sequence is unchanged.
+
+**Panics in nested frames** (review M2) **[design]**. The whole trampoline body, prologue included, runs inside the
+guard. A caught panic **poisons** the adapter: every later trampoline call is refused with its failure value, and C
+unwinds its own frames normally. When control is back in Rust, the frame that called into C re-raises the panic once
+C has returned: the top-level game call, or the legacy hook the engine called. A panic therefore never crosses a C
+frame, and the server stops at the first Rust frame that can stop it. A C++ exception thrown by the library would
+unwind through Rust frames, which is undefined behaviour. It is out of scope; it is written down as a known limit
+(the declared minimum Rust version becomes 1.81, where a panic leaving an `extern "C"` function aborts).
+
+**Unsupported slots** (review M1) **[design]**. A stub writes its report line and then **aborts the process** by
+default. Returning would let C read out-parameters that were never written. An opt-in exploration mode
+(`Config::on_unsupported = Continue`) zero-fills the out-parameters of the slots that have them, and returns.
+
+### 20.3 The revised soundness rules (replacing `lib.rs`'s six)
+
+1. A pointer published to C is derived from an allocation's raw base, never from a reference. This holds for every
+   pointer C keeps; pointers to `c""` literals the adapter returns are read-only and may come from references (L3).
+2. Edict and `entvars_t` pointers from C are checked by address before use and never dereferenced to decide
+   validity. Other pointers from C are trusted as C trusts them (L3).
+3. No Rust reference into edict memory is held while C runs, **and no raw read of a record's words happens while a
+   `&mut` to that record exists**. A record reference covers `entvars_t` only, never `free`, `serialnumber` or
+   `pvPrivateData` (C2).
+4. The engine context is **lent down**. A pointer is published only from a `&mut` the publishing frame holds, for
+   the duration of one call into C. A trampoline takes the pointer while it uses it. Every `&mut` it makes is a child
+   of the frame below (20.2).
+5. The whole trampoline is inside the panic guard. A caught panic poisons the adapter and is re-raised at the first
+   Rust frame after C returns.
+6. One real library, hosted **once per process**, on one thread. The claim is process-wide (an atomic), made when
+   the shared object is opened, and never released (C3).
+7. **Memory a real library has seen is never freed** (C1). Edicts, string arena blocks, adapter structures
+   (`globalvars_t`, the engine table, `playermove_t`, `cvar_t`s and their strings, info buffers) and private-data
+   bookkeeping are owned jointly by the store and the game (`Rc`). The region stays installed until the last owner
+   goes. Under a real library the joint owner is leaked on purpose, so this memory has process lifetime. Retention
+   does not grow with map changes: arena blocks and the edict block are reused from map to map, never reallocated
+   (20.4).
+
+### 20.4 Memory lifetime and identity (C1, C3)
+
+- **`CHeap`, the jointly owned C-visible memory.** It holds the edict block, the native side table, the arena blocks
+  and `CMemory` (private data, lent files, fixed blocks, readable spans). The store and the game each hold an `Rc` to
+  it. It installs the thread's `Region` when made and uninstalls it when dropped. As a result:
+  - while a `CGame` lives, no second C store can be made on its thread;
+  - the P4 case (store dropped, a new store made, the old game used) cannot be built: making store B fails with
+    `RegionInUse`.
+- **Identity check.** `CGame` records its heap. Every top-level call compares the heap of the thread's region with
+  it, and refuses the call (reported) when they differ.
+- **Real library.** `SharedObject::open` claims the process-wide hosting flag (`compare_exchange`, never released).
+  A second open fails, even after the first `CGame` was dropped. If the load fails after `GiveFnptrsToDll`, the
+  adapter and the heap are leaked. When a `CGame` is dropped, they are leaked as well: the library keeps
+  `gpGlobals`, `pStringBase`, `pmove`, `cvar_t` pointers and its static `cvar_t.string` redirections for the rest of
+  the process. The thread-local adapter is uninstalled, so a stray call after that finds no adapter and is refused.
+- **Stand-ins** (Rust test libraries, `unsafe impl GameLibrary`) are not process-global. The memory is freed when the
+  last of store and game goes, which keeps Miri's leak check meaningful. A stand-in can run only through a `CGame`,
+  and the `CGame` holds the heap.
+- **Map changes do not grow retention.** At deactivation the arena's fill mark returns to the start of block 0, and
+  the blocks are reused in order. Its size is the largest map's need, not the sum of all maps. Private data and lent
+  files are freed per entity and per file, as in C. The map-name block is one fixed block, rewritten.
+
+### 20.5 Strings (D24, accepted with modifications; H3, M6, L4)
+
+- **Own trait.** `csrs_game::StringStore` has `alloc_bytes(&mut self, &[u8]) -> StrId`,
+  `string_bytes(&self, StrId) -> Cow<'_, [u8]>` and `clear_strings(&mut self)`. `EntityStore: StringStore`, so the
+  engine code does not change shape, and the pool can later move without an interface change (modification 4).
+- **Opaque handles.** `StrId`'s field is private to `csrs-game`. Stores make and read the bits (`StrId::from_bits`,
+  `to_bits`); engine and game code may only compare a `StrId` with `StrId::EMPTY`, and test emptiness by text (L4).
+  The native pool uses positions; the C store uses the `string_t` offset. Neither representation leaks into the
+  engine.
+- **Lossless text.** The store keeps bytes. `Query::string_bytes` is the lossless view; `Query::string` is a
+  convenience that is lossy only for text that is not UTF-8, and reports that it was. Nothing reads as empty because
+  it is not UTF-8 (modification 3). Hashes and comparisons in the engine use bytes.
+- **Growth (modification 1).** The C arena grows by adding blocks that are never moved. A `string_t` is
+  `block + offset − pStringBase`, a wrapping 32-bit difference on i686, so any block is addressable. Reading a
+  `string_t` is a range lookup over the blocks. On a 64-bit host, used only for tests, a block outside ±2 GiB of
+  block 0 cannot be expressed; it is refused. A refused allocation **stops the server** (a panic in the engine, which
+  the guard turns into poison and a re-raise); it never hands C a 0.
+- **Foreign strings (modification 3).** A `string_t` outside the arena (`MAKE_STRING` of memory the game owns) is
+  read from, in order:
+  1. memory the adapter knows: private blocks, lent files, fixed blocks, every text the adapter hands C (cvar
+     strings, info values, `CheckParm` arguments, the map name), and the library's readable segments;
+  2. on the real i686 target, any other address, through a read that cannot fault. The bytes are copied with
+     `process_vm_readv` on the own process, bounded to 64 KiB, stopping at the NUL. This covers stack buffers and
+     the library's own heap, as C does.
+  Anything still unreadable is reported and reads as empty, which fails closed. Under Miri and with stand-ins only
+  step 1 exists. How often step 2 is needed is measured on the real library (6b-R results).
+- **Ownership (modification 2):** 20.4. **Two-map acceptance (modification 5):** the real library loads `de_dust2`,
+  then a second map, then `de_dust2` again, in one hosting, under both `MALLOC_PERTURB_` fills (6b-R results).
+
+### 20.6 How soundness is shown
+
+- **Miri, Stacked Borrows and Tree Borrows**, on the stand-in (`tests/boundary.rs`) and on the review's probes, which
+  become permanent regression tests (`tests/probes.rs`):
+  - P1 and P2 (self-reference) pass;
+  - P3 stays a passing control;
+  - P4, P5 and P6 do not compile, or are refused at run time, because the API that allowed them is gone (H1). Each
+    probe records which.
+- **Nested-callback cases** in the stand-in: an `OnFreeEntPrivateData` that allocates strings, sends a message and
+  removes a second entity, whose own `OnFreeEntPrivateData` runs one level deeper; a `SetAbsBox` that moves another
+  entity, whose nested link runs the hook again; a panic in a nested trampoline, with the poisoned state and the
+  re-raise checked. These cases run under both models, with and without strict provenance.
+- **i686 Miri** for the real layouts and a `string_t` without the 64-bit reach workaround (container approved, D26).
+- **Valgrind memcheck** on the real library's integration tests (M1, two maps). Upstream defects are separated from
+  adapter defects by the stack of each report.
