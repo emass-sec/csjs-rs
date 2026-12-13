@@ -89,6 +89,9 @@ probe() { # name seconds args...
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$PROBE,dst=/csrs-probe,readonly" \
     -v "$OUT:/out" rust:1-bookworm /csrs-probe --connect csrs-6d-proxy:27016 --delta /data/cstrike/delta.lst \
     --root /data --name "$n" --seconds "$s" --out "/out/probe-$n.jsonl" "$@" > /dev/null
+  # JOIN_GAP: the probes join in launch order (t, victim, shooter), so that runs on the two servers compare: what
+  # the game gives a player depends on who is already in (the first terrorist alone spawns with the bomb).
+  sleep "${JOIN_GAP:-1}"
 }
 # The shooter presses attack for 0.2 s every 0.5 s, ten times per window.
 ATT=$(awk -v a="$FIRE1" -v b="$FIRE2" 'BEGIN { for (w = 0; w < 2; w++) for (k = 0; k < 10; k++) { t = (w == 0 ? a : b) + k * 0.5; printf " --attack %.1f:%.1f", t, t + 0.2 } }')
