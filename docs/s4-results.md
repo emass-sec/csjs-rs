@@ -1877,3 +1877,188 @@ machine's prediction of the Rust server's connectionless replies: the client's `
 mismatch lines; cause not yet traced in code]**. M2 requires the capture to pass the S3 verifiers, so this is now a
 6c item.
 
+
+### 6c-1. The engine slots distinct maps need [verified, ran]
+
+Loading other maps than `de_dust2` in one hosting called nine slots the adapter did not have. Each is implemented
+from the C source (the citations are in the code), through the native interface where it needs engine state, so the
+legacy adapter stays a translator:
+
+| Slot | C behaviour (Xash3D) | Native interface |
+|---|---|---|
+| 31 `pfnTraceLine` | `SV_Move` with a point; the low byte of `fNoMonsters` is the move type, the next byte "ignore glass"; the result is copied to `globals->trace_*` with `trace_flags` cleared, the world for no hit (`sv_game.c:2097-2105`, `:193-209`) | `TraceOptions::ignore_glass`; the adapter's `copy_trace_to_globals` (also used by `Touch`, which now clears `trace_flags` as C does) |
+| 4 `pfnModelFrames` | `model_t::numframes`: studio models the product of every body part's model count, brush models 2, sprites their header's count; 1 for no model (`sv_game.c:1325`, `mod_studio.c:965-982`, `mod_bmodel.c:2117`) | `Query::model` → `ModelView { path, kind, frames }` |
+| 14 `pfnFindEntityByString` | 13 string fields; an empty value or unknown field gives the world; from `start + 1`, skipping free slots and client slots not spawned (`sv_game.c:1467-1515`) | `Query::find_by_string(after, StrField, value)` (the classname and targetname searches are now defaults over it); `globalname` and the `noise` fields stop the process (unused by ReGameDLL) |
+| 74 `pfnGetModelPtr` | `Mod_StudioExtradata`: on a dedicated server a copy of the file's first `length` bytes, after the IDST version-10 and size checks (`mod_studio.c:1126-1226`) | the adapter's `studio_extradata` and a per-path block in `CMemory`, kept for the process (rule 7) |
+| 111 `pfnStaticDecal` | `svc_bspdecal` into the sign-on while the map loads; dropped and counted when fewer than 20 bytes are left (`sv_game.c:492-513`, `:3685`) | `Context::static_decal` |
+| 9 `pfnVecToYaw` | 0 for no x and y; else the double `atan2` in degrees, truncated to `int`, made positive (`sv_move.c:210-226`) | adapter arithmetic only |
+| 30 `pfnEmitAmbientSound` | `CHAN_STATIC` at a position; `SND_SPAWNING` while loading, to the sign-on, else to everyone; `SND_STOP` to everyone (`sv_game.c:2072-2089`) | `Context::emit_ambient_sound`; the engine's sound message builder is now shared with `start_sound` (`SV_BuildSoundMsg`) |
+| 26 `pfnDropToFloor` | the box moved 256 units down (`MOVE_NORMAL`, `FL_MONSTERCLIP` honoured); placed, relinked, `FL_ONGROUND`, `groundentity`; -1 all solid, 0 nothing below (`sv_game.c:1847-1873`) | `Context::drop_to_floor` (the trace goes to the globals, as `SV_Move` does) |
+| 17 `pfnFindClientInPVS` | every 0.1 s of game time the next targetable player becomes the check client and its eye PVS the check set; the client is the answer when spawned and the entity's eyes are in that set (`sv_game.c:1599-1715`) | `Context::find_client_in_pvs`; per-level state as C's `sv.lastcheck` |
+
+Two engine behaviours the comparison then showed missing, both fixed: a **sprite's box** (`SV_SetModel` gives an
+entity the bounds of any model that is not a studio model; a sprite's are half its header's width and height,
+`mod_sprite.c:240-295`), seen on `de_aztec`'s `env_sprite`; and **`GetGameDescription` only while `hostname` is
+empty** (`sv_init.c:963-965`), so on the first map and not at a level change.
+
+Slot coverage: **71 of 159** implemented (62 at 6b-R). Known gaps, recorded: the portal-camera merge of
+`FindClientInPVS` (needs a client's list of view entities, which the engine does not keep); C writes the
+`globals->trace_*` fields during the engine's own `SV_Move` calls as well, the adapter only for `TraceLine`,
+`DropToFloor` and `Touch`.
+
+### 6c-2. Level changes between distinct maps, against the C engine's own [verified, ran]
+
+**Recording.** The spy's director gained a `changelevel <map>` step (scenarios without players only), which runs the
+engine's own console command. `e2e/s05/scenarios/calllog-levels.scn` changes level every 6 s:
+`de_dust2` → `de_inferno` → `de_aztec` → `de_cbble` → `cs_office` → `de_inferno` → `de_dust2`: five distinct
+maps, two returns to a map loaded before. Recording `calllog-levels-v1` (gitignored): 56,357 lines, all six
+changes made.
+
+**The C behaviour, read and then confirmed by the recording.** Multiplayer `changelevel` is `SV_ChangeLevel` without
+a saved game (`sv_save.c:2036-2104`): `SV_InactivateClients`, `SV_FinalMessage`, `SV_DeactivateServer`, then
+`SV_SpawnServer` (which sets `sv.time = globals->time = 1.0`, `sv_init.c:977-978`), then the game's
+`ResetGlobalState`, `SV_SpawnEntities`, `SV_ActivateServer`. So at a level change `ResetGlobalState` sees time 1,
+where the `map` command runs it during the shutdown, on the old time. The Rust engine now has
+`Engine::change_level` for this order (and refuses, as C does, when no map is active).
+
+**Test.** `crates/csrs-gamedll/tests/level_changes.rs` hosts ReGameDLL once and runs the recorded session: the first
+map with `load_map`, the others with `change_level`. Between loads it replays the frames the reference ran, with the
+reference's own frame lengths (the spy writes a `frame` record with `globals->time` and `frametime` at each
+`StartFrame`; C's frame lengths follow the wall clock), so each level change happens on the same frame at the same
+game time. Every load and every run of frames is compared like M1 (the comparison code moved to
+`tests/calllog/mod.rs`, shared with `map_load.rs`). Result, under `MALLOC_PERTURB_=255` and `=1`:
+
+| | |
+|---|---|
+| Loads compared | 7 (5 distinct maps, 2 returns) and the 6 runs of frames between them (837, 597, 597, 598, 597, 598 frames) |
+| Calls equal in order and depth | **42,248 of 42,248** |
+| Facts equal | **113,622 of 113,622**, the game's time at every top-level call included (equal to the last bit after 837 replayed frames) |
+| Edicts, arguments, answers | all equal in every segment |
+
+Named differences, as in M1: `ForceCam` from ReGameDLL's rules object, whose camera members are never initialised
+(6b-R 8.2), is taken out where our run has it and the reference does not: at 4 of the 13 segments. ReGameDLL makes a
+new rules object at every map's `worldspawn` (`dlls/world.cpp:292`), so this happens after a level change too; here
+even the first load can get reused heap, because this test parses the whole reference before loading the library
+(glibc's thread cache hands freed blocks back without the `MALLOC_PERTURB_` fill **[inferred]**). M1 keeps its
+strict form. The engine's own baselines (`CreateBaseline`, `CreateInstancedBaselines`) are left out of both
+sequences until M2 routes them through the game; the spy's `spy.step` records are not game calls.
+
+### 6c-3. The game's random draws, now compared [verified, ran]
+
+M1 compared the arguments of `RandomLong` and `RandomFloat` but not their results: the adapter did not record them,
+so they sat among the 66 reference-only pairs. Recorded, they **differed from the first draw**, in M1 as well. The
+cause is the seed: C seeds its generator from the clock on the first draw (`COM_SetRandomSeed(0)`:
+`idum = -time(NULL)`, `common/common.c:109-118`), the tests used seed 7. `rng_oracle` (5b) recovered each reference
+session's seed from its own draws: `calllog-dust2-v3` Unix time 1796983430 (all 11,161 draws reproduced),
+`calllog-levels-v1` 1797155273 (17 engine draws before the first logged one: the qport and 16 challenge salts). The
+seed is kept in `seed.txt` beside each log (gitignored, like the log); the tests seed the engine with it
+(`Engine::new`'s seed is `COM_SetRandomSeed`'s, and `-time` is what C's clock seed amounts to) and fail without it
+when inputs are required. With the seeds, **every random draw matches C** across the seven loads and the frames
+between them, the 16 salts drawn at each `SV_SpawnServer` included.
+
+### 6c-4. The 66 reference-only pairs [verified, ran]
+
+Of the 66 (function, key) pairs only the reference recorded at 6b-R, after 6c:
+- **compared now** (the adapter records them): the random results and bounds; `GetGameDescription`'s answer;
+  `GetHullBounds`' hull, answer and both vectors (the arrays now start at the engine's defaults, as C passes them:
+  `csrs_game::DEFAULT_PLAYER_HULLS`, shared with the engine); `ServerActivate`'s map; `Spawn`'s `target` and
+  `targetname`; `AlertMessage`'s type; `CVarSetString`'s value; `CVarGetPointer`'s string and flags; `ForceUnmodified`'s
+  type and box; `GetGameDir`'s answer; `GetInfoKeyBuffer`'s text; `IsDedicatedServer`'s answer; `PrecacheEvent`'s
+  type; `RegUserMsg`'s size; `SetKeyValue`'s buffer before and after; `PvAllocEntPrivateData`'s success;
+  `MessageBegin`'s origin and target; the game's time on top-level `SetAbsBox`, `OnFreeEntPrivateData` and
+  `PvAllocEntPrivateData` records;
+- **compared through the main argument or answer** (`calllog::MAIN_FIELDS`: the keys `c_arg` and `c_result` read):
+  the precache, `RegUserMsg`, `DecalIndex`, `CheckParm`, `CVarGetFloat` and `CreateNamedEntity` answers,
+  `CVarGetPointer`'s value, `LoadFileForMe`'s length, `LightStyle`'s style, `MessageBegin`'s destination and type,
+  `PvAllocEntPrivateData`'s size, and the new slots' keys;
+- **one normalisation:** `CVarGetPointer`'s flags are compared without Xash's bookkeeping bits `FCVAR_CHANGED`,
+  `FCVAR_EXTENDED` and `FCVAR_ALLOCATED` (`common/cvardef.h:65`, `:72`, `:73`), which the engine sets on its own
+  cvars and ReGameDLL never reads; every other bit is compared;
+- **excluded with a written reason** (`calllog::JUSTIFIED`; the comparison fails on any reference-only key not on the
+  list): `PM_Init`'s `v2_seq` (the spy's movement-stream counter); `StaticDecal` (logged untyped by the v1 spy);
+  `CVarGetPointer`'s and `LoadFileForMe`'s pointers (their null cases are compared as answers); `LoadFileForMe`'s
+  file hash (same game data on both sides; the length is compared); and `Spawn`'s state for entities the game
+  removes inside its own `Spawn` (C's spy reads the freed edict; our store keeps no record for a freed slot;
+  M1: exactly the 12 of 55 `Spawn` calls that remove their entity).
+
+M1 now: **16,075 of 16,075 facts equal over 78 pairs** (6b-R: 3,160 over 45).
+
+### 6c-5. Retention over the level changes [verified, ran]
+
+Measured by the test after each load (string arena block 1 KiB, so growth is visible):
+
+| Load | Map | Arena used / allocated (bytes, blocks) | Studio blocks (bytes) |
+|---|---|---|---|
+| 0 | `de_dust2` | 4,074 / 4,096 (4) | 0 |
+| 1 | `de_inferno` | 7,231 / 8,192 (8) | 0 |
+| 2 | `de_aztec` | 12,199 / 12,288 (12) | 0 |
+| 3 | `de_cbble` | 9,730 / 12,288 (12) | 0 |
+| 4 | `cs_office` | 7,965 / 12,288 (12) | 1 (434,908: `models/hostage.mdl`) |
+| 5 | `de_inferno` | 7,231 / 12,288 (12) | 1 (434,908) |
+| 6 | `de_dust2` | 4,074 / 12,288 (12) | 1 (434,908) |
+
+The test asserts it: every private block comes back at each level change (the `OnFreeEntPrivateData` count equals
+the live blocks before it) and every lent file is returned; the arena grows only past the largest map before it,
+and a map loaded again uses exactly the strings of its first load and allocates nothing; studio data grows only for
+a model not seen before (738 `GetModelPtr` calls on `cs_office`'s hostages, one block). So what the hosting keeps for
+the process is bounded by the largest map's strings plus one copy of each studio model ever asked for.
+
+### 6c-6. The handshake's two missing answers (first M2 item) [verified, ran; browser rerun pending]
+
+Traced in code, the cause of the sign-on verifier's root mismatches (6c-0):
+
+- **`info`.** `NetServer` dropped the query (`OobAnswer::Info` fell through). C answers it with `SV_Info`
+  (`sv_client.c:926-974`): nothing in single player, `<host>: wrong version` for another protocol, else `p`, `map`,
+  `dm`, `team`, `coop`, `numcl`, `maxcl`, `gamedir`, `password` and `host` last, cut to what 512 bytes leave. The
+  engine now answers the same way (`net.rs`, `info_reply`), building the string with a new
+  `csrs_netchan::info::append_value_for_key`, which follows `Info_SetValueForKey`'s rules
+  (`infostring.c:410-484`). That includes the one a test first got wrong: an empty `hostname` adds no `host` key.
+  **Gap, recorded:** `team` is `globals->teamplay`, which only the game sets, so the engine answers 0.
+- **The bandwidth test.** The engine always answered `getchallenge` with "no test" (a comment said the browser
+  accepts either). C offers the test whenever it has test data (`sv_client.c:3277`). That data is built at every
+  multiplayer spawn while `sv_allow_testpacket` (default 1, `sv_main.c:155`) is on, from the first 64,000 bytes of
+  `gfx.wad` less the 19-byte header, if the file is that long (`sv_init.c:855-915`). The engine now registers the cvar,
+  keeps the same data, offers the test, and answers `bandwidth <protocol> <size> <challenge>` as `SV_TestBandWidth`
+  does (`sv_client.c:861-905`): a datagram of exactly the size asked, with the running CRC over its payload. A size
+  of at most 508 or over 1400, or an offset outside the data, gets a challenge without a test.
+
+Check: `csrs-game-synth/tests/net.rs`, `the_handshake_answers_info_and_runs_the_bandwidth_test_as_c_does`. It
+covers the `info` reply and the version error. Without `gfx.wad`, or with a file 1 byte short, the challenge asks
+for no test. With the file, it asks for one, the 1,400- and 1,200-byte datagrams pass the client's own check
+(`TestPacket::passes`, `CL_HandleTestPacket`), and sizes 508 and 1,401 get a challenge without a test. Workspace
+tests: 431 passed. Whether this clears the rest of the cascade is checked by the next browser capture.
+
+### 6c-7. Checks for this part [verified, ran]
+
+- `scripts/gamedll-m1.sh`, on i686 with the real library, under `MALLOC_PERTURB_` 255 and 1. Covers the unit,
+  probe and dual-store tests, M1 (6271 calls, 16,075/16,075 facts over 78 pairs, all 18 reference-only pairs
+  justified), `two_maps` and `level_changes` (6c-2). Workspace tests: 431 passed, 1 ignored. Clippy clean,
+  `scripts/wasm-check.sh` ok, hygiene clean. `experiments/synth-run`: the three targets equal, and identical to
+  `e1786bf` (checked in a scratch worktree, since removed).
+- **Miri** (`experiments/miri/run.sh`, plus `csrs-gamedll` on i686), on the tree before the handshake edits of 6c-6,
+  which touch only the engine's network layer: no undefined behaviour reported, under strict provenance with Stacked
+  Borrows and with Tree Borrows, on x86-64 and i686. The kept 5a aliasing case is still reported, as it must be.
+  The first run caught a stale unit test (`the_table_follows_the_census_order` still treated `TraceLine` as a
+  stub); the test was fixed and the run repeated. **One phase is missing:** the i686 Tree Borrows doctests, which
+  compiled while the next part's draft was half written and failed to build. They rerun with the next part.
+- **Valgrind** (`experiments/valgrind/run.sh`, memcheck, `--leak-check=full`) on `map_load`, `two_maps` and
+  `level_changes`. All three pass (223 s, 433 s and 1,469 s under memcheck).
+
+  | Test | Uninitialised-value contexts | Definitely lost |
+  |---|---|---|
+  | `map_load` | 5 | 43,784 bytes in 17 blocks |
+  | `two_maps` | 5 | 47,296 bytes in 21 blocks |
+  | `level_changes` | 3 | 46,812 bytes in 31 blocks |
+
+  - **The uninitialised values:** every context faults in `cs_server.so` (`CHalfLifeMultiplay::Think`) on memory
+    the library allocated itself (`InstallGameRules` → `operator new`, from `CWorld::Precache`): the never-set
+    members of 6c-2's ForceCam note. **None ours.**
+  - **The leaks, by allocator:**
+    - Rust allocations of the adapter and the test: the adapter, its tables and the C heap, kept for the process
+      lifetime under a real library by design (rule 7).
+    - `cs_server.so`'s own:
+      - the bot manager `InstallBotControl` makes inside each game-rules object, one more at every `worldspawn`;
+      - on `cs_office`, allocations of `CHostage::Spawn`.
+
+    The library's own leaks come from its code paths. Whether the C engine leaks the same blocks is inferred, not
+    measured.

@@ -13,7 +13,7 @@ use crate::id::{ClientId, EntityId};
 use crate::movement::MoveWorld;
 use crate::record::EntityStore;
 use crate::net::{Dest, MsgArg, MsgSize, UserMsgId};
-use crate::types::{HullKind, IgnoreMonsters, ModelIndex, SoundIndex, StrId, Vec3};
+use crate::types::{HullKind, IgnoreMonsters, ModelIndex, ModelView, SoundIndex, StrField, StrId, Vec3};
 pub use csrs_world::vis::{SetKind, VisSet, Visibility};
 
 /// The record type of a context's store.
@@ -41,6 +41,9 @@ pub struct TraceOptions {
     pub ignore: IgnoreMonsters,
     pub skip: Option<EntityId>,
     pub simple_box: bool,
+    /// `ignore_glass` (`fNoMonsters`' high byte, `clip.ignoretrans = type >> 8`, `sv_world.c:1310`): brush entities
+    /// drawn translucent are passed through, world brushes excepted (S4 task 6c).
+    pub ignore_glass: bool,
 }
 
 /// Why the engine refused a service.
@@ -95,10 +98,19 @@ pub trait Query {
     fn entity_at(&self, index: u16) -> Option<EntityId>;
     /// The next live entity after `after` in slot order (`None`: from the start).
     fn next_entity(&self, after: Option<EntityId>) -> Option<EntityId>;
+    /// `FindEntityByString(after, field, value)` (`sv_game.c`, `SV_FindEntityByString`): the first entity in use
+    /// after `after`'s slot (a stale `after` keeps its place) whose field equals `value` byte for byte. A client
+    /// slot counts only while its client is spawned (`SV_ClientFromEdict(…, true)`, with more than one slot). An
+    /// empty value finds nothing. `None` where C returns the world.
+    fn find_by_string(&self, after: Option<EntityId>, field: StrField, value: &[u8]) -> Option<EntityId>;
     /// `FindEntityByString(…, "targetname", name)`.
-    fn find_by_targetname(&self, after: Option<EntityId>, name: &str) -> Option<EntityId>;
+    fn find_by_targetname(&self, after: Option<EntityId>, name: &str) -> Option<EntityId> {
+        self.find_by_string(after, StrField::Targetname, name.as_bytes())
+    }
     /// `FindEntityByString(…, "classname", name)`.
-    fn find_by_classname(&self, after: Option<EntityId>, name: &str) -> Option<EntityId>;
+    fn find_by_classname(&self, after: Option<EntityId>, name: &str) -> Option<EntityId> {
+        self.find_by_string(after, StrField::Classname, name.as_bytes())
+    }
     /// `svs.maxclients`.
     fn max_clients(&self) -> u8;
 
@@ -127,6 +139,9 @@ pub trait Query {
 
     // ---- resources ----
     fn model_index(&self, path: &str) -> Option<ModelIndex>;
+    /// The model a precached index holds (`SV_ModelHandle`); `None` for index 0, an index past the table, and a model
+    /// that could not be loaded (C keeps a null `sv.models[i]` then).
+    fn model(&self, index: ModelIndex) -> Option<ModelView<'_>>;
     /// The running map's name (`de_dust2`; `globalvars_t::mapname`), empty with no map.
     fn map_name(&self) -> &str;
 
@@ -195,6 +210,17 @@ pub trait Context: Query {
     fn trace_line(&mut self, from: Vec3, to: Vec3, o: TraceOptions) -> TraceResult;
     /// `TraceHull`.
     fn trace_hull(&mut self, from: Vec3, to: Vec3, hull: HullKind, o: TraceOptions) -> TraceResult;
+    /// `DropToFloor` (`sv_game.c:1847-1873`): the entity's box moved 256 units down (`MOVE_NORMAL`, itself skipped,
+    /// `FL_MONSTERCLIP` honoured, `simple_box` as `globals->trace_flags` says). On a floor: placed there, relinked
+    /// without touching triggers, `FL_ONGROUND` set and `groundentity` the floor; returns 1. `-1` when the box starts
+    /// all in solid, `0` when nothing is below. `None` for a stale handle (C returns 0 and traces nothing); otherwise
+    /// the trace as well, which C also copies to `globals->trace_*`.
+    fn drop_to_floor(&mut self, e: EntityId, simple_box: bool) -> Option<(i32, TraceResult)>;
+    /// `FindClientInPVS` (`sv_game.c:1599-1715`): at most every 0.1 s of game time, the engine moves on to the next
+    /// client slot holding a targetable player and takes the PVS at its eyes; the answer is that client when it is
+    /// spawned and the entity's eyes (`origin + view_ofs`) are in that PVS, else `None` (C: the world). A stale handle
+    /// gives `None` and moves nothing on.
+    fn find_client_in_pvs(&mut self, e: EntityId) -> Option<EntityId>;
 
     // ---- resources ----
     /// `PrecacheModel` (load phase only). Index 1 is the world, `2..` the map's inline models, then precached ones.
@@ -213,6 +239,10 @@ pub trait Context: Query {
     /// `EmitSound`: queued, then sent to the clients that can hear it at the end of the frame.
     #[allow(clippy::too_many_arguments)]
     fn emit_sound(&mut self, e: EntityId, channel: i32, sample: &str, volume: f32, attenuation: f32, flags: i32, pitch: i32);
+    /// `EmitAmbientSound` (`sv_game.c:2072-2089`): a `CHAN_STATIC` sound at `pos`, on the entity's slot (the world's
+    /// for `None` or a stale handle); in the sign-on while the map loads, else to every client.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_ambient_sound(&mut self, e: Option<EntityId>, pos: Vec3, sample: &str, volume: f32, attenuation: f32, flags: i32, pitch: i32);
 
     // ---- messages and light (S4 task 5c) ----
     /// `RegUserMsg`: a name and a size (`MsgSize::Variable` for -1). Registering a name again gives its first id.
@@ -223,6 +253,10 @@ pub trait Context: Query {
     fn message(&mut self, dest: Dest, msg: UserMsgId, args: &[MsgArg]);
     /// `LightStyle`: kept for the sign-on, and sent to every client once the server is active.
     fn light_style(&mut self, style: u8, pattern: &str);
+    /// `StaticDecal` (`sv_game.c:3685`, `SV_CreateDecal` into `sv.signon`): a permanent decal for every client's
+    /// sign-on, while the map loads only; dropped (and counted) when the sign-on buffer has less than 20 bytes
+    /// left. `entity` is the C `int` (`> 0` selects the brush-entity form with `model`).
+    fn static_decal(&mut self, origin: Vec3, decal: u16, entity: i32, model: u16);
 
     // ---- cvars and clients (S4 task 5c) ----
     /// `CVarRegister`: a game cvar with its default and `FCVAR_*` flags. Registering an existing name keeps it.

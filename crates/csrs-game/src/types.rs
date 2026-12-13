@@ -207,3 +207,80 @@ impl IgnoreMonsters {
 /// The hull of `TraceHull`: `point_hull` 0, `human_hull` 1, `large_hull` 2, `head_hull` 3.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct HullKind(pub i32);
+
+/// The string fields an entity search can match (`pfnFindEntityByString`, `sv_game.c` `gEntvarsDescription`): the
+/// ones the shared record has. C also searches `globalname` and `noise`..`noise3`, which no game has needed here
+/// (S4 task 6c: ReGameDLL searches `classname`, `targetname`, `target` and, for save games, `globalname`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StrField {
+    Classname,
+    Targetname,
+    Target,
+    Model,
+    Viewmodel,
+    Weaponmodel,
+    Netname,
+    Message,
+}
+
+impl StrField {
+    /// The field by its `entvars_t` name, as C's table names it.
+    pub fn from_name(name: &[u8]) -> Option<StrField> {
+        Some(match name {
+            b"classname" => StrField::Classname,
+            b"targetname" => StrField::Targetname,
+            b"target" => StrField::Target,
+            b"model" => StrField::Model,
+            b"viewmodel" => StrField::Viewmodel,
+            b"weaponmodel" => StrField::Weaponmodel,
+            b"netname" => StrField::Netname,
+            b"message" => StrField::Message,
+            _ => return None,
+        })
+    }
+
+    /// The field of a record.
+    pub fn get<R: crate::Record + ?Sized>(self, r: &R) -> StrId {
+        match self {
+            StrField::Classname => r.classname(),
+            StrField::Targetname => r.targetname(),
+            StrField::Target => r.target(),
+            StrField::Model => r.model(),
+            StrField::Viewmodel => r.viewmodel(),
+            StrField::Weaponmodel => r.weaponmodel(),
+            StrField::Netname => r.netname(),
+            StrField::Message => r.message(),
+        }
+    }
+}
+
+/// What kind of model a precached model index holds (`model_t::type`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ModelKind {
+    /// The world or one of its inline models (`*n`).
+    Brush,
+    /// A studio model (`.mdl`) the engine loaded.
+    Studio,
+    /// A sprite (`.spr`) whose header the engine read.
+    Sprite,
+}
+
+/// A precached model the engine holds (S4 task 6c).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ModelView<'a> {
+    /// The name it was precached by.
+    pub path: &'a str,
+    pub kind: ModelKind,
+    /// `model_t::numframes`: 2 for brush models (`mod_bmodel.c:2117`), the body variations of a studio model
+    /// (`Mod_StudioBodyVariations`), the header's frame count for a sprite.
+    pub frames: i32,
+}
+
+
+/// `host.player_mins`/`player_maxs` before the game's `GetHullBounds` (`host.c`; passed in the arrays,
+/// `sv_pmove.c:449`): standing, ducked, point, large. The engine starts from these and keeps a hull the game does not
+/// answer.
+pub const DEFAULT_PLAYER_HULLS: ([Vec3; 4], [Vec3; 4]) = (
+    [[-16.0, -16.0, -36.0], [-16.0, -16.0, -18.0], [0.0; 3], [-32.0, -32.0, -32.0]],
+    [[16.0, 16.0, 36.0], [16.0, 16.0, 18.0], [0.0; 3], [32.0, 32.0, 32.0]],
+);

@@ -1354,3 +1354,22 @@ The design above was implemented as written, with these differences and measurem
   the hook it calls is guarded); a C level-change recording (L9 and the first-load-only calls of the two-map test
   remain unverified against C).
 
+
+## 21. Task 6c, first part: services for distinct maps, and the level change
+
+The native interface grew where the slots distinct maps need (`docs/s4-results.md` 6c-1) touch engine state; the
+adapter only translates:
+- **Queries:** `find_by_string(after, StrField, value)` replaces the two fixed searches as the required method
+  (`find_by_classname`, `find_by_targetname` are defaults over it; `StrField` names the eight string fields a game
+  can search natively); `model(ModelIndex) -> ModelView { path, kind, frames }` (`ModelKind`: brush, studio,
+  sprite).
+- **Services:** `static_decal`, `emit_ambient_sound`, `drop_to_floor` (returns C's code and the trace, which the
+  adapter copies to the globals), `find_client_in_pvs`; `TraceOptions::ignore_glass`.
+- **Engine:** `Engine::change_level` (`SV_ChangeLevel`'s order, `ResetGlobalState` at time 1) next to `load_map`
+  (the `map` command); per-model metadata (kind, frames, a sprite's box) kept with each precached model;
+  `DEFAULT_PLAYER_HULLS` in `csrs-game`, the one copy of `host.player_mins`/`maxs`.
+
+None of these is legacy-only: a native game uses them as it is. The legacy module (`LegacyHooks`) is unchanged.
+The L9 item of section 20 is closed: the level change is recorded from C and compared (6c-2), and the two-map
+test's first-load-only calls are explained by it (`GetGameDescription` only while `hostname` is empty; the game's
+`GameInit` work once per process).

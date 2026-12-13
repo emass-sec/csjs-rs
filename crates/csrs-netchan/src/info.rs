@@ -52,6 +52,29 @@ pub fn value_for_key<'a>(info: &'a str, key: &str) -> &'a str {
     ""
 }
 
+/// `Info_SetValueForKey` (`common/infostring.c:410-484`) for building a string key by key: a key or value with a
+/// backslash, a quote or `..`, or longer than 127 bytes, is refused (`false`); an empty value removes nothing here and
+/// adds nothing; a pair that would pass `maxsize` is left out (C drops it unless the key is "important", which none
+/// of a server's own info keys is). Characters up to 13 are dropped, as C copies only those above; the `team` key's
+/// value is lowercased. The caller adds each key once (C removes an existing key first).
+pub fn append_value_for_key(s: &mut String, key: &str, value: &str, maxsize: usize) -> bool {
+    const MAX_KV_SIZE: usize = 128;
+    let bad = |t: &str| t.contains('\\') || t.contains('"') || t.contains("..") || t.len() > MAX_KV_SIZE - 1;
+    if key.starts_with('*') || bad(key) || bad(value) {
+        return false;
+    }
+    if value.is_empty() {
+        return true;
+    }
+    let pair = format!("\\{key}\\{value}");
+    if pair.len() + s.len() > maxsize {
+        return true;
+    }
+    let team = key.eq_ignore_ascii_case("team");
+    s.extend(pair.chars().filter(|&c| c as u32 > 13).map(|c| if team { c.to_ascii_lowercase() } else { c }));
+    true
+}
+
 /// `COM_Nibble` (`common.c:550-568`): note that a non-hex character gives the *character* `'0'`
 /// (0x30), not 0.
 pub fn com_nibble(c: u8) -> u8 {
@@ -73,4 +96,23 @@ pub fn hex16_to_u64(s: &[u8; 16]) -> u64 {
         v = (v << 8) | byte as u64;
     }
     v
+}
+
+#[cfg(test)]
+mod append_tests {
+    use super::append_value_for_key;
+
+    #[test]
+    fn appends_as_info_set_value_for_key() {
+        let mut s = String::new();
+        assert!(append_value_for_key(&mut s, "p", "49", 512));
+        assert!(append_value_for_key(&mut s, "team", "AB", 512));
+        assert!(append_value_for_key(&mut s, "empty", "", 512));
+        assert_eq!(s, "\\p\\49\\team\\ab");
+        assert!(!append_value_for_key(&mut s, "host", "a\\b", 512), "a backslash is refused");
+        assert!(!append_value_for_key(&mut s, "*star", "1", 512), "star keys are refused");
+        let max = s.len() + 3;
+        assert!(append_value_for_key(&mut s, "long", "x", max), "left out, not refused");
+        assert_eq!(s, "\\p\\49\\team\\ab");
+    }
 }

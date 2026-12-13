@@ -15,7 +15,7 @@
 //! the message's point or its fat PAS.
 
 use csrs_bitio::BitWriter;
-use csrs_game::{ClientId, Dest, EngineError, EntFlags, EntityStore, MsgArg, MsgSize, Record, SetKind, UserMsgId, Vec3};
+use csrs_game::{ClientId, Dest, EngineError, EntFlags, EntityId, EntityStore, MsgArg, MsgSize, Record, SetKind, UserMsgId, Vec3};
 use csrs_world::vis::VisSet;
 
 use crate::{Engine, SoundEvent, State};
@@ -300,99 +300,130 @@ impl<S: EntityStore> Engine<S> {
     /// centre (`MSG_PAS_R`; `MSG_ALL` for `CHAN_STATIC`, `SND_STOP` or a single-player server; the sign-on for
     /// `SND_SPAWNING`).
     pub(crate) fn start_sound(&mut self, ev: SoundEvent, filter: Option<ClientId>) {
-        const SND_VOLUME: u32 = 1 << 0;
-        const SND_ATTENUATION: u32 = 1 << 1;
-        const SND_SEQUENCE: u32 = 1 << 2;
-        const SND_PITCH: u32 = 1 << 3;
-        const SND_SENTENCE: u32 = 1 << 4;
-        const SND_STOP: u32 = 1 << 5;
-        const SND_SPAWNING: u32 = 1 << 8;
-        const SND_FILTER_CLIENT: u32 = 1 << 11;
-        const SND_RESTORE_POSITION: u32 = 1 << 12;
-        const CHAN_STREAM: i32 = 5;
-        const CHAN_STATIC: i32 = 6;
-        const MAX_SOUNDS_NONSENTENCE: i32 = 2048;
         let Some(i) = self.resolve(ev.ent) else { return };
         let r = self.rec(i);
         let (mins, maxs, o) = (r.mins(), r.maxs(), r.origin());
         let origin = [o[0] + (mins[0] + maxs[0]) * 0.5, o[1] + (mins[1] + maxs[1]) * 0.5, o[2] + (mins[2] + maxs[2]) * 0.5];
         let mut flags = ev.flags as u32;
         if filter.is_some() {
-            flags |= SND_FILTER_CLIENT;
+            flags |= snd::FILTER_CLIENT;
         }
-        let to = if flags & SND_SPAWNING != 0 {
+        let to = if flags & snd::SPAWNING != 0 {
             To::Init
-        } else if ev.channel == CHAN_STATIC || self.settings.max_clients <= 1 || flags & SND_STOP != 0 {
+        } else if ev.channel == snd::CHAN_STATIC || self.settings.max_clients <= 1 || flags & snd::STOP != 0 {
             To::All
         } else {
             To::Pas { reliable: true }
         };
-        let filter_ci = (flags & SND_FILTER_CLIENT != 0).then_some(filter).flatten().map(|c| usize::from(c.0));
-        // `SV_BuildSoundMsg`: clamps, the sample's index (or a sentence number), the optional bytes.
-        let vol = ((ev.volume * 255.0) as i32).clamp(0, 255);
-        let attn = ev.attenuation.clamp(0.0, 4.0);
-        let mut chan = ev.channel.clamp(0, 7);
-        let pitch = ev.pitch.clamp(0, 255);
-        let sample = ev.sample.as_str();
+        let filter_ci = (flags & snd::FILTER_CLIENT != 0).then_some(filter).flatten().map(|c| usize::from(c.0));
+        let built = self.sound_msg(i as u32, ev.channel, &ev.sample, ev.volume, ev.attenuation, flags, ev.pitch, origin);
+        self.sound_out.push(ev);
+        if let Some(w) = built {
+            self.multicast(to, Some(origin), &w, false, filter_ci);
+        }
+    }
+
+    /// `pfnEmitAmbientSound` (`sv_game.c:2072-2089`): `SND_SPAWNING` while loading, which sends it in the sign-on,
+    /// else to everyone (always for `SND_STOP`); `CHAN_STATIC` at `pos`, on the entity's slot, or the world's (0) for
+    /// an invalid one. Not queued for observers: it belongs to no entity's sound channel.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn ambient_sound(&mut self, ent: Option<EntityId>, pos: Vec3, sample: &str, volume: f32, attenuation: f32, flags: i32, pitch: i32) {
+        let mut flags = flags as u32;
+        if self.state == State::Loading {
+            flags |= snd::SPAWNING;
+        }
+        let to = if flags & snd::SPAWNING != 0 && flags & snd::STOP == 0 { To::Init } else { To::All };
+        let index = ent.and_then(|e| self.resolve(e)).map_or(0, |i| i as u32);
+        if let Some(w) = self.sound_msg(index, snd::CHAN_STATIC, sample, volume, attenuation, flags, pitch, pos) {
+            self.multicast(to, Some(pos), &w, false, None);
+        }
+    }
+
+    /// `SV_BuildSoundMsg` (`sv_game.c:1927-2025`): clamps, the sample's index (or a sentence number), the optional
+    /// bytes, the entity and the position; `None` when it writes nothing (no sample, not precached) or the message is
+    /// `svc_restoresound`, which carries a playing position only a saved game has.
+    #[allow(clippy::too_many_arguments)]
+    fn sound_msg(&mut self, entity: u32, channel: i32, sample: &str, volume: f32, attenuation: f32, mut flags: u32, pitch: i32, origin: Vec3) -> Option<BitWriter> {
+        const MAX_SOUNDS_NONSENTENCE: i32 = 2048;
+        let vol = ((volume * 255.0) as i32).clamp(0, 255);
+        let attn = attenuation.clamp(0.0, 4.0);
+        let mut chan = channel.clamp(0, 7);
+        let pitch = pitch.clamp(0, 255);
+        if sample.is_empty() {
+            self.messages.push("SV_BuildSoundMsg: passed NULL sample".into());
+            return None;
+        }
         let digits = |s: &str| s.as_bytes().first().is_some_and(u8::is_ascii_digit);
         let index = if let Some(n) = sample.strip_prefix('!').filter(|s| digits(s)) {
             let n = csrs_netchan::info::q_atoi(n);
             if n >= MAX_SOUNDS_NONSENTENCE {
-                flags |= SND_SENTENCE | SND_SEQUENCE;
+                flags |= snd::SENTENCE | snd::SEQUENCE;
                 n - MAX_SOUNDS_NONSENTENCE
             } else {
-                flags |= SND_SENTENCE;
+                flags |= snd::SENTENCE;
                 n
             }
         } else if let Some(n) = sample.strip_prefix('#').filter(|s| digits(s)) {
-            flags |= SND_SENTENCE | SND_SEQUENCE;
+            flags |= snd::SENTENCE | snd::SEQUENCE;
             csrs_netchan::info::q_atoi(n)
         } else {
             if sample.starts_with('*') {
-                chan = CHAN_STREAM;
+                chan = snd::CHAN_STREAM;
             }
             match self.sounds.iter().position(|s| s.eq_ignore_ascii_case(sample)).filter(|&k| k > 0) {
                 Some(k) => k as i32,
                 None => {
                     self.messages.push(format!("SV_StartSound: {sample} not precached"));
-                    self.sound_out.push(ev);
-                    return;
+                    return None;
                 }
             }
         };
-        let restore = flags & SND_RESTORE_POSITION != 0;
+        let restore = flags & snd::RESTORE_POSITION != 0;
         if vol != 255 {
-            flags |= SND_VOLUME;
+            flags |= snd::VOLUME;
         }
         if attn != 0.0 {
-            flags |= SND_ATTENUATION;
+            flags |= snd::ATTENUATION;
         }
         if pitch != 100 {
-            flags |= SND_PITCH;
+            flags |= snd::PITCH;
         }
-        flags &= !(SND_RESTORE_POSITION | SND_FILTER_CLIENT | SND_SPAWNING);
+        flags &= !(snd::RESTORE_POSITION | snd::FILTER_CLIENT | snd::SPAWNING);
+        if restore {
+            return None;
+        }
         let coord = |v: f32| ((v * 8.0) as i32) as i16;
         let snd = csrs_msg::svc::Sound {
             flags,
             sound: index as u32,
             channel: chan as u32,
-            volume: (flags & SND_VOLUME != 0).then_some(vol as u8),
-            attenuation: (flags & SND_ATTENUATION != 0).then_some((attn * 64.0).min(255.0) as u8),
-            pitch: (flags & SND_PITCH != 0).then_some(pitch as u8),
-            entity: i as u32,
+            volume: (flags & snd::VOLUME != 0).then_some(vol as u8),
+            attenuation: (flags & snd::ATTENUATION != 0).then_some((attn * 64.0).min(255.0) as u8),
+            pitch: (flags & snd::PITCH != 0).then_some(pitch as u8),
+            entity,
             origin: [coord(origin[0]), coord(origin[1]), coord(origin[2])],
             restore: None,
         };
-        self.sound_out.push(ev);
-        if restore {
-            // `svc_restoresound` carries the playing position, which only a saved game has.
-            return;
-        }
-        let Some(t) = self.tables.as_ref() else { return };
+        let t = self.tables.as_ref()?;
         let mut w = buffer(MAX_MULTICAST);
         csrs_msg::svc::write(&mut w, t, &csrs_msg::svc::Svc::Sound(snd));
-        self.multicast(to, Some(origin), &w, false, filter_ci);
+        Some(w)
     }
+}
+
+/// The sound flags and channels (`common/const.h`).
+mod snd {
+    pub const VOLUME: u32 = 1 << 0;
+    pub const ATTENUATION: u32 = 1 << 1;
+    pub const SEQUENCE: u32 = 1 << 2;
+    pub const PITCH: u32 = 1 << 3;
+    pub const SENTENCE: u32 = 1 << 4;
+    pub const STOP: u32 = 1 << 5;
+    pub const SPAWNING: u32 = 1 << 8;
+    pub const FILTER_CLIENT: u32 = 1 << 11;
+    pub const RESTORE_POSITION: u32 = 1 << 12;
+    pub const CHAN_STREAM: i32 = 5;
+    pub const CHAN_STATIC: i32 = 6;
 }
 
 /// `SV_SendUserReg` (`sv_game.c:3446-3452`): number, size as a word (-1 is 0xFFFF), name.

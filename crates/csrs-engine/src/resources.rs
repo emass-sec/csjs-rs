@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use csrs_game::EntityStore;
+use csrs_game::{EntityStore, ModelKind, Vec3};
 use csrs_world::studio::{StudioModel, StudioRef};
 use csrs_world::ModelRef;
 
@@ -149,11 +149,17 @@ impl Resources for MemResources {
 /// `Mod_ForName` for a precached model: a brush submodel by number, a studio model parsed (or preloaded by the
 /// host), anything else an empty collision model. A missing studio model leaves the index without a model, as the
 /// C engine leaves `sv.models[i]` null (`SV_ModelHandle` then answers nothing).
-pub(crate) fn load_model<S: EntityStore>(e: &mut Engine<S>, path: &str) -> Option<ModelRef> {
+///
+/// Also what the C engine's `model_t` would say about the model (S4 task 6c): its kind and `numframes`, or `None`
+/// where `sv.models[i]` stays null. Sprites are read for their header only; they do not collide.
+pub(crate) fn load_model<S: EntityStore>(e: &mut Engine<S>, path: &str) -> (Option<ModelRef>, Option<crate::ModelMeta>) {
     let lower = path.to_ascii_lowercase();
     if let Some(n) = lower.strip_prefix('*') {
-        let n: usize = n.parse().ok()?;
-        return e.world.as_ref().filter(|w| n < w.map.bsp.models.len()).map(|_| ModelRef::Brush(n));
+        let found = n.parse::<usize>().ok().filter(|&n| e.world.as_ref().is_some_and(|w| n < w.map.bsp.models.len()));
+        return match found {
+            Some(n) => (Some(ModelRef::Brush(n)), Some((ModelKind::Brush, 2, None))),
+            None => (None, None),
+        };
     }
     if lower.ends_with(".mdl") {
         let model = match e.preloaded.iter().position(|(k, _)| k.eq_ignore_ascii_case(path)) {
@@ -162,14 +168,40 @@ pub(crate) fn load_model<S: EntityStore>(e: &mut Engine<S>, path: &str) -> Optio
         };
         let Some(m) = model else {
             e.messages.push(format!("model {path} could not be loaded"));
-            return None;
+            return (None, None);
         };
-        let w = e.world.as_mut()?;
-        let flags = m.flags;
+        let Some(w) = e.world.as_mut() else { return (None, None) };
+        let (flags, frames) = (m.flags, m.body_variations);
         w.studio.models.push(m);
-        return Some(ModelRef::Studio(StudioRef { id: (w.studio.models.len() - 1) as u32, flags }));
+        return (Some(ModelRef::Studio(StudioRef { id: (w.studio.models.len() - 1) as u32, flags })), Some((ModelKind::Studio, frames, None)));
     }
-    Some(ModelRef::Other)
+    if lower.ends_with(".spr") {
+        let header = e.resources.load(path).and_then(|b| sprite_header(&b));
+        return (Some(ModelRef::Other), header.map(|(n, bounds)| (ModelKind::Sprite, n, Some(bounds))));
+    }
+    (Some(ModelRef::Other), None)
+}
+
+/// A sprite's frame count and bounds from its header (`Mod_LoadSpriteModel`, `mod_sprite.c:240-295`; `sprite.h`):
+/// `bounds[2]` (width, height) at byte 16 and `numframes` at byte 24 of a Quake or 32-bit sprite (versions 1 and 32,
+/// `dsprite_q1_t`), at bytes 20 and 28 of a Half-Life sprite (version 2, `dsprite_hl_t`); the model's box is half the
+/// width across and half the height up and down. `None` for anything the engine would not load: another ident or
+/// version, a short header, or no frames (C then leaves the box empty).
+pub(crate) fn sprite_header(b: &[u8]) -> Option<(i32, (Vec3, Vec3))> {
+    let word = |at: usize| Some(i32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?));
+    if b.get(..4)? != b"IDSP" {
+        return None;
+    }
+    let (bounds, n) = match word(4)? {
+        1 | 32 if b.len() >= 36 => (16, word(24)?),
+        2 if b.len() >= 40 => (20, word(28)?),
+        _ => return None,
+    };
+    if n <= 0 {
+        return None;
+    }
+    let (w, h) = (word(bounds)? as f32 * 0.5, word(bounds + 4)? as f32 * 0.5);
+    Some((n, ([-w, -w, -h], [w, w, h])))
 }
 
 #[cfg(test)]
@@ -199,5 +231,26 @@ mod tests {
         d.extend_from_slice(&e);
         assert_eq!(wad_lump_names(&d), vec!["crate".to_owned()]);
         assert!(wad_lump_names(b"WAD3").is_empty());
+    }
+
+    #[test]
+    fn sprite_headers() {
+        let mut hl = b"IDSP".to_vec();
+        hl.extend_from_slice(&2i32.to_le_bytes());
+        hl.resize(40, 0);
+        hl[20..24].copy_from_slice(&64i32.to_le_bytes());
+        hl[24..28].copy_from_slice(&30i32.to_le_bytes());
+        hl[28..32].copy_from_slice(&7i32.to_le_bytes());
+        assert_eq!(sprite_header(&hl), Some((7, ([-32.0, -32.0, -15.0], [32.0, 32.0, 15.0]))));
+        let mut q1 = b"IDSP".to_vec();
+        q1.extend_from_slice(&1i32.to_le_bytes());
+        q1.resize(36, 0);
+        q1[16..20].copy_from_slice(&9i32.to_le_bytes());
+        q1[24..28].copy_from_slice(&3i32.to_le_bytes());
+        assert_eq!(sprite_header(&q1), Some((3, ([-4.5, -4.5, 0.0], [4.5, 4.5, 0.0]))));
+        assert_eq!(sprite_header(&hl[..39]), None, "short header");
+        hl[28..32].copy_from_slice(&0i32.to_le_bytes());
+        assert_eq!(sprite_header(&hl), None, "no frames");
+        assert_eq!(sprite_header(b"IDST\x02\0\0\0"), None, "not a sprite");
     }
 }

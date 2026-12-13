@@ -38,6 +38,7 @@ fn synth_model() -> StudioModel {
     StudioModel {
         flags: 0,
         numbones: 3,
+        body_variations: 1,
         hitboxes: vec![hb(0, 6, 6.0), hb(1, 2, 9.0), hb(2, 1, 5.0)],
         sequences: vec![Sequence { bbmin: [-16.0, -16.0, -36.0], bbmax: [16.0, 16.0, 36.0], blendstart: -90.0, blendend: 90.0 }],
     }

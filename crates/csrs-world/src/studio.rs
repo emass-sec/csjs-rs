@@ -74,6 +74,10 @@ pub struct Sequence {
 pub struct StudioModel {
     pub flags: u32,
     pub numbones: usize,
+    /// `Mod_StudioBodyVariations` (`mod_studio.c:965-982`): the product of every body part's `nummodels`, 1 with
+    /// none; the engine's `model_t::numframes` for a studio model (`pfnModelFrames`). C multiplies `int`s; this
+    /// wraps where C would overflow.
+    pub body_variations: i32,
     pub hitboxes: Vec<Hitbox>,
     pub sequences: Vec<Sequence>,
 }
@@ -126,7 +130,12 @@ impl StudioModel {
             let f = |o| rd_f32(b, at + o).unwrap_or_default();
             sequences.push(Sequence { bbmin: rd_v3(b, at + 96).unwrap_or_default(), bbmax: rd_v3(b, at + 108).unwrap_or_default(), blendstart: f(136), blendend: f(144) });
         }
-        Ok(StudioModel { flags: h(136)? as u32, numbones, hitboxes, sequences })
+        // `mstudiobodyparts_t`: name[64], `nummodels` at 64, 76 bytes each.
+        let mut body_variations = 1i32;
+        for at in table(b, h(204)?, h(208)?, 76, "body part table outside the file")? {
+            body_variations = body_variations.wrapping_mul(h(at + 64)?);
+        }
+        Ok(StudioModel { flags: h(136)? as u32, numbones, body_variations, hitboxes, sequences })
     }
 }
 
@@ -551,7 +560,7 @@ mod tests {
 
     fn model(n: usize) -> StudioModel {
         let hb = |i: usize| Hitbox { bone: (i % 2) as i32, group: i as i32 + 100, bbmin: [-1.0; 3], bbmax: [2.0; 3] };
-        StudioModel { flags: 0, numbones: 2, hitboxes: (0..n).map(hb).collect(), sequences: vec![] }
+        StudioModel { flags: 0, numbones: 2, body_variations: 1, hitboxes: (0..n).map(hb).collect(), sequences: vec![] }
     }
 
     /// A minimal studio file: one body part with one model of the given vertices, the given bones (value, scale),
@@ -701,6 +710,21 @@ mod tests {
         assert_eq!(c.planes[21 * 6..22 * 6], a.planes[21 * 6..22 * 6]);
         assert_ne!(c.planes[0], a.planes[0]);
         assert_eq!(c.hitgroups[21], 121);
+    }
+
+    #[test]
+    fn body_variations_multiply_the_body_parts() {
+        let mut f = vec![0u8; 244 + 2 * 76];
+        f[..4].copy_from_slice(b"IDST");
+        f[4] = 10;
+        assert_eq!(StudioModel::parse(&f).unwrap().body_variations, 1, "no body parts");
+        f[204] = 2;
+        f[208..212].copy_from_slice(&244i32.to_le_bytes());
+        f[244 + 64] = 3;
+        f[244 + 76 + 64] = 2;
+        assert_eq!(StudioModel::parse(&f).unwrap().body_variations, 6);
+        f[204] = 3; // a third part past the end
+        assert!(StudioModel::parse(&f).is_err());
     }
 
     #[test]

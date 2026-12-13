@@ -346,6 +346,21 @@ pub(crate) fn enter(name: &str, entity: Option<(u16, u32)>, arg: Option<&str>) -
     at
 }
 
+/// The game's time on a call logged at depth 0 (the spy writes `t` on top-level records only): taken from the lent
+/// context, if one is published.
+pub(crate) fn top_time(at: Option<usize>) {
+    if let Some(t) = crate::active::try_cx(|cx| cx.time()) {
+        top_time_is(at, t);
+    }
+}
+
+/// [`top_time`] with the time given (a legacy hook holds its context itself).
+pub(crate) fn top_time_is(at: Option<usize>, t: f64) {
+    if at.is_some() && with(|r| r.depth) == 1 {
+        set_fact(at, "t", num(t as f32));
+    }
+}
+
 pub(crate) fn exit() {
     with(|r| r.depth = r.depth.saturating_sub(1));
     let at = OPEN.with_borrow_mut(Vec::pop).flatten();
@@ -427,6 +442,9 @@ pub(crate) fn state_facts<C: csrs_game::Context + ?Sized>(at: Option<usize>, pre
             "eff" => r.effects().to_string(),
             "nt" => num(r.nextthink()),
             "sf" => r.spawnflags().to_string(),
+            // Only when set, as the spy writes them (S4 task 6c).
+            "tn" if r.targetname() != csrs_game::StrId::EMPTY => cx.string(r.targetname()).into_owned(),
+            "tg" if r.target() != csrs_game::StrId::EMPTY => cx.string(r.target()).into_owned(),
             _ => continue,
         };
         // Keys are static: leak-free concatenation through a fixed table.
@@ -444,11 +462,11 @@ fn fact_key(prefix: &'static str, key: &'static str) -> &'static str {
             }
         };
     }
-    keys!("model", "mi", "org", "ang", "mins", "maxs", "size", "absmin", "absmax", "vel", "solid", "mt", "flags", "eff", "nt", "sf")
+    keys!("model", "mi", "org", "ang", "mins", "maxs", "size", "absmin", "absmax", "vel", "solid", "mt", "flags", "eff", "nt", "sf", "tn", "tg")
 }
 
 /// The keys of `st` after `Spawn`.
-pub(crate) const SPAWN_STATE: [&str; 14] = ["model", "mi", "org", "ang", "mins", "maxs", "absmin", "absmax", "solid", "mt", "flags", "eff", "nt", "sf"];
+pub(crate) const SPAWN_STATE: [&str; 16] = ["model", "mi", "org", "ang", "mins", "maxs", "absmin", "absmax", "solid", "mt", "flags", "eff", "nt", "sf", "tn", "tg"];
 
 /// How many of the 159 engine slots the adapter implements (the coverage table's count).
 pub fn implemented_slots() -> usize {

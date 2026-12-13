@@ -139,6 +139,14 @@ pub enum State {
     Active,
 }
 
+/// What the engine keeps of a precached model besides its collision data: its kind, `model_t::numframes`
+/// (`ModelFrames`), and a sprite's box (`mod->mins`/`maxs`, which `SV_SetModel` gives an entity for any model that is
+/// not a studio model; a brush model's box comes from the map).
+/// The bandwidth test datagram's header: `-1`, `testpacket\0` and the CRC (`sv_init.c:888-895`).
+const TEST_HEADER: usize = 4 + 11 + 4;
+
+pub(crate) type ModelMeta = (csrs_game::ModelKind, i32, Option<(Vec3, Vec3)>);
+
 /// The engine's part of a slot (section 5: slot bookkeeping is the engine's alone).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Slot {
@@ -217,6 +225,9 @@ pub struct Engine<S: EntityStore> {
     /// `sv.model_precache`; index 0 is empty.
     pub(crate) models: Vec<String>,
     pub(crate) model_refs: Vec<Option<ModelRef>>,
+    /// Per model index, what `model_t` the C engine would hold: its kind and `numframes` (S4 task 6c); `None` where
+    /// `sv.models[i]` is null (index 0, a model that could not be loaded, a format the server does not load).
+    pub(crate) model_meta: Vec<Option<ModelMeta>>,
     pub(crate) sounds: Vec<String>,
     pub(crate) time: f64,
     pub(crate) frametime: f64,
@@ -260,6 +271,9 @@ pub struct Engine<S: EntityStore> {
     pub(crate) hulls: PlayerHulls,
     pub(crate) materials: Option<Vec<u8>>,
     pub(crate) resources: Box<dyn Resources>,
+    /// `svs.testpacket_buf` past its header (`SV_GenerateTestPacket`, `sv_init.c:855-915`): the first bytes of
+    /// `gfx.wad` the bandwidth test cuts its payload from, built once at the first multiplayer spawn.
+    pub(crate) test_data: Option<Vec<u8>>,
     /// `host.draw_decals` from index 1 (`resources::decal_list`), built when the resources are set.
     pub(crate) decals: Vec<String>,
     /// Studio models the host built in memory, found by name at precache (tests).
@@ -278,6 +292,13 @@ pub struct Engine<S: EntityStore> {
     pub(crate) wad_usage: Vec<(String, u32)>,
     pub(crate) user_msgs: Vec<msg::UserMsg>,
     pub(crate) light_styles: Vec<msg::LightStyle>,
+    /// `sv.ignored_world_decals`: static decals dropped because the sign-on buffer was full.
+    pub ignored_world_decals: u32,
+    /// `sv.lastcheck`, `sv.lastchecktime` (`server.h:135-136`) and the static `clientpvs` (`sv_game.c`): the client
+    /// `FindClientInPVS` last cycled to, when, and its PVS. Per level, as `sv` is (`SV_SpawnServer` wipes it,
+    /// `sv_init.c:977`); `clientpvs` is a file-level static C never clears.
+    pub(crate) check_client: (usize, f64),
+    pub(crate) client_pvs: Vec<u8>,
     /// `sv.signon`, `sv.reliable_datagram`, `sv.datagram`.
     pub(crate) signon: csrs_bitio::BitWriter,
     pub(crate) reliable_datagram: csrs_bitio::BitWriter,
@@ -309,11 +330,8 @@ impl<S: EntityStore> core::fmt::Debug for Engine<S> {
     }
 }
 
-/// `host.player_mins`/`player_maxs` before the game's `GetHullBounds` (`host.c`).
-const DEFAULT_HULLS: PlayerHulls = PlayerHulls {
-    mins: [[-16.0, -16.0, -36.0], [-16.0, -16.0, -18.0], [0.0; 3], [-32.0, -32.0, -32.0]],
-    maxs: [[16.0, 16.0, 36.0], [16.0, 16.0, 18.0], [0.0; 3], [32.0, 32.0, 32.0]],
-};
+/// `host.player_mins`/`player_maxs` before the game's `GetHullBounds`: [`csrs_game::DEFAULT_PLAYER_HULLS`].
+const DEFAULT_HULLS: PlayerHulls = PlayerHulls { mins: csrs_game::DEFAULT_PLAYER_HULLS.0, maxs: csrs_game::DEFAULT_PLAYER_HULLS.1 };
 
 /// Why a map could not be loaded.
 #[derive(Debug)]
@@ -325,6 +343,8 @@ pub enum LoadError {
     Full,
     /// `Host_Error` while marking forced files (`SV_TransferConsistencyInfo`: a same-bounds model without bounds).
     Consistency(String),
+    /// `changelevel` with no active map (`SV_ChangeLevel`: "server not running").
+    NotRunning,
 }
 
 impl core::fmt::Display for LoadError {
@@ -334,6 +354,7 @@ impl core::fmt::Display for LoadError {
             LoadError::Lump(e) => write!(f, "entity lump: {e}"),
             LoadError::Full => write!(f, "no free edicts"),
             LoadError::Consistency(e) => write!(f, "consistency: {e}"),
+            LoadError::NotRunning => write!(f, "server not running"),
         }
     }
 }
@@ -354,6 +375,7 @@ impl<S: EntityStore> Engine<S> {
             map_name: String::new(),
             models: vec![String::new()],
             model_refs: vec![None],
+            model_meta: vec![None],
             sounds: vec![String::new()],
             time: 0.0,
             frametime: 0.0,
@@ -386,6 +408,7 @@ impl<S: EntityStore> Engine<S> {
             hulls: DEFAULT_HULLS,
             materials: None,
             resources: Box::new(NoResources),
+            test_data: None,
             decals: Vec::new(),
             preloaded: Vec::new(),
             cvars,
@@ -397,6 +420,9 @@ impl<S: EntityStore> Engine<S> {
             wad_usage: Vec::new(),
             user_msgs: Vec::new(),
             light_styles: vec![msg::LightStyle::default(); msg::MAX_LIGHTSTYLES],
+            ignored_world_decals: 0,
+            check_client: (0, 0.0),
+            client_pvs: Vec::new(),
             signon: msg::buffer(msg::MAX_INIT_MSG),
             reliable_datagram: msg::buffer(msg::MAX_DATAGRAM),
             datagram: msg::buffer(msg::MAX_DATAGRAM),
@@ -624,6 +650,44 @@ impl<S: EntityStore> Engine<S> {
     /// when it is missing, player movement treats every texture as concrete, which changes footstep sounds and the
     /// texture type the game sees, so it is reported in [`Engine::messages`]. A host that wants to refuse such a
     /// root checks it first with [`validate_game_data`].
+    /// `SV_GenerateTestPacket` (`sv_init.c:855-915`): dropped when `sv_allow_testpacket` is off; otherwise built once,
+    /// in multiplayer, from the first `FRAGMENT_MAX_SIZE` (64000) bytes of `gfx.wad` less the header
+    /// (`-1`, `testpacket\0`, the CRC: 19 bytes), and only when the file is at least that long. C keeps a table of
+    /// running CRCs; [`Self::test_packet`] computes the one it needs.
+    fn generate_test_packet(&mut self) {
+        const MAX: usize = 64000;
+        if self.cvars.float("sv_allow_testpacket") == 0.0 {
+            self.test_data = None;
+            return;
+        }
+        if self.test_data.is_some() || self.settings.max_clients <= 1 {
+            return;
+        }
+        let Some(wad) = self.resources.load("gfx.wad") else { return };
+        if wad.len() < MAX {
+            return;
+        }
+        self.test_data = Some(wad[..MAX - TEST_HEADER].to_vec());
+    }
+
+    /// Whether `getchallenge` offers the bandwidth test (`!sv_allow_testpacket.value || !svs.testpacket_buf` is the
+    /// skip flag, `sv_client.c:3277`).
+    pub(crate) fn offers_test_packet(&self) -> bool {
+        self.cvars.float("sv_allow_testpacket") != 0.0 && self.test_data.is_some()
+    }
+
+    /// The test datagram for `bandwidth <protocol> <size>` (`SV_TestBandWidth`, `sv_client.c:886-904`), after the
+    /// caller's size checks (more than 508, at most 1400): the payload fills the datagram to `size` bytes, the CRC is
+    /// the running one over it. `None` when the offset falls outside the data (C answers with a challenge).
+    pub(crate) fn test_packet(&self, size: i32) -> Option<csrs_signon::oob::TestPacket> {
+        let data = self.test_data.as_deref()?;
+        let ofs = usize::try_from(size - TEST_HEADER as i32 - 1).ok()?;
+        // C's check is `ofs > filelen`; `ofs == filelen` would read one past its table, and is out of reach anyway
+        // (the size is at most 1400).
+        let payload = data.get(..=ofs)?.to_vec();
+        Some(csrs_signon::oob::TestPacket { crc: csrs_signon::oob::test_crc(&payload), payload })
+    }
+
     pub fn set_resources(&mut self, r: Box<dyn Resources>) {
         self.materials = r.load("sound/materials.txt");
         self.decals = resources::decal_list(r.as_ref());
@@ -885,8 +949,30 @@ impl<S: EntityStore> Engine<S> {
     }
 
     /// Loads a map and spawns its entities (`SV_SpawnServer` + `SV_SpawnEntities`), then activates it
-    /// (`SV_ActivateServer`). A map already running is deactivated first.
+    /// (`SV_ActivateServer`), as the `map` command does. A map already running is deactivated first.
     pub fn load_map<G>(&mut self, game: &mut G, name: &str, bsp: &[u8]) -> Result<(), LoadError>
+    where
+        G: for<'a> Game<Cx<'a, S>>,
+    {
+        self.load(game, name, bsp, false)
+    }
+
+    /// A level change (`changelevel`, multiplayer: `SV_ChangeLevel` without a saved game, `sv_save.c:2036-2104`):
+    /// the running map deactivated, then the new one spawned as by [`Engine::load_map`], except that the game's
+    /// `ResetGlobalState` comes after `SV_SpawnServer` and so sees the new map's time, 1, where `map` runs it during
+    /// the shutdown, on the old time (task 6c, the level-change log). C refuses when no map is active.
+    pub fn change_level<G>(&mut self, game: &mut G, name: &str, bsp: &[u8]) -> Result<(), LoadError>
+    where
+        G: for<'a> Game<Cx<'a, S>>,
+    {
+        if self.state != State::Active {
+            self.messages.push("changelevel: server not running".into());
+            return Err(LoadError::NotRunning);
+        }
+        self.load(game, name, bsp, true)
+    }
+
+    fn load<G>(&mut self, game: &mut G, name: &str, bsp: &[u8], level_change: bool) -> Result<(), LoadError>
     where
         G: for<'a> Game<Cx<'a, S>>,
     {
@@ -914,9 +1000,14 @@ impl<S: EntityStore> Engine<S> {
         self.state = State::Loading;
         self.models = vec![String::new(), format!("maps/{name}.bsp")];
         self.model_refs = vec![None, Some(ModelRef::Brush(0))];
+        // Every brush model has two frames, "regular and alternate animation"; the submodels are copies of the
+        // world's `model_t` (`mod_bmodel.c:2117`, `:2191`).
+        let brush = Some((csrs_game::ModelKind::Brush, 2, None));
+        self.model_meta = vec![None, brush];
         for i in 1..nsub {
             self.models.push(format!("*{i}"));
             self.model_refs.push(Some(ModelRef::Brush(i)));
+            self.model_meta.push(brush);
         }
         self.sounds = vec![String::new()];
         // `memset( &sv, 0, sizeof( sv ))` (`SV_SpawnServer`): the per-map network tables start empty; the world and
@@ -930,6 +1021,8 @@ impl<S: EntityStore> Engine<S> {
         self.generic = vec![String::new()];
         self.light_styles = vec![msg::LightStyle::default(); msg::MAX_LIGHTSTYLES];
         self.signon = msg::buffer(msg::MAX_INIT_MSG);
+        self.ignored_world_decals = 0;
+        self.check_client = (0, 0.0);
         self.reliable_datagram = msg::buffer(msg::MAX_DATAGRAM);
         self.datagram = msg::buffer(msg::MAX_DATAGRAM);
         self.baselines = vec![None; self.settings.max_edicts];
@@ -941,6 +1034,8 @@ impl<S: EntityStore> Engine<S> {
         self.wad_usage = wad_usage(&lump, &self.world.as_ref().expect("world").map.bsp, self.resources.as_ref());
         // `SV_UpdateMovevars( true )` (`sv_init.c:1064`).
         self.refresh_movevars();
+        // `SV_GenerateTestPacket` (`sv_init.c:1070`).
+        self.generate_test_packet();
         // The world and the client slots.
         let nclients = usize::from(self.settings.max_clients);
         self.ensure_slots(nclients + 1);
@@ -963,6 +1058,9 @@ impl<S: EntityStore> Engine<S> {
         // The game's time stays the previous one through `ResetGlobalState` (run by `SV_ShutdownGame`, before the
         // spawn) and `GetGameDescription` (`sv_init.c:966`); `sv.time = svgame.globals->time = 1.0f` follows
         // (`sv_init.c:978`). 0 before the first map, as the C reference log records (task 6b-R, review M3).
+        if level_change {
+            self.globals_time = 1.0;
+        }
         self.event(game, "dll.ResetGlobalState", None, |g, cx| g.map_start(cx));
         self.globals_time = self.time;
         lump::load_entities(self, game, &lump)?;

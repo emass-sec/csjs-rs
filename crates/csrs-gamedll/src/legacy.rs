@@ -56,7 +56,8 @@ impl LegacyHooks<CEdictStore> for CLegacy {
         if unsafe { (*side).native } {
             return false;
         }
-        report::enter("dll.SetAbsBox", r.serial(slot).map(|s| (slot as u16, s)), None);
+        let at = report::enter("dll.SetAbsBox", r.serial(slot).map(|s| (slot as u16, s)), None);
+        report::top_time_is(at, cx.time());
         // SAFETY: the game's own function on a record of the block, derived from its raw base (rule 1); the engine
         // holds no reference to the record during the link and reads `absmin`/`absmax` back afterwards. The context
         // it was given is lent for the call (rule 4).
@@ -85,7 +86,8 @@ pub(crate) fn free_private<'a>(cx: &'a mut (dyn Context<Store = CEdictStore> + '
         return;
     }
     if let Some(f) = on_free {
-        report::enter("new.OnFreeEntPrivateData", r.serial(i).map(|s| (i as u16, s)), None);
+        let at = report::enter("new.OnFreeEntPrivateData", r.serial(i).map(|s| (i as u16, s)), None);
+        report::top_time_is(at, cx.time());
         // SAFETY: the game's own function on a record of the block; `cx` is lent for the call (rule 4).
         active::with_active(cx, || unsafe { f(p) });
         report::exit();

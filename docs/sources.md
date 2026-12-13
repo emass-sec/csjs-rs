@@ -745,3 +745,39 @@ Run: `csrs-gamedll` tests (native, i686, Miri in four modes), `tests/map_load.rs
 `target/gamedll-m1/`), the workspace tests, Clippy, `scripts/wasm-check.sh` with 15 crates, `experiments/synth-run`
 (and the same run on `85d4738` in a scratch worktree, since removed), `cmd_replay` on both S3 captures, hygiene.
 No web sources were used.
+
+## S4 task 6c, first part (read 2026-12-13)
+
+Xash3D (the fork's engine, `~/code/csjs/game/engine/engine`, read-only):
+- `server/sv_game.c:193-209`, `:274-292` (`SV_CopyTraceToGlobal`, `SV_ConvertTrace`), `:216-265` (`SV_SetModel`),
+  `:492-513` (`SV_CreateDecal`), `:1325` (`pfnModelFrames`), `:1467-1515` (`SV_FindEntityByString`), `:1599-1715`
+  (`SV_CheckClientPVS`, `pfnFindClientInPVS`), `:1847-1873` (`pfnDropToFloor`), `:1927-2025` (`SV_BuildSoundMsg`),
+  `:2072-2090` (`pfnEmitAmbientSound`), `:2097-2105` (`pfnTraceLine`), `:3685` (`pfnStaticDecal`), `:3815-3826`,
+  `:5327` (`GetGameDescription` at load);
+- `server/sv_save.c:2036-2104` (`SV_ChangeLevel`); `server/sv_init.c:148-188` (`SV_SoundIndex`), `:950-982`
+  (`SV_SpawnServer`: salts, hostname, `sv` wiped, time 1.0); `server/sv_move.c:210-226` (`SV_VecToYaw`);
+  `server/sv_world.c:196`, `:1295-1341` (`SV_Move`); `server/sv_pmove.c:449` (`GetHullBounds` with the defaults);
+  `server/sv_phys.c:2115-2127` (engine features); `server/server.h:135-136` (`lastcheck`);
+- `common/common.c:60-140` (the generator, `COM_SetRandomSeed`); `common/host.c:405-421` (features);
+  `common/mod_studio.c:965-982`, `:1126-1226`; `common/mod_bmodel.c:2117`, `:2191`; `common/mod_sprite.c:15-50`,
+  `:240-295`; `engine/sprite.h:70-119` (`dsprite_q1_t`, `dsprite_hl_t`); `common/cvardef.h:49-82` (cvar flags);
+  `common/masterlist.c:175-190`, `common/sounds.c:100-115` (other engine draws, ruled out for these sessions).
+
+Xash3D, for the handshake answers (6c-6): `engine/server/sv_client.c:149-159` (`SV_SendChallenge`), `:861-905`
+(`SV_TestBandWidth`), `:926-974` (`SV_Info`), `:44-62` (`SV_GetPlayerCount`), `:3269`, `:3277` (the dispatch);
+`engine/server/sv_init.c:855-915` (`SV_GenerateTestPacket`), `:1070`; `engine/server/sv_main.c:155`
+(`sv_allow_testpacket`); `engine/server/server.h:550-556` (`SV_HavePassword`); `engine/common/infostring.c:410-484`
+(`Info_SetValueForStarKey`, `Info_SetValueForKey`); `engine/common/protocol.h:175`, `:354`.
+
+ReGameDLL (`target/license-review/regamedll-upstream`, read-only): `dlls/world.cpp:292` (`InstallGameRules` at every
+`worldspawn`). For the next part (the movement path), read but not yet used in committed code: the fork's copy
+`game/cs16-client/3rdparty/ReGameDLL_CS/regamedll/pm_shared/pm_shared.cpp:355`, `:2229-2246`, `:2356-2365`, `:2755`,
+`:3510-3540` (`PM_Move`), and `dlls/util.cpp:420-431` (`UTIL_PlayerByIndex`).
+
+Repo inputs: `e2e/s05/out/calllog-levels-v1/` (recorded this session with `e2e/s05/scenarios/calllog-levels.scn`
+on the SSE2 reference engine and the spy), `seed.txt` beside it and beside `calllog-dust2-v3` (recovered with
+`rng_oracle`), the game data under the fork's `website/public/game-data` (mounted read-only).
+
+Run: `scripts/gamedll-m1.sh` (M1, two maps, level changes; both fills), the workspace tests, Clippy,
+`scripts/wasm-check.sh`, `experiments/synth-run` (and the same run on `e1786bf` in a scratch worktree, since removed),
+Miri (x86-64 and i686, Stacked and Tree Borrows), `experiments/valgrind/run.sh`, hygiene. No web sources were used.

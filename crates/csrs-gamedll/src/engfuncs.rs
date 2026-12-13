@@ -27,6 +27,7 @@ use csrs_game::{ClientId, Dest, EntityId, ForceType, MsgArg, MsgSize, StrId, Use
 use crate::active::{self, with_cx};
 use crate::adapter::{self, CBox, CText, CvarLink, MsgBuild, OnUnsupported};
 use crate::legacy::free_private;
+use crate::library::c_str_lossy;
 use crate::region;
 use crate::report::{self, SLOTS};
 use csrs_game::Record;
@@ -65,7 +66,8 @@ pub(crate) fn guard<R>(who: &str, fail: R, f: impl FnOnce() -> R) -> R {
 fn typed<R>(slot: usize, ent: Option<(u16, u32)>, arg: Option<String>, fail: R, f: impl FnOnce() -> R) -> R {
     guard(&LOG_NAMES[slot], fail, || {
         report::call(slot);
-        report::enter(&LOG_NAMES[slot], ent, arg.as_deref());
+        let at = report::enter(&LOG_NAMES[slot], ent, arg.as_deref());
+        report::top_time(at);
         report::testkit::fire(slot);
         let r = f();
         report::exit();
@@ -78,6 +80,7 @@ fn typed_r<R>(slot: usize, ent: Option<(u16, u32)>, arg: Option<String>, fail: R
     guard(&LOG_NAMES[slot], fail, || {
         report::call(slot);
         let at = report::enter(&LOG_NAMES[slot], ent, arg.as_deref());
+        report::top_time(at);
         report::testkit::fire(slot);
         let r = f();
         report::exit();
@@ -456,6 +459,12 @@ unsafe extern "C" fn MessageBegin(msg_dest: c_int, msg_type: c_int, pOrigin: *co
     // SAFETY: a vector from the game.
     let origin = unsafe { vec3(pOrigin) };
     typed(46, tag(ed), Some(format!("{msg_dest} {msg_type}")), (), || {
+        if report::logging() {
+            report::fact("a.org", origin.map_or_else(|| "null".into(), report::vec3));
+            // The spy writes the edict's index, -1 for none (`NUM_FOR_EDICT` of a valid edict).
+            let r = region::current();
+            report::fact("a.target", if ed.is_null() { "-1".into() } else { r.index_of(ed).map_or_else(|| "-1".into(), |i| i.to_string()) });
+        }
         let open = adapter::with(|a| a.msg.replace(MsgBuild { dest: msg_dest, msg_type, origin, ed, args: Vec::new() }).is_some());
         if open == Some(true) {
             report::bad_arg(46, "a message begun while another was open (Host_Error in C); the open one is dropped");
@@ -689,6 +698,9 @@ unsafe extern "C" fn CVarSetString(szVarName: *const c_char, szValue: *const c_c
     // SAFETY: C strings from the game.
     let (name, value) = unsafe { (text(60, szVarName), text(60, szValue)) };
     typed(60, None, name.clone(), (), || {
+        if report::logging() {
+            report::fact("a.v", value.clone().unwrap_or_else(|| "null".into()));
+        }
         let (Some(name), Some(value)) = (name, value) else { return };
         with_cx(60, (), |cx| cx.cvar_set(&name, &value));
         after_set(60, &name);
@@ -702,6 +714,20 @@ unsafe extern "C" fn CVarGetPointer(szVarName: *const c_char) -> *mut Cvar {
     let name = unsafe { text(116, szVarName) };
     // SAFETY (show): a cvar this adapter returned, or null.
     typed_r(116, None, name.clone(), ptr::null_mut(), |p| if p.is_null() { "null".into() } else { num(unsafe { (**p).value }) }, || {
+        let p = cvar_pointer(name);
+        if report::logging() && !p.is_null() {
+            // SAFETY: a cvar struct this adapter returns (the game's own or a mirror of ours), live for the process.
+            let (string, flags) = unsafe { (c_str_lossy((*p).string).unwrap_or_default(), (*p).flags) };
+            report::fact("r.string", string);
+            report::fact("r.flags", flags.to_string());
+        }
+        p
+    })
+}
+
+/// The body of [`CVarGetPointer`].
+fn cvar_pointer(name: Option<String>) -> *mut Cvar {
+    {
         let Some(name) = name else { return ptr::null_mut() };
         if let Some(p) = adapter::with(|a| a.cvar(&name).map(|l| l.ptr)).flatten() {
             return p;
@@ -723,7 +749,7 @@ unsafe extern "C" fn CVarGetPointer(szVarName: *const c_char) -> *mut Cvar {
             p
         })
         .unwrap_or(ptr::null_mut())
-    })
+    }
 }
 
 // ---- 61: AlertMessage ----
@@ -732,6 +758,9 @@ unsafe extern "C" fn CVarGetPointer(szVarName: *const c_char) -> *mut Cvar {
 /// `at_logged`).
 fn alert(atype: c_int, msg: &str) {
     typed(61, None, Some(msg.to_owned()), (), || {
+        if report::logging() {
+            report::fact("a.type", atype.to_string());
+        }
         if active::is_active() {
             let _ = active::try_cx(|cx| cx.log(msg));
         } else {
@@ -840,6 +869,9 @@ unsafe extern "C" fn PvAllocEntPrivateData(pEdict: *mut Edict, cb: c_long) -> *m
         let p = heap.mem.alloc_private(i64::from(cb));
         // SAFETY: a record of the block, from its raw base.
         unsafe { (*r.ptr(i)).pvPrivateData = p };
+        if report::logging() {
+            report::fact("r.ok", c_int::from(!p.is_null()).to_string());
+        }
         p
     })
 }
@@ -999,6 +1031,9 @@ unsafe extern "C" fn RegUserMsg(pszName: *const c_char, iSize: c_int) -> c_int {
     // SAFETY: a C string from the game.
     let name = unsafe { text(75, pszName) };
     typed_r(75, None, name.clone(), 0, |r| r.to_string(), || {
+        if report::logging() {
+            report::fact("a.size", iSize.to_string());
+        }
         let Some(name) = name else { return 0 };
         let size = if iSize < 0 { MsgSize::Variable } else { MsgSize::Fixed(u16::try_from(iSize).unwrap_or(u16::MAX)) };
         with_cx(75, 0, |cx| cx.register_message(&name, size).map_or(0, |id| c_int::from(id.0)))
@@ -1019,12 +1054,30 @@ unsafe extern "C" fn ServerPrint(szMsg: *const c_char) {
 // ---- 90..=96: random numbers, time, files ----
 
 /// `COM_RandomLong` through the engine's generator (decision G7: the call order is the contract).
+/// `pfnRandomLong`; the bounds and the draw are logged (task 6c: the generator's sequence is compared with C's).
 unsafe extern "C" fn RandomLong(lLow: c_int, lHigh: c_int) -> c_int {
-    typed(90, None, Some(format!("{lLow} {lHigh}")), 0, || with_cx(90, 0, |cx| cx.random_long(lLow, lHigh)))
+    typed(90, None, Some(format!("{lLow} {lHigh}")), 0, || {
+        let r = with_cx(90, 0, |cx| cx.random_long(lLow, lHigh));
+        if report::logging() {
+            report::fact("a.lo", lLow.to_string());
+            report::fact("a.hi", lHigh.to_string());
+            report::fact("r.r", r.to_string());
+        }
+        r
+    })
 }
 
+/// `pfnRandomFloat`, logged as [`RandomLong`].
 unsafe extern "C" fn RandomFloat(flLow: f32, flHigh: f32) -> f32 {
-    typed(91, None, Some(format!("{} {}", num(flLow), num(flHigh))), 0.0, || with_cx(91, 0.0, |cx| cx.random_float(flLow, flHigh)))
+    typed(91, None, Some(format!("{} {}", num(flLow), num(flHigh))), 0.0, || {
+        let r = with_cx(91, 0.0, |cx| cx.random_float(flLow, flHigh));
+        if report::logging() {
+            report::fact("a.lo", num(flLow));
+            report::fact("a.hi", num(flHigh));
+            report::fact("r.r", num(r));
+        }
+        r
+    })
 }
 
 /// `pfnTime`: `(float)sv.time`, the time the engine shows the game.
@@ -1099,6 +1152,9 @@ unsafe extern "C" fn GetGameDir(szGetGameDir: *mut c_char) {
         }
         let dir = adapter::with(|a| a.config.game_dir.clone()).unwrap_or_default();
         let b = &dir.as_bytes()[..dir.len().min(255)];
+        if report::logging() {
+            report::fact("r.out", String::from_utf8_lossy(b).into_owned());
+        }
         // SAFETY: the game's buffer, at least 256 bytes by the slot's contract.
         unsafe {
             ptr::copy_nonoverlapping(b.as_ptr(), szGetGameDir.cast::<u8>(), b.len());
@@ -1114,7 +1170,7 @@ unsafe extern "C" fn GetInfoKeyBuffer(e: *mut Edict) -> *mut c_char {
         let r = region::current();
         let slot = r.index_of(e).filter(|&i| r.is_valid(i));
         let mc = max_clients();
-        adapter::with(|a| match slot {
+        let p = adapter::with(|a| match slot {
             None => a.localinfo.ptr(),
             Some(0) => a.serverinfo.ptr(),
             Some(i) if i <= mc => {
@@ -1123,7 +1179,12 @@ unsafe extern "C" fn GetInfoKeyBuffer(e: *mut Edict) -> *mut c_char {
             }
             Some(_) => a.empty.ptr(),
         })
-        .unwrap_or(ptr::null_mut())
+        .unwrap_or(ptr::null_mut());
+        if report::logging() && !p.is_null() {
+            // SAFETY: one of the adapter's NUL-terminated info buffers.
+            report::fact("r.r", unsafe { c_str_lossy(p) }.unwrap_or_default());
+        }
+        p
     })
 }
 
@@ -1161,6 +1222,11 @@ unsafe extern "C" fn SetKeyValue(infobuffer: *mut c_char, key: *mut c_char, valu
     let (k, v) = unsafe { (text(108, key), text(108, value)) };
     typed(108, None, k.clone(), (), || {
         let (Some(k), Some(v)) = (k, v) else { return };
+        // SAFETY: the game's NUL-terminated info buffer.
+        let buf_text = || if infobuffer.is_null() { "null".to_owned() } else { unsafe { c_str_lossy(infobuffer) }.unwrap_or_default() };
+        if report::logging() {
+            report::fact("a.buf", buf_text());
+        }
         let done = adapter::with(|a| {
             if infobuffer == a.localinfo.ptr() {
                 Some(a.localinfo.set(&k, &v))
@@ -1171,6 +1237,9 @@ unsafe extern "C" fn SetKeyValue(infobuffer: *mut c_char, key: *mut c_char, valu
             }
         })
         .flatten();
+        if report::logging() {
+            report::fact("r.buf", buf_text());
+        }
         match done {
             None => report::bad_arg(108, "an info buffer that is neither localinfo nor serverinfo"),
             Some(false) => report::note(format!("SetKeyValue: \"{k}\" refused or did not fit")),
@@ -1199,15 +1268,24 @@ unsafe extern "C" fn PrecacheGeneric(s: *const c_char) -> c_int {
 }
 
 unsafe extern "C" fn IsDedicatedServer() -> c_int {
-    typed(115, None, None, 0, || adapter::with(|a| c_int::from(a.config.dedicated)).unwrap_or(0))
+    typed(115, None, None, 0, || {
+        let r = adapter::with(|a| c_int::from(a.config.dedicated)).unwrap_or(0);
+        if report::logging() {
+            report::fact("r.r", r.to_string());
+        }
+        r
+    })
 }
 
 // ---- 122..=140: events, encoders, consistency, commands ----
 
-unsafe extern "C" fn PrecacheEvent(_type: c_int, psz: *const c_char) -> c_ushort {
+unsafe extern "C" fn PrecacheEvent(type_: c_int, psz: *const c_char) -> c_ushort {
     // SAFETY: a C string from the game.
     let name = unsafe { text(122, psz) };
     typed_r(122, None, name.clone(), 0, |r| r.to_string(), || {
+        if report::logging() {
+            report::fact("a.type", type_.to_string());
+        }
         let Some(name) = name else { return 0 };
         with_cx(122, 0, |cx| match cx.precache_event(&name) {
             Ok(i) => i,
@@ -1237,6 +1315,11 @@ unsafe extern "C" fn ForceUnmodified(type_: c_int, mins: *mut f32, maxs: *mut f3
     // SAFETY: vectors and a C string from the game.
     let (mins, maxs, name) = unsafe { (vec3(mins), vec3(maxs), text(138, filename)) };
     typed(138, None, name.clone(), (), || {
+        if report::logging() {
+            report::fact("a.type", type_.to_string());
+            report::fact("a.mins", mins.map_or_else(|| "null".into(), report::vec3));
+            report::fact("a.maxs", maxs.map_or_else(|| "null".into(), report::vec3));
+        }
         let kind = match type_ {
             0 => ForceType::ExactFile,
             1 => ForceType::ModelSameBounds,
@@ -1421,12 +1504,328 @@ unsafe fn zero_n<T>(p: *mut T, n: usize) {
     }
 }
 
+// ---- 4, 14, 31, 74: the slots other maps need (S4 task 6c) ----
+
+/// An edict as the reference log writes it (`csrs-spy`'s `eref`): `index.serial:classname`, `index.serial` with no
+/// class name, `index.serial!free` for a free slot, `null` for null; anything else is not a record of the block.
+fn edict_text(cx: &active::DynCx, p: *const Edict) -> String {
+    if p.is_null() {
+        return "null".into();
+    }
+    let r = region::current();
+    let Some(i) = r.index_of(p) else { return "not-an-edict".into() };
+    let serial = r.serial(i).unwrap_or(0);
+    if !r.is_valid(i) {
+        return format!("{i}.{serial}!free");
+    }
+    let cls = r.id_of(p).and_then(|id| cx.ent(id)).map(|rec| cx.string_bytes(rec.classname()).into_owned()).unwrap_or_default();
+    if cls.is_empty() {
+        format!("{i}.{serial}")
+    } else {
+        format!("{i}.{serial}:{}", String::from_utf8_lossy(&cls))
+    }
+}
+
+/// `pfnModelFrames` (`sv_game.c:1325-1332`): `model_t::numframes` of the precached model, 1 where `SV_ModelHandle`
+/// finds none (an index out of range, 0, or a model the engine could not load).
+unsafe extern "C" fn ModelFrames(modelIndex: c_int) -> c_int {
+    typed_r(4, None, Some(modelIndex.to_string()), 1, |r| r.to_string(), || {
+        let Ok(index) = u16::try_from(modelIndex) else { return 1 };
+        with_cx(4, 1, |cx| cx.model(csrs_game::ModelIndex(index)).map_or(1, |m| m.frames))
+    })
+}
+
+/// `SV_FindEntityByString` (`sv_game.c:1467-1515`): the next entity whose string field equals the value, or the world
+/// (never null): for an empty value, an unknown field, and no match. The fields the shared record lacks
+/// (`globalname`, `noise`..`noise3`) are C fields this adapter cannot search: reported as unsupported, so the
+/// server stops (review M1) rather than answer "none" where C might find one.
+unsafe extern "C" fn FindEntityByString(pEdictStartSearchAfter: *mut Edict, pszField: *const c_char, pszValue: *const c_char) -> *mut Edict {
+    // SAFETY: C strings from the game.
+    let (field, value) = unsafe {
+        (
+            (!pszField.is_null()).then(|| CStr::from_ptr(pszField).to_bytes().to_vec()),
+            (!pszValue.is_null()).then(|| CStr::from_ptr(pszValue).to_bytes().to_vec()),
+        )
+    };
+    let lossy = |b: &Option<Vec<u8>>| b.as_deref().map_or_else(|| "null".to_owned(), |b| String::from_utf8_lossy(b).into_owned());
+    let arg = format!("{} {}", lossy(&field), lossy(&value));
+    let world = region::current().ptr(0);
+    typed(14, None, Some(arg), world, || {
+        let after = if pEdictStartSearchAfter.is_null() {
+            None
+        } else if let Some(id) = region::current().id_of(pEdictStartSearchAfter) {
+            // A free or reused slot keeps its place: the search goes on after its index (`NUM_FOR_EDICT`).
+            Some(id)
+        } else {
+            report::bad_arg(14, "a start edict that is not a record of the engine's block");
+            return world;
+        };
+        let value = value.unwrap_or_default();
+        let found = with_cx(14, None, |cx| {
+            if report::logging() {
+                report::fact("a.start", edict_text(cx, pEdictStartSearchAfter));
+                report::fact("a.field", lossy(&field));
+                report::fact("a.value", String::from_utf8_lossy(&value).into_owned());
+            }
+            if value.is_empty() {
+                return Some(None);
+            }
+            let name = field.as_deref().unwrap_or_default();
+            let Some(f) = csrs_game::StrField::from_name(name) else {
+                if [&b"globalname"[..], b"noise", b"noise1", b"noise2", b"noise3"].contains(&name) {
+                    return None;
+                }
+                // `Con_Printf( S_ERROR "FindEntityByString: field %s not a string\n" )`, then the world.
+                report::note(format!("FindEntityByString: field {} not a string", String::from_utf8_lossy(name)));
+                return Some(None);
+            };
+            Some(cx.find_by_string(after, f, &value))
+        });
+        let Some(found) = found else {
+            unsupported_then::<14, ()>(|| ());
+            return world;
+        };
+        let p = found.map_or(world, |id| region::current().ptr(usize::from(id.index())));
+        if report::logging() {
+            let text = with_cx(14, String::new(), |cx| edict_text(cx, p));
+            report::set_result(open(), text);
+        }
+        p
+    })
+}
+
+/// `pfnTraceLine` (`sv_game.c:2097-2105`): `SV_Move` with a point (`fNoMonsters`' low byte is the move type, its high
+/// byte `ignore_glass`), `globals->trace_flags` read for `FTRACE_SIMPLEBOX`; the result copied to the globals
+/// (`SV_CopyTraceToGlobal`, which clears `trace_flags`) and to the game's `TraceResult` (`SV_ConvertTrace`), a missing
+/// hit entity becoming the world.
+unsafe extern "C" fn TraceLine(v1: *const f32, v2: *const f32, fNoMonsters: c_int, pentToSkip: *mut Edict, ptr: *mut CTrace) {
+    // SAFETY: vectors from the game.
+    let (start, end) = unsafe { (vec3(v1), vec3(v2)) };
+    let arg = match (start, end) {
+        (Some(a), Some(b)) => Some(format!("{} {} {fNoMonsters}", report::vec3(a), report::vec3(b))),
+        _ => None,
+    };
+    typed(31, None, arg, (), || {
+        let (Some(start), Some(end)) = (start, end) else {
+            // C reads through the null vector and crashes.
+            report::bad_arg(31, "a null vector");
+            // SAFETY: the game's trace result, if any.
+            unsafe { zero_n(ptr, 1) };
+            return;
+        };
+        let skip = if pentToSkip.is_null() { None } else { entity(31, pentToSkip) };
+        let ignore = match fNoMonsters & 0xFF {
+            1 => csrs_game::IgnoreMonsters::Yes,
+            2 => csrs_game::IgnoreMonsters::Missile,
+            _ => csrs_game::IgnoreMonsters::No,
+        };
+        let o = csrs_game::TraceOptions { ignore, skip, simple_box: adapter::trace_flags() & 1 != 0, ignore_glass: fNoMonsters >> 8 != 0 };
+        let r = region::current();
+        let done = with_cx(31, None, |cx| {
+            if report::logging() {
+                report::fact("a.nm", fNoMonsters.to_string());
+                report::fact("a.skip", edict_text(cx, pentToSkip));
+            }
+            let t = cx.trace_line(start, end, o);
+            let hit = t.hit.map_or(r.ptr(0), |h| r.ptr(usize::from(h.index())));
+            if report::logging() {
+                trace_facts(cx, &t, hit);
+            }
+            Some((t, hit))
+        });
+        let Some((t, hit)) = done else {
+            // SAFETY: the game's trace result, if any.
+            unsafe { zero_n(ptr, 1) };
+            return;
+        };
+        adapter::copy_trace_to_globals(&t, hit);
+        if !ptr.is_null() {
+            // SAFETY: the game's `TraceResult` (`SV_ConvertTrace` returns for a null one).
+            unsafe {
+                ptr.write_unaligned(CTrace {
+                    fAllSolid: c_int::from(t.all_solid),
+                    fStartSolid: c_int::from(t.start_solid),
+                    fInOpen: c_int::from(t.in_open),
+                    fInWater: c_int::from(t.in_water),
+                    flFraction: t.fraction,
+                    vecEndPos: t.end,
+                    flPlaneDist: t.plane_dist,
+                    vecPlaneNormal: t.plane_normal,
+                    pHit: hit,
+                    iHitgroup: t.hitgroup,
+                })
+            };
+        }
+    })
+}
+
+/// A trace result as the reference log's `r.tr` records it.
+fn trace_facts(cx: &active::DynCx, t: &csrs_game::TraceResult, hit: *mut Edict) {
+    report::fact("r.tr.as", c_int::from(t.all_solid).to_string());
+    report::fact("r.tr.ss", c_int::from(t.start_solid).to_string());
+    report::fact("r.tr.io", c_int::from(t.in_open).to_string());
+    report::fact("r.tr.iw", c_int::from(t.in_water).to_string());
+    report::fact("r.tr.fr", num(t.fraction));
+    report::fact("r.tr.end", report::vec3(t.end));
+    report::fact("r.tr.pd", num(t.plane_dist));
+    report::fact("r.tr.pn", report::vec3(t.plane_normal));
+    report::fact("r.tr.hit", edict_text(cx, hit));
+    report::fact("r.tr.hg", t.hitgroup.to_string());
+}
+
+/// `pfnGetModelPtr` (`sv_game.c:3429-3438`): `Mod_StudioExtradata` of the edict's model: the studio data as a
+/// dedicated server holds it, the file's first `studiohdr_t::length` bytes (`mod_studio.c:1185-1190`), or null for an
+/// invalid edict or a model that is not a loaded studio model. The data is the adapter's ([`crate::cmem`]), one copy
+/// per model kept for the process, read by C only.
+unsafe extern "C" fn GetModelPtr(pEdict: *mut Edict) -> *mut c_void {
+    typed(74, tag(pEdict), None, ptr::null_mut(), || {
+        let Some(id) = entity(74, pEdict) else { return ptr::null_mut() };
+        let path = with_cx(74, None, |cx| {
+            let rec = cx.ent(id)?;
+            let mi = rec.modelindex();
+            if report::logging() {
+                report::fact("a.mi", mi.0.to_string());
+                report::fact("a.model", cx.string(rec.model()).into_owned());
+            }
+            let m = cx.model(mi).filter(|m| m.kind == csrs_game::ModelKind::Studio)?;
+            let path = m.path.to_owned();
+            // The bytes are read once per model and process; the engine already accepted the file as a studio model.
+            let data = cx.load_file(&path).and_then(|b| studio_extradata(&b).map(<[u8]>::to_vec));
+            Some((path, data))
+        });
+        let p = match path {
+            Some((path, data)) => adapter::with(|a| a.heap.mem.studio(&path, || data)).unwrap_or(ptr::null_mut()),
+            None => ptr::null_mut(),
+        };
+        if report::logging() {
+            report::fact("r.ok", u8::from(!p.is_null()).to_string());
+        }
+        p.cast()
+    })
+}
+
+/// The part of a studio file `Mod_LoadStudioModel` keeps on a dedicated server: `studiohdr_t::length` bytes from the
+/// start (`mod_studio.c:1185-1190`), after the version check (`Mod_SwapStudioModel`, `IDST` version 10) and the
+/// header size check (`phdr->length < sizeof( studiohdr_t )`, 244 bytes). `None` where C refuses the model, and where
+/// `length` runs past the file (C would read past its buffer).
+pub fn studio_extradata(b: &[u8]) -> Option<&[u8]> {
+    if b.get(..4)? != b"IDST" || i32::from_le_bytes(b.get(4..8)?.try_into().ok()?) != 10 {
+        return None;
+    }
+    let len = usize::try_from(i32::from_le_bytes(b.get(72..76)?.try_into().ok()?)).ok()?;
+    (len >= 244).then(|| b.get(..len)).flatten()
+}
+
+/// `pfnStaticDecal` (`sv_game.c:3685-3688`): a permanent decal in the sign-on, written as C's `MSG_Write*` truncate
+/// the `int`s (`decalIndex` and `modelIndex` as words, `entityIndex` as a short, its sign deciding the form).
+unsafe extern "C" fn StaticDecal(origin: *const f32, decalIndex: c_int, entityIndex: c_int, modelIndex: c_int) {
+    // SAFETY: a vector from the game.
+    let org = unsafe { vec3(origin) };
+    typed(111, None, None, (), || {
+        let Some(org) = org else {
+            report::bad_arg(111, "a null origin");
+            return;
+        };
+        with_cx(111, (), |cx| cx.static_decal(org, decalIndex as u16, entityIndex, modelIndex as u16));
+    })
+}
+
+/// `pfnVecToYaw` → `SV_VecToYaw` (`sv_move.c:210-226`): 0 for a null vector or one with no x and y; otherwise the
+/// `atan2` of the floats promoted to double, in degrees, truncated to an `int`, then made positive. `f64::atan2` is the
+/// same libm call in this process.
+unsafe extern "C" fn VecToYaw(rgflVector: *const f32) -> f32 {
+    // SAFETY: a vector from the game.
+    let v = unsafe { vec3(rgflVector) };
+    typed(9, None, None, 0.0, || {
+        if report::logging() {
+            report::fact("a.v", v.map_or_else(|| "null".into(), report::vec3));
+        }
+        let yaw = vec_to_yaw(v);
+        if report::logging() {
+            report::fact("r.r", num(yaw));
+        }
+        yaw
+    })
+}
+
+/// `SV_VecToYaw`, the arithmetic.
+pub fn vec_to_yaw(v: Option<Vec3>) -> f32 {
+    let Some(v) = v else { return 0.0 };
+    if v[1] == 0.0 && v[0] == 0.0 {
+        return 0.0;
+    }
+    let mut yaw = (f64::from(v[1]).atan2(f64::from(v[0])) * 180.0 / core::f64::consts::PI) as i32 as f32;
+    if yaw < 0.0 {
+        yaw += 360.0;
+    }
+    yaw
+}
+
+/// `pfnEmitAmbientSound` (`sv_game.c:2072-2089`). A null sample writes nothing (`SV_BuildSoundMsg`'s check); a null
+/// position is reported (C writes through it).
+unsafe extern "C" fn EmitAmbientSound(ent: *mut Edict, pos: *mut f32, samp: *const c_char, vol: f32, attn: f32, fFlags: c_int, pitch: c_int) {
+    // SAFETY: a vector and a C string from the game.
+    let (p, sample) = unsafe { (vec3(pos), text(30, samp)) };
+    typed(30, tag(ent), None, (), || {
+        if report::logging() {
+            report::fact("a.pos", p.map_or_else(|| "null".into(), report::vec3));
+            report::fact("a.sample", sample.clone().unwrap_or_else(|| "null".into()));
+            report::fact("a.vol", num(vol));
+            report::fact("a.attn", num(attn));
+            report::fact("a.flags", fFlags.to_string());
+            report::fact("a.pitch", pitch.to_string());
+        }
+        let Some(p) = p else {
+            report::bad_arg(30, "a null position");
+            return;
+        };
+        let e = if ent.is_null() { None } else { region::current().index_of(ent).and_then(|i| region::current().is_valid(i).then(|| region::current().id_of(ent)).flatten()) };
+        with_cx(30, (), |cx| cx.emit_ambient_sound(e, p, sample.as_deref().unwrap_or(""), vol, attn, fFlags, pitch));
+    })
+}
+
+/// `pfnDropToFloor` (`sv_game.c:1847-1873`): 0 for an invalid edict; otherwise the engine's drop, its trace copied to
+/// the globals (`SV_Move` → `SV_CopyTraceToGlobal`, which clears `trace_flags`).
+unsafe extern "C" fn DropToFloor(e: *mut Edict) -> c_int {
+    typed(26, tag(e), None, 0, || {
+        let Some(id) = entity(26, e) else { return 0 };
+        let simple_box = adapter::trace_flags() & 1 != 0;
+        let r = region::current();
+        with_cx(26, 0, |cx| {
+            let Some((code, t)) = cx.drop_to_floor(id, simple_box) else { return 0 };
+            let hit = t.hit.map_or(r.ptr(0), |h| r.ptr(usize::from(h.index())));
+            adapter::copy_trace_to_globals(&t, hit);
+            if report::logging() {
+                report::fact("r.r", code.to_string());
+                if let Some(rec) = cx.ent(id) {
+                    let (org, flags, ground) = (rec.origin(), rec.flags().0, rec.groundentity());
+                    report::fact("r.org", report::vec3(org));
+                    report::fact("r.flags", flags.to_string());
+                    report::fact("r.ground", edict_text(cx, r.ptr_for(ground)));
+                }
+            }
+            code
+        })
+    })
+}
+
+/// `pfnFindClientInPVS` (`sv_game.c:1664-1715`): the world for an invalid edict or no client in view.
+unsafe extern "C" fn FindClientInPVS(e: *mut Edict) -> *mut Edict {
+    let r = region::current();
+    typed(17, tag(e), None, r.ptr(0), || {
+        let Some(id) = entity(17, e) else { return r.ptr(0) };
+        with_cx(17, r.ptr(0), |cx| {
+            let found = cx.find_client_in_pvs(id);
+            let p = r.ptr_for(found);
+            let p = if p.is_null() { r.ptr(0) } else { p };
+            report::set_result(open(), edict_text(cx, p));
+            p
+        })
+    })
+}
+
 // The slots with out-parameters: their own stubs, so `Continue` leaves no out-parameter unwritten. Signatures as in
 // `csrs_abi::tables::EngineFuncs` (from `engine/eiface.h`).
-unsafe extern "C" fn TraceLine(_v1: *const f32, _v2: *const f32, _no: c_int, _skip: *mut Edict, ptr: *mut CTrace) {
-    // SAFETY: the game's trace result.
-    unsupported_then::<31, ()>(|| unsafe { zero_n(ptr, 1) })
-}
 unsafe extern "C" fn TraceToss(_e: *mut Edict, _ign: *mut Edict, ptr: *mut CTrace) {
     // SAFETY: as above.
     unsupported_then::<32, ()>(|| unsafe { zero_n(ptr, 1) })
@@ -1565,13 +1964,13 @@ pub(crate) fn build() -> (CBox<EngineFuncs>, [bool; SLOTS]) {
 
 table! {
     0 pfnPrecacheModel = PrecacheModel, 1 pfnPrecacheSound = PrecacheSound, 2 pfnSetModel = SetModel,
-    3 pfnModelIndex, 4 pfnModelFrames, 5 pfnSetSize = SetSize, 6 pfnChangeLevel, 7 pfnGetSpawnParms,
-    8 pfnSaveSpawnParms, 9 pfnVecToYaw, 10 pfnVecToAngles = VecToAngles, 11 pfnMoveToOrigin, 12 pfnChangeYaw, 13 pfnChangePitch,
-    14 pfnFindEntityByString, 15 pfnGetEntityIllum, 16 pfnFindEntityInSphere, 17 pfnFindClientInPVS,
+    3 pfnModelIndex, 4 pfnModelFrames = ModelFrames, 5 pfnSetSize = SetSize, 6 pfnChangeLevel, 7 pfnGetSpawnParms,
+    8 pfnSaveSpawnParms, 9 pfnVecToYaw = VecToYaw, 10 pfnVecToAngles = VecToAngles, 11 pfnMoveToOrigin, 12 pfnChangeYaw, 13 pfnChangePitch,
+    14 pfnFindEntityByString = FindEntityByString, 15 pfnGetEntityIllum, 16 pfnFindEntityInSphere, 17 pfnFindClientInPVS = FindClientInPVS,
     18 pfnEntitiesInPVS, 19 pfnMakeVectors = MakeVectors, 20 pfnAngleVectors = AngleVectors,
     21 pfnCreateEntity = CreateEntity, 22 pfnRemoveEntity = RemoveEntity, 23 pfnCreateNamedEntity = CreateNamedEntity,
-    24 pfnMakeStatic, 25 pfnEntIsOnFloor, 26 pfnDropToFloor, 27 pfnWalkMove, 28 pfnSetOrigin = SetOrigin,
-    29 pfnEmitSound, 30 pfnEmitAmbientSound, 31 pfnTraceLine = TraceLine, 32 pfnTraceToss = TraceToss, 33 pfnTraceMonsterHull = TraceMonsterHull,
+    24 pfnMakeStatic, 25 pfnEntIsOnFloor, 26 pfnDropToFloor = DropToFloor, 27 pfnWalkMove, 28 pfnSetOrigin = SetOrigin,
+    29 pfnEmitSound, 30 pfnEmitAmbientSound = EmitAmbientSound, 31 pfnTraceLine = TraceLine, 32 pfnTraceToss = TraceToss, 33 pfnTraceMonsterHull = TraceMonsterHull,
     34 pfnTraceHull = TraceHull, 35 pfnTraceModel = TraceModel, 36 pfnTraceTexture, 37 pfnTraceSphere = TraceSphere,
     38 pfnGetAimVector = GetAimVector,
     39 pfnServerCommand = ServerCommand, 40 pfnServerExecute = ServerExecute, 41 pfnClientCommand,
@@ -1586,7 +1985,7 @@ table! {
     65 pfnFreeEntPrivateData = FreeEntPrivateData, 66 pfnSzFromIndex = SzFromIndex, 67 pfnAllocString = AllocString,
     68 pfnGetVarsOfEnt = GetVarsOfEnt, 69 pfnPEntityOfEntOffset = PEntityOfEntOffset,
     70 pfnEntOffsetOfPEntity = EntOffsetOfPEntity, 71 pfnIndexOfEdict = IndexOfEdict,
-    72 pfnPEntityOfEntIndex = PEntityOfEntIndex, 73 pfnFindEntityByVars = FindEntityByVars, 74 pfnGetModelPtr,
+    72 pfnPEntityOfEntIndex = PEntityOfEntIndex, 73 pfnFindEntityByVars = FindEntityByVars, 74 pfnGetModelPtr = GetModelPtr,
     75 pfnRegUserMsg = RegUserMsg, 76 pfnAnimationAutomove, 77 pfnGetBonePosition = GetBonePosition, 78 pfnFunctionFromName,
     79 pfnNameForFunction, 80 pfnClientPrintf, 81 pfnServerPrint = ServerPrint, 82 pfnCmd_Args, 83 pfnCmd_Argv,
     84 pfnCmd_Argc, 85 pfnGetAttachment = GetAttachment, 86 pfnCRC32_Init = CRC32_Init, 87 pfnCRC32_ProcessBuffer, 88 pfnCRC32_ProcessByte,
@@ -1595,7 +1994,7 @@ table! {
     97 pfnEndSection, 98 pfnCompareFileTime, 99 pfnGetGameDir = GetGameDir, 100 pfnCvar_RegisterVariable,
     101 pfnFadeClientVolume, 102 pfnSetClientMaxspeed, 103 pfnCreateFakeClient, 104 pfnRunPlayerMove,
     105 pfnNumberOfEntities, 106 pfnGetInfoKeyBuffer = GetInfoKeyBuffer, 107 pfnInfoKeyValue = InfoKeyValue,
-    108 pfnSetKeyValue = SetKeyValue, 109 pfnSetClientKeyValue, 110 pfnIsMapValid, 111 pfnStaticDecal,
+    108 pfnSetKeyValue = SetKeyValue, 109 pfnSetClientKeyValue, 110 pfnIsMapValid, 111 pfnStaticDecal = StaticDecal,
     112 pfnPrecacheGeneric = PrecacheGeneric, 113 pfnGetPlayerUserId, 114 pfnBuildSoundMsg,
     115 pfnIsDedicatedServer = IsDedicatedServer, 116 pfnCVarGetPointer = CVarGetPointer, 117 pfnGetPlayerWONId,
     118 pfnInfo_RemoveKey, 119 pfnGetPhysicsKeyValue, 120 pfnSetPhysicsKeyValue, 121 pfnGetPhysicsInfoString,
@@ -1613,7 +2012,7 @@ table! {
 }
 
 /// The slots whose entry is an out-parameter stub (reports and stops, or zero-fills), not an implementation.
-const OUT_PARAM_STUBS: [usize; 12] = [10, 31, 32, 33, 34, 35, 37, 38, 77, 85, 86, 139];
+const OUT_PARAM_STUBS: [usize; 11] = [10, 32, 33, 34, 35, 37, 38, 77, 85, 86, 139];
 
 /// Which slots have a trampoline, for the coverage table.
 pub(crate) fn implemented() -> [bool; SLOTS] {
@@ -1634,9 +2033,10 @@ mod tests {
         let (t, implemented) = build();
         // SAFETY: our own table.
         let t = unsafe { &*t.as_ptr() };
-        assert!(t.pfnTraceLine.is_some() && t.pfnClientCommand.is_some(), "stubs fill every unimplemented slot");
-        assert!(implemented[67] && implemented[31], "the table marks every non-generic entry");
-        assert!(!super::implemented()[31], "an out-parameter stub is not an implementation");
+        assert!(t.pfnTraceHull.is_some() && t.pfnClientCommand.is_some(), "stubs fill every unimplemented slot");
+        assert!(implemented[67] && implemented[34], "the table marks every non-generic entry");
+        assert!(!super::implemented()[34], "an out-parameter stub is not an implementation");
+        assert!(super::implemented()[31], "TraceLine is implemented (task 6c)");
         assert_eq!(LOG_NAMES[1], "eng.PrecacheSound");
     }
 
@@ -1647,18 +2047,18 @@ mod tests {
         let (t, _) = build();
         // SAFETY: our own table.
         let t = unsafe { &*t.as_ptr() };
-        let before = report::snapshot().unsupported[31];
+        let before = report::snapshot().unsupported[34];
         // The trace result as plain bytes (so its padding is initialized too), aligned for the C layout, all 0xFF.
         #[repr(C, align(8))]
         struct Buf([u8; core::mem::size_of::<CTrace>()]);
         let mut buf = Buf([0xFF; core::mem::size_of::<CTrace>()]);
         // SAFETY: the stub writes only the trace result, every byte of it, through this pointer.
-        unsafe { t.pfnTraceLine.unwrap()(ptr::null(), ptr::null(), 0, ptr::null_mut(), buf.0.as_mut_ptr().cast::<CTrace>()) };
+        unsafe { t.pfnTraceHull.unwrap()(ptr::null(), ptr::null(), 0, 0, ptr::null_mut(), buf.0.as_mut_ptr().cast::<CTrace>()) };
         assert!(buf.0.iter().all(|&b| b == 0), "out-parameters zero-filled");
         // SAFETY: the generic stub ignores its arguments.
         let r = unsafe { t.pfnGetPlayerWONId.unwrap()(ptr::null_mut()) };
         assert_eq!(r, 0);
-        assert_eq!(report::snapshot().unsupported[31], before + 1);
+        assert_eq!(report::snapshot().unsupported[34], before + 1);
     }
 
     /// Run in a child process (`abort` cannot be caught): the parent test re-runs this binary with a filter and an
