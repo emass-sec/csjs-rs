@@ -317,7 +317,9 @@ where
     }
     // The speed-hack gate (`sv_pmove.c:891-906`): a refused command only adds to the client's command clock.
     let realtime = e.realtime;
-    if !e.clients[usize::from(c.0)].cmd_clock.admit(cmd.msec, realtime) {
+    let cl = &mut e.clients[usize::from(c.0)];
+    let report = !cl.fake;
+    if !cl.cmd_clock.admit(cmd.msec, realtime, report) {
         return;
     }
     if cmd.msec > 50 {

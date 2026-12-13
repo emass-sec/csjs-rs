@@ -357,7 +357,8 @@ impl NetServer {
         let window = challenge_window(e.realtime);
         let own = challenge(&peer.addr, &e.challenge_salt, window);
         let reuse = self.conns.iter().position(|c| c.as_ref().is_some_and(|c| c.peer == peer));
-        let free = self.conns.iter().position(Option::is_none);
+        // A slot without a transport may still hold a fake client (`SV_FindEmptySlot` wants `cs_free`).
+        let free = (0..self.conns.len()).find(|&ci| self.conns[ci].is_none() && !e.clients.get(ci).is_some_and(|cl| cl.fake));
         let placement = if reuse.is_some() { Placement::Reuse } else if free.is_some() { Placement::New } else { Placement::Full };
         let policy = Admission { salts: &e.challenge_salt, addr: peer.addr, realtime: e.realtime, placement };
         // The bandwidth test packet is not offered (`skip_bandwidth_test`): the browser client accepts either.

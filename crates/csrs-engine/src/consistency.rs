@@ -11,9 +11,9 @@
 //!
 //! What a client must prove depends on the check type: an exact file sends the first four bytes of its MD5; a model
 //! with a box sends its studio bounds, which must lie inside the box the game gave (sent to the client in the
-//! resource's reserved bytes: the type, then mins and maxs as little-endian floats). Same-bounds models need the
-//! engine's own copy's studio bounds (`Mod_GetStudioBounds`, which runs the model's animations); this engine does
-//! not compute them yet, so such a file is reported and left unchecked where the C engine stops with an error.
+//! resource's reserved bytes: the type, then mins and maxs as little-endian floats). A same-bounds model sends the
+//! box of the engine's own copy instead (`Mod_GetStudioBounds`, ported as [`csrs_world::studio::studio_bounds`] and
+//! checked bit for bit against the unmodified client's answers for 52 models); the client's box must equal it.
 
 use csrs_game::{ClientId, EntityStore, ForceType, Game, Vec3};
 use csrs_msg::clc::Reply;
@@ -60,7 +60,7 @@ impl<S: EntityStore> Engine<S> {
     /// `SV_TransferConsistencyInfo`: each resource named in the list is marked checked and hashed (a sound's path
     /// gains `sound/`); a model with a box records it in its reserved bytes, which then travel with the resource
     /// list. Counts the checked resources.
-    pub(crate) fn transfer_consistency_info(&mut self) {
+    pub(crate) fn transfer_consistency_info(&mut self) -> Result<(), crate::LoadError> {
         let n = self.resource_list.len();
         self.resource_checked = vec![false; n];
         self.resource_md5 = vec![[0; 16]; n];
@@ -76,23 +76,37 @@ impl<S: EntityStore> Engine<S> {
                 self.resource_md5[i] = csrs_msg::md5::md5(&bytes);
             }
             if kind == signon::T_MODEL {
-                match pc.kind {
-                    ForceType::ExactFile | ForceType::ModelSpecifyBoundsIfAvail => {}
-                    ForceType::ModelSameBounds => self.messages.push(format!("consistency: studio bounds of {name} are not computed; its check type cannot be enforced")),
-                    ForceType::ModelSpecifyBounds => {
-                        let mut r = [0u8; 32];
-                        r[0] = pc.kind as u8;
-                        for k in 0..3 {
-                            r[1 + 4 * k..5 + 4 * k].copy_from_slice(&pc.mins[k].to_le_bytes());
-                            r[13 + 4 * k..17 + 4 * k].copy_from_slice(&pc.maxs[k].to_le_bytes());
-                        }
-                        self.resource_list[i].reserved = Some(r);
+                let bounds = match pc.kind {
+                    ForceType::ExactFile | ForceType::ModelSpecifyBoundsIfAvail => None,
+                    ForceType::ModelSameBounds => match self.studio_bounds_of(&path) {
+                        Some(b) => Some(b),
+                        None => return Err(crate::LoadError::Consistency(format!("couldn't get bounds for {path}"))),
+                    },
+                    ForceType::ModelSpecifyBounds => Some((pc.mins, pc.maxs)),
+                };
+                if let Some((mins, maxs)) = bounds {
+                    let mut r = [0u8; 32];
+                    r[0] = pc.kind as u8;
+                    for k in 0..3 {
+                        r[1 + 4 * k..5 + 4 * k].copy_from_slice(&mins[k].to_le_bytes());
+                        r[13 + 4 * k..17 + 4 * k].copy_from_slice(&maxs[k].to_le_bytes());
                     }
+                    self.resource_list[i].reserved = Some(r);
                 }
             }
             total += 1;
         }
         self.num_consistency = total;
+        Ok(())
+    }
+
+    /// `Mod_GetStudioBounds` (`mod_studio.c:914-937`): only a name containing `models` and `.mdl` (with case, as
+    /// `Q_strstr` compares), a file that loads, and a studio header; then every sequence's box.
+    fn studio_bounds_of(&self, path: &str) -> Option<(Vec3, Vec3)> {
+        if !path.contains("models") || !path.contains(".mdl") {
+            return None;
+        }
+        csrs_world::studio::studio_bounds(&self.resources.load(path)?)
     }
 
     /// `SV_SendConsistencyList`: `None` (a single 0 bit) for a single-player server, with `mp_consistency` 0 or

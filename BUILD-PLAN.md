@@ -158,6 +158,7 @@ private until you have looked at them; commit only small, reviewed excerpts.
 | S2      | Rust pmove + parity harness                          | S1 (captures from S0.5)          | 10-15 d                | bit-identical vs C on 10,000+ recorded usercmds                                           |
 | S3      | Protocol crates                                      | captures                         | 15-25 d                | 100 % of captured packets parse and re-encode byte-identically                            |
 | S4      | Rust engine hosting unmodified ReGameDLL             | S2, S3, S0.5                     | 40-80 d                | two browsers buy, shoot, finish a round; no prediction errors in 10 min                   |
+| PT      | Interactive playtesting and live diagnostics *(recurring)* | phase 1: S4 task 5c; phase 2: S4 | 3-6 d + 6-12 d [guess] | phase 1: you play the Rust server in your browser while its console, traces and metrics are watched live; phase 2: the same with ReGameDLL gameplay, markers, recordings and an end-of-session report |
 | S5      | Port the rules to Rust                               | S4                               | 80-200+ d              | per-feature identical message streams vs ReGameDLL                                        |
 | S6      | WebAssembly build                                    | S5 (or the early slice, see 6.1) | 10-20 d                | wasm server plays like S4, memory measured                                                |
 | ~~S6b~~ | ~~Durable Object host~~ **dropped (D8, 2026-12-07)** | S6                               | (5-10 d)               | not attempted: no internet hosting for now                                                |
@@ -561,6 +562,10 @@ Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 censu
    `enginefuncs_t` in census order on top of `csrs-game`; the 84 unused slots are logging stubs that fail loudly. Coverage
    reported as "N of 159 implemented".
 7. **Milestones against the unmodified client**, each a measured check:
+   - **M0-native (reached 2026-12-12, task 5c, accepted):** the unmodified browser client joins a server that is
+     entirely Rust (engine core, network stack, WebSocket host and the synthetic native game), receives continuous
+     snapshots and walks. No C code on the server side. Kept as a regression test from here on: `e2e/s4/browser.sh`,
+     the probe tests and `dust2_walk` (`docs/s4-results.md` 5c-8 to 5c-14);
    - M1: the map loads, `GameInit` and `ServerActivate` run, and the entity spawns match the call log;
    - M2: one browser signs on (map CRC accepted), spawns and walks; the Rust server's traffic, recorded with
      `csrs-capture`, passes the S3 verifiers;
@@ -592,6 +597,55 @@ Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 censu
 
 **Decided (D21, 2026-12-11):** a native Rust game interface is developed during S4, and the C ABI host stays as an
 isolated compatibility adapter for ReGameDLL (section 12). This is stage C of `docs/legacy-to-modern.md`, started early.
+
+---
+
+### PT. Interactive playtesting and live diagnostics  *(recurring workflow; added 2026-12-12)*
+
+You launch the game in your own browser on this machine and play, while I watch the running Rust server: its live
+console, diagnostic traces and performance metrics, and the browser's console. It becomes a recurring step through
+S5 and S6: each newly ported piece of the rules is played by you and observed and diagnosed by me. Everything stays
+local and private (no internet service, nothing published); the existing infrastructure is reused, and diagnostics
+are written in Rust where that is practical.
+
+**Reuse.** `scripts/play-local.sh` (today it starts the unmodified C server, the client website and the asset paths;
+it gains a switch for `csrs-server`), `csrs-server`'s console and status line, the engine's call log (`log.rs`, the
+spy's format), `csrs-capture`'s byte-transparent proxy and S3's strict decoders for the WebSocket traffic, the spy
+and its movement streams for the C reference, `csrs-probe` for scripted companions, and the deterministic replay
+of captured sessions (`cmd_replay`, the movement corpus, `synth-run`).
+
+**Phase 1, available now (after S4 task 5c), with the synthetic Rust game.**
+- Launch: one script starts `csrs-server --game synth` and the client website and prints the page to open; Ctrl-C
+  stops only what it started.
+- You explore the map and test movement and collision by hand (walk, run, jump, duck, ladders, stairs, doors,
+  crates, water).
+- Live monitoring: the server's console and engine messages, the browser console (forwarded to a local file the
+  same way the e2e runs collect it), followed during the session.
+- Structured diagnostics: JSON lines per second (frame time, frame-cost percentiles, clients, entities, messages and
+  bytes in and out, refused commands, decode errors), written by the server itself.
+
+*Done when:* you play a session of at least ten minutes on de_dust2; the console, the browser log and the metrics
+file are followed live and summarised afterwards; nothing leaves the machine.
+
+**Phase 2, required at S4 completion (ReGameDLL through `csrs-gamedll`).**
+- Normal Counter-Strike play: buy, shoot, damage, death, round transitions.
+- Live monitoring of weapons, damage, entity interactions, round state and networking (the call log, filtered).
+- CPU, memory, frame timing and bandwidth measurements.
+- Client prediction errors watched live (the client's prediction corrections against the server's movement, from
+  the captured traffic and the replay of its commands).
+- Trace verbosity and subsystem filters set at run time (console commands to the server).
+- Timestamped bug markers you set while playing (a key or console command), carried into every log and recording.
+- Session recordings (WebSocket capture, call log, movement stream, metrics) that replay deterministically for
+  later analysis and become regression tests.
+- An end-of-session report: the bugs at your markers, anomalies (decode errors, refused commands, prediction
+  corrections, warnings, slow frames) and performance bottlenecks, with times.
+
+*Done when:* a full round on de_dust2 with two players (you, plus a probe or a second browser) produces the report,
+and one recorded session replays to the same server output.
+
+**Afterwards (S5, S6).** Each ported feature is played this way before its stage closes; recordings that show a bug
+become regression tests; S6 adds the wasm-hosted server to the same workflow. S4-CF (branch `exp/s4-cf`, decision
+D22) points its manual playtests at this tooling.
 
 ---
 

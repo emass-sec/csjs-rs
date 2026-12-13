@@ -1,8 +1,27 @@
 # STATUS (resume point)
 
-Updated: 2026-12-12, session 21 (**task 5c done, waiting for review before task 6**). **S4 in progress on `stage/s4`
-(D20, D21). S3 accepted and closed; `stage/s3` merged into `main` (fast-forward, `13ef58e`).** S1 and S2 were closed
-and merged earlier (D18). Nothing pushed.
+Updated: 2026-12-12, session 22 (**task 6 checkpoint 6a done, waiting for review before 6b**). **S4 in progress on
+`stage/s4` (D20, D21). S3 accepted and closed; `stage/s3` merged into `main` (fast-forward, `13ef58e`).** S1 and S2
+were closed and merged earlier (D18). Nothing pushed.
+
+Session 22 (you accepted task 5c, recorded M0-native, and started task 6; details in `docs/s4-results.md` 6a):
+- **The random draws** (6a-1): a traced SSE2 reference engine (`refs/patches/engine-rngtrace.patch`) logs every
+  generator call. Three bot sessions and one real-client session replay call for call on `XashRng` (results and
+  states). The "11 unexplained draws per bot" were seeds of commands the clock gate refused (50 per bot, from the
+  first `SV_CheckCmdTimes`); 5c-4's search had miscounted them. Real clients' commands draw nothing; each real join
+  draws its channel's first sequence. The Rust engine now draws the qport at start and has fake clients
+  (`bot.rs`); a test checks that its own draws follow C's order with nothing in between.
+- **Movement clock** (6a-2): C feeds the stuck check machine uptime as a float; 100 % of 10,100 recorded decisions
+  replay with C's clock, 96.5 % with simulation time, and the difference is float rounding of the uptime. The Rust
+  engine keeps simulation time.
+- **Same-bounds consistency** (6a-3): `studio_bounds` ported; equal bit for bit to the unmodified client's answers
+  for 52 models (260 answers in the S3 captures).
+- **Plan additions:** the playtesting and live diagnostics milestone (PT) in `BUILD-PLAN.md`.
+- **S4-CF** (decision D22) lives on branch `exp/s4-cf` (`e1d8f28`), waiting for your approval before anything touches
+  Cloudflare; see that branch's `docs/cloudflare-feasibility.md`. Its synthetic-game spawn fix is not on this branch yet.
+- **Checks:** 390 tests pass; three targets equal; `cmd_replay` equal; Clippy, wasm-check, Miri (new tests), hygiene
+  clean. The browser join was not rerun (its memory guard refused: 5.4 GB free of 8 GB needed). Committed, not pushed.
+- **Next action: review of 6a**, then 6b (the adapter's foundation, M1).
 
 Session 21, S4 task 5c parts 8-14 (you accepted parts 1-7, approved the scheduler correction and the stale-parent
 deviation, kept the RNG and move-type limitations open, and asked for the sign-on, snapshots and a browser join
@@ -59,7 +78,7 @@ ABI, accepted the Miri fixes and asked to keep the failing case as a regression 
   byte for byte**.
 - **RNG investigation** (5c-4): `rng_oracle --pm --where`. The single hidden draws are the movement code's own
   draws (now placed, so all values reproduce), and the 17 at start fit salts plus qport. 11 draws per joining fake
-  player are still unexplained; six candidate sites are eliminated in the source.
+  player are still unexplained; six candidate sites are eliminated in the source. *(Resolved in 6a-1.)*
 - **Part 5, transport and connection slots** (5c-5): a datagram `Transport` trait and an in-memory backend; MD5
   challenges over 16 salts drawn at map load; S3's admission and sign-on machines; a netchan per slot with its first
   sequence drawn from the engine's generator; `clc_move` into `client_move`; `SV_CheckTimeouts`. A scripted client

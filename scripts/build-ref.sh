@@ -9,6 +9,9 @@
 # (/src/cs16, /src/engine), so paths match. Output, all gitignored: target/refs/<component>-<variant>/
 # with the binary, flags.txt, the compile commands, the compiler's own assembly for the relevant
 # source files (asm/, from the exact compile commands with -S; nothing is disassembled), build.log.
+# Instrumented variants (S4 task 6a): PATCH=<file under refs/patches> applies that patch (patch -p1) to the
+# container's copy before the build, never to the reference tree; TAG=<name> names the output
+# (target/refs/<component>-<variant>-<tag>). Example: PATCH=refs/patches/engine-rngtrace.patch TAG=rngtrace.
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 COMP="${1:?component: regamedll}"; VARIANT="${2:?variant: x87 or sse2}"
@@ -28,16 +31,24 @@ case "$VARIANT" in
   sse2) EXTRA="$SSE2_FLAGS" ;;
   *) echo "variant: x87 or sse2" >&2; exit 2 ;;
 esac
-OUT="$ROOT/target/refs/$COMP-$VARIANT"
+OUT="$ROOT/target/refs/$COMP-$VARIANT${TAG:+-$TAG}"
+PATCHREL=""
+if [ -n "${PATCH:-}" ]; then
+  [ -n "${TAG:-}" ] || { echo "PATCH needs TAG (patched builds never take a plain reference name)" >&2; exit 2; }
+  PATCHREL="$(realpath --relative-to="$ROOT/refs" "$PATCH")"
+  case "$PATCHREL" in ../*) echo "PATCH must be under refs/" >&2; exit 2 ;; esac
+fi
 rm -rf "$OUT"; mkdir -p "$OUT"
 docker image inspect csrs-ref-build >/dev/null 2>&1 || docker build -q -t csrs-ref-build -f "$ROOT/refs/build-image.Dockerfile" "$ROOT/refs"
 if [ "$COMP" = engine ]; then
 # The engine stage of the fork's server/Dockerfile (lines 8-20): waf release build, dedicated,
 # WebSocket listener. Waf adds $CFLAGS from the environment at configure time (checked in the -v log).
-docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e EXTRA="$EXTRA" -e VARIANT="$VARIANT" \
+docker run --rm --network none --memory 4g -u "$(id -u):$(id -g)" -e HOME=/tmp -e EXTRA="$EXTRA" -e VARIANT="$VARIANT" \
+  -e PATCHREL="$PATCHREL" \
   --tmpfs /src:exec,mode=1777,size=6g -v "$SRC":/ref:ro -v "$OUT":/out -v "$ROOT/refs":/refs:ro csrs-ref-build sh -c '
 set -eu
 cp -a /ref /src/engine && cd /src/engine
+if [ -n "$PATCHREL" ]; then patch -p1 --forward < "/refs/$PATCHREL" > /out/patch.log; echo "patch=$PATCHREL" > /out/patch.txt; fi
 export XASH_BUILD_COMMIT_DATE="2026-08-12 13:40:39 +0500"
 {
   echo "variant=$VARIANT"; echo "extra_flags=$EXTRA"; gcc --version | head -1

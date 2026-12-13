@@ -178,9 +178,11 @@ pub struct CmdClock {
 
 impl CmdClock {
     /// `SV_RunCmd`'s gate: `true` when the command may run. A refused command still counts towards `cmdtime`.
-    pub fn admit(&mut self, msec: u8, realtime: f64) -> bool {
+    /// The first refusal is reported (a warning, and towards `sv_speedhack_kick`) only for a network client: C skips
+    /// a fake client's report (`sv_pmove.c:893`), so `report` is false for one.
+    pub fn admit(&mut self, msec: u8, realtime: f64, report: bool) -> bool {
         if self.ignorecmdtime > realtime {
-            if !self.warned {
+            if report && !self.warned {
                 self.warned = true;
                 self.warns += 1;
             }
@@ -194,6 +196,9 @@ impl CmdClock {
 
     /// One client's part of `SV_CheckCmdTimes` (`sv_main.c:270-291`), for a spawned client, once a second.
     pub fn check(&mut self, realtime: f64, window: f32) {
+        // An unset clock starts here. A fake client's always is: `SV_FakeConnect` zeroes the slot and never sets
+        // `connecttime`, so its first check compares all the command time it ran since joining with nothing, and
+        // refuses it for a window if that is more than one (S4 task 6a, `bot.rs`).
         if self.connecttime == 0.0 {
             self.connecttime = realtime;
         }
@@ -330,9 +335,9 @@ mod tests {
         k.check(11.0, CLOCK_WINDOW);
         assert_eq!(k.ignorecmdtime, 11.5);
         assert_eq!(k.cmdtime, 1.0);
-        assert!(!k.admit(10, 11.2));
+        assert!(!k.admit(10, 11.2, true));
         assert!((k.cmdtime - 1.01).abs() < 1e-12);
-        assert!(k.admit(10, 11.6));
+        assert!(k.admit(10, 11.6, true));
         assert_eq!(k.warns, 1);
     }
 

@@ -106,3 +106,64 @@ fn no_list_when_consistency_is_off() {
     assert!(list.consistency.is_none());
     assert!(!r.probe.sent_commands.iter().any(|c| c.starts_with("fileconsistency")));
 }
+
+/// A studio file with one body part holding one model of these vertices, and no bones or sequences.
+fn vertices_model(verts: &[[f32; 3]]) -> Vec<u8> {
+    let mut b = vec![0u8; 244];
+    b[..4].copy_from_slice(b"IDST");
+    b[4..8].copy_from_slice(&10i32.to_le_bytes());
+    let put = |b: &mut Vec<u8>, at: usize, v: usize| b[at..at + 4].copy_from_slice(&(v as i32).to_le_bytes());
+    let (part, model, vert) = (244, 244 + 76, 244 + 76 + 112);
+    b.resize(vert, 0);
+    for v in verts {
+        for x in v {
+            b.extend_from_slice(&x.to_le_bytes());
+        }
+    }
+    put(&mut b, 204, 1);
+    put(&mut b, 208, part);
+    put(&mut b, part + 64, 1);
+    put(&mut b, part + 72, model);
+    put(&mut b, model + 80, verts.len());
+    put(&mut b, model + 88, vert);
+    b
+}
+
+fn load_same_bounds(model: Option<Vec<u8>>) -> Result<csrs_engine::Engine<csrs_game::NativeStore>, csrs_engine::LoadError> {
+    let mut e = engine(4);
+    let mut files = MemResources::default();
+    files.files.insert("sound/materials.txt".into(), b"C concrete\n".to_vec());
+    if let Some(m) = model {
+        files.files.insert(PLAYER_MODEL.into(), m);
+    }
+    e.set_resources(Box::new(files));
+    let mut g = Synth::default();
+    g.forced = vec![(ForceType::ModelSameBounds, None, None, PLAYER_MODEL.into())];
+    let lump = r#"{ "classname" "worldspawn" }
+{ "classname" "info_player_start" "origin" "0 0 40" }"#;
+    e.load_map(&mut g, "synth", &map(lump))?;
+    Ok(e)
+}
+
+#[test]
+fn a_same_bounds_model_carries_the_servers_own_studio_box() {
+    // S4 task 6a: `Mod_GetStudioBounds` on the server's copy (`sv_custom.c:223-229`), type 1 in the reserved bytes.
+    let e = load_same_bounds(Some(vertices_model(&[[-16.0, -8.0, -36.0], [16.0, 8.0, 36.0], [4.0, 0.0, 0.0]]))).unwrap();
+    assert_eq!(e.num_consistency(), 1);
+    let list = e.resource_list_for_reader();
+    let model = list.resources.iter().find(|r| r.name.bytes == PLAYER_MODEL.as_bytes()).unwrap();
+    let b = model.reserved.expect("the box travels with the resource");
+    let f = |at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    assert_eq!(b[0], 1);
+    assert_eq!([f(1), f(5), f(9), f(13), f(17), f(21)], [-16.0, -8.0, -36.0, 16.0, 8.0, 36.0]);
+}
+
+#[test]
+fn a_same_bounds_model_without_bounds_stops_the_load_as_host_error() {
+    match load_same_bounds(None) {
+        Err(csrs_engine::LoadError::Consistency(m)) => assert_eq!(m, format!("couldn't get bounds for {PLAYER_MODEL}")),
+        Err(other) => panic!("{other}"),
+        Ok(_) => panic!("the load went on without the model's bounds"),
+    }
+    assert!(matches!(load_same_bounds(Some(b"not a model".to_vec())), Err(csrs_engine::LoadError::Consistency(_))));
+}

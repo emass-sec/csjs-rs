@@ -398,8 +398,8 @@ impl<S: EntityStore> Context for Cx<'_, S> {
 
     fn set_view(&mut self, c: ClientId, view: Option<EntityId>) {
         // `pfnSetView` (`sv_game.c:3649-3677`): an invalid view entity, or the client's own, resets the view; the
-        // view entity's number (the player's when reset) goes into the client's reliable stream at once. Bots
-        // (`FCL_FAKECLIENT`) get no message; there are none in this engine yet.
+        // view entity's number (the player's when reset) goes into the client's reliable stream at once. A fake
+        // client gets no message (it keeps the view entity, which still counts for visibility).
         let ci = usize::from(c.0);
         let own = c.entity_index() as usize;
         if ci >= self.e.clients.len() || !self.e.in_use(own) {
@@ -407,6 +407,9 @@ impl<S: EntityStore> Context for Cx<'_, S> {
         }
         let v = view.map(|v| usize::from(v.index())).filter(|&v| v != own && self.e.in_use(v));
         self.e.clients[ci].net.view_entity = v;
+        if self.e.clients[ci].fake {
+            return;
+        }
         let n = v.unwrap_or(own) as u16;
         if let Some(t) = self.e.tables.as_ref() {
             csrs_msg::svc::write(&mut self.e.clients[ci].net.reliable, t, &csrs_msg::svc::Svc::SetView(n));

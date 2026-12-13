@@ -27,6 +27,20 @@ file or recording is committed: they live in the gitignored `target/refs/` and `
 - ReGameDLL stamps its build time with `date` (`regamedll/version/appversion.sh:121-124`); a `date` wrapper in the
   container returns the server image's build time, so builds are reproducible.
 
+## Instrumented variants (S4 task 6a)
+
+`PATCH=<file under refs/patches> TAG=<name> scripts/build-ref.sh <component> <variant>` applies one patch to the
+container's copy of the source before the build (never to `~/code/csjs`) and writes `target/refs/<component>-<variant>-<tag>/`,
+with `patch.txt` naming the patch. A patched build never takes a plain reference name, so it cannot be mistaken for
+one. Patches are diffs written in this repo, with only the context lines `patch` needs.
+
+| Patch | Build | What it adds |
+|---|---|---|
+| `engine-rngtrace.patch` | `PATCH=refs/patches/engine-rngtrace.patch TAG=rngtrace scripts/build-ref.sh engine sse2` | One trace line per call into the generator (`COM_RandomLong`, `COM_RandomFloat`, the seeding), with the caller's source site (or, for a call through a function pointer, the shared object and offset), arguments, result, rejection-loop steps, table refills, the state before and after and a table hash. Written to the file `CSRS_RNGTRACE` names; nothing changes without it. Format and reader: `crates/csrs-spy/src/rngtrace.rs` |
+
+`e2e/s05/scenario.sh` runs the traced engine with `RNGTRACE=1`; `e2e/s4/rng-real-client.sh` runs it with two real
+WebSocket clients (headless probes).
+
 ## What was verified (2026-12-07)
 
 | Check | ReGameDLL | Engine |

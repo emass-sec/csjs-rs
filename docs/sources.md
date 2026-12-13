@@ -686,3 +686,30 @@ Local, read-only; same fork state as above.
 - Captures used: S3's `private/s3/cap1`, `cap2` (sign-on comparison); the S4 browser runs in `private/s4/net/`
   (demo1 to demo8, diag1), local only. Fuzz logs: `private/s4/fuzz-net-server-*.log`.
 - No web sources were used.
+
+## Read and run in session 22 (S4 task 6a), 2026-12-12
+
+Engine source (`~/code/csjs/game/engine/`, read-only):
+- `engine/common/mod_studio.c`: `Mod_StudioBoundVertex` `:804-816`, `Mod_StudioAccumulateBoneVerts` `:823-838`,
+  `Mod_StudioComputeBounds` `:840-910` (the shared `panim` at `:900`), `Mod_GetStudioBounds` `:914-937`;
+  `public/xash3d_mathlib.c`: `R_StudioCalcBones` `:423-498`; `public/xash3d_mathlib.h`: `VectorCompare` `:112`,
+  `ClearBounds` `:403-408`, `AddPointToBounds` `:443-453`; `engine/studio.h`: `studiohdr_t` `:145-250`,
+  `mstudiobone_t` `:320-354`, `mstudioseqdesc_t` `:725-825`, `mstudioanim_t`/`mstudioanimvalue_t` `:846-860`,
+  `mstudiobodyparts_t` `:863-877`, `mstudiomodel_t` `:929-969`.
+- `engine/server/sv_custom.c:191-241` (`SV_TransferConsistencyInfo`, the same-bounds branch `:223-229`);
+  `engine/client/parse/cl_parse.c:1643`, `:1663` (the client's own bounds answers).
+- `engine/server/sv_game.c:3795-3829` (`pfnRunPlayerMove`), `:5330` (`pfnGameInit` inside `SV_LoadProgs`);
+  `engine/server/sv_pmove.c:465` (`Sys_FloatTime = Sys_DoubleTime`), `:884-907` (the command clock gate, `:893`);
+  `engine/server/sv_client.c:538-583` (`SV_FakeConnect`); `engine/server/sv_main.c:262-292` (`SV_CheckCmdTimes`);
+  `engine/server/sv_init.c:729-741` (`SV_InitGame`), `:938`, `:955` (salts); `engine/common/net_chan.c:165-178`
+  (`Netchan_Init`'s qport), `:245-254` (`Netchan_Setup`'s first sequence); `engine/common/net_ws.c:149`
+  (`net_clockwindow`); `engine/common/host.c:1350-1366` (host start order); `engine/common/system.c:69-72`,
+  `engine/platform/posix/sys_posix.c:108-122` (`Platform_DoubleTime`, `CLOCK_MONOTONIC`).
+- ReGameDLL (`game/cs16-client/3rdparty/ReGameDLL_CS/regamedll/dlls/client.cpp:4184-4205`): the forced files and
+  their check types.
+
+Run (outputs in `private/s6a/` and `e2e/s05/out/`, gitignored): the traced SSE2 engine (`refs/patches/engine-rngtrace.patch`)
+on `rng-dust2-bots`, `rng-dust2-bots-v3cond`, `rng-oilrig-bots-v3cond` and `e2e/s4/rng-real-client.sh real1`;
+`rng_trace`, `rng_oracle` (seven call logs), `pm_time_source` (every `e2e/s05/out/*/pmove-v2.bin`),
+`verify_capture --resources` and `studio_bounds` on the S3 captures, `cmd_replay` on both captures,
+`experiments/synth-run`, Miri (nightly in `csrs-miri`) on the studio tests.

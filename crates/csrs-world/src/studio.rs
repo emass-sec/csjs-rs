@@ -370,6 +370,173 @@ impl Studio {
     }
 }
 
+/// `ClearBounds` (`public/xash3d_mathlib.h:403-408`): a box no point is outside.
+const BOGUS: f32 = 999_999.0;
+
+/// One running box with its point count, as `Mod_StudioBoundVertex` (`mod_studio.c:804-816`) keeps it: the first
+/// point after a reset starts from the bogus box, every point widens it.
+struct Bound {
+    mins: Vec3,
+    maxs: Vec3,
+    count: u32,
+}
+
+impl Bound {
+    /// Starts zeroed, as `Mod_StudioComputeBounds` clears its boxes (`VectorClear`), not bogus.
+    fn new() -> Self {
+        Bound { mins: [0.0; 3], maxs: [0.0; 3], count: 0 }
+    }
+    fn add(&mut self, v: Vec3) {
+        if self.count == 0 {
+            self.mins = [BOGUS; 3];
+            self.maxs = [-BOGUS; 3];
+        }
+        // `AddPointToBounds` (`:443-453`): two separate tests per axis.
+        for i in 0..3 {
+            if v[i] < self.mins[i] {
+                self.mins[i] = v[i];
+            }
+            if v[i] > self.maxs[i] {
+                self.maxs[i] = v[i];
+            }
+        }
+        self.count += 1;
+    }
+}
+
+/// `mstudiobone_t` (`engine/studio.h:320-354`, 112 bytes): `value[6]` after the name (32), parent, an unused word
+/// and six controllers; `scale[6]` after it.
+const BONE_VALUE: usize = 32 + 4 + 4 + 6 * 4;
+const BONE_SCALE: usize = BONE_VALUE + 6 * 4;
+
+fn rd_i16(b: &[u8], at: usize) -> Option<i16> {
+    Some(i16::from_le_bytes(b.get(at..at.checked_add(2)?)?.try_into().ok()?))
+}
+
+/// `R_StudioCalcBones` (`public/xash3d_mathlib.c:423-498`) as `Mod_StudioComputeBounds` calls it: frame `frame`,
+/// no interpolation (`s` 0), no controllers, no rotation. The position of the bone record at `bone`, animated by
+/// the animation record at `anim` (offsets from it to run-length encoded values, `mstudioanimvalue_t`: a pair of
+/// bytes `valid`, `total`, followed by `valid` shorts). `None` where C would read outside the file.
+fn bone_position(b: &[u8], bone: usize, anim: usize, frame: i32) -> Option<Vec3> {
+    let mut v1 = [0f32; 3];
+    let mut v2 = [0f32; 3];
+    for i in 0..3 {
+        let value = rd_f32(b, bone + BONE_VALUE + 4 * i)?;
+        let scale = rd_f32(b, bone + BONE_SCALE + 4 * i)?;
+        let offset = usize::from(u16::from_le_bytes(b.get(anim + 2 * i..anim + 2 * i + 2)?.try_into().ok()?));
+        if offset == 0 {
+            v1[i] = value;
+            v2[i] = value;
+            continue;
+        }
+        // `panimvalue` as an index of 2-byte slots from `base`.
+        let base = anim + offset;
+        let num = |slot: usize| -> Option<(i32, i32)> {
+            let at = base.checked_add(slot.checked_mul(2)?)?;
+            Some((i32::from(*b.get(at)?), i32::from(*b.get(at + 1)?)))
+        };
+        let val = |slot: usize| -> Option<f32> { Some(f32::from(rd_i16(b, base.checked_add(slot.checked_mul(2)?)?)?)) };
+        let mut p = 0usize;
+        let mut j = frame;
+        let (mut valid, mut total) = num(p)?;
+        if total < valid {
+            j = 0;
+        }
+        while total <= j {
+            j -= total;
+            p = p.checked_add(usize::try_from(valid).ok()? + 1)?;
+            (valid, total) = num(p)?;
+            if total < valid {
+                j = 0;
+            }
+            // A run of zero frames never ends the walk in C either; a file cannot hold more runs than slots.
+            if p > b.len() {
+                return None;
+            }
+        }
+        let ju = usize::try_from(j).ok()?;
+        let vu = usize::try_from(valid).ok()?;
+        // The second value only feeds an interpolation by 0, so it cannot change the position (a short is always
+        // finite; at most the sign of a zero, which no comparison sees). At the last frame of a run C reads it two
+        // slots past the run, which can be past the end of the file: then the first value stands in.
+        let (a, c);
+        if valid > j {
+            a = val(p + ju + 1)?;
+            c = if valid > j + 1 {
+                val(p + ju + 2).unwrap_or(a)
+            } else if total > j + 1 {
+                a
+            } else {
+                val(p + vu + 2).unwrap_or(a)
+            };
+        } else {
+            a = val(p + vu)?;
+            c = if total > j + 1 { a } else { val(p + vu + 2).unwrap_or(a) };
+        }
+        v1[i] = value + a * scale;
+        v2[i] = value + c * scale;
+    }
+    // `VectorLerp(v1, 0, v2)` when they differ: `v1 + 0 * (v2 - v1)`, kept literally (it can turn -0 into +0).
+    if v1 != v2 {
+        Some([0, 1, 2].map(|i| v1[i] + 0.0 * (v2[i] - v1[i])))
+    } else {
+        Some(v1)
+    }
+}
+
+/// `Mod_StudioComputeBounds` (`engine/common/mod_studio.c:840-910`) with every sequence, as `Mod_GetStudioBounds`
+/// (`:914-937`) uses it for the same-bounds consistency check (`sv_custom.c:223-229`). `None` for a file that is
+/// not a studio model or that C would read past the end of.
+///
+/// The box is the C one, quirks included:
+/// - every vertex of every model of every body part;
+/// - per sequence in group 0 (the others are skipped), each bone's position at each frame, but always with the
+///   **first** bone's animation record (`panim` is not advanced per bone, `:900`);
+/// - that sequence's bone box then adds one point: half its extent (`(maxs - mins) / 2`, not its centre,
+///   `Mod_StudioAccumulateBoneVerts`, `:823-838`).
+pub fn studio_bounds(b: &[u8]) -> Option<(Vec3, Vec3)> {
+    if b.get(..4) != Some(b"IDST") {
+        return None;
+    }
+    let h = |at| rd_i32(b, at);
+    let at = |x: i32| usize::try_from(x).ok();
+    let mut verts = Bound::new();
+    let mut bones = Bound::new();
+    let (numbodyparts, bodypartindex) = (h(204)?, at(h(208)?)?);
+    for i in 0..usize::try_from(numbodyparts).unwrap_or(0) {
+        let part = bodypartindex.checked_add(i * 76)?;
+        let (nummodels, modelindex) = (h(part + 64)?, at(h(part + 72)?)?);
+        for j in 0..usize::try_from(nummodels).unwrap_or(0) {
+            let m = modelindex.checked_add(j * 112)?;
+            let (numverts, vertindex) = (h(m + 80)?, at(h(m + 88)?)?);
+            for k in 0..usize::try_from(numverts).unwrap_or(0) {
+                verts.add(rd_v3(b, vertindex.checked_add(k * 12)?)?);
+            }
+        }
+    }
+    let (numbones, boneindex) = (h(140)?, at(h(144)?)?);
+    let (numseq, seqindex) = (h(164)?, at(h(168)?)?);
+    for i in 0..usize::try_from(numseq).unwrap_or(0) {
+        let seq = seqindex.checked_add(i * 176)?;
+        if h(seq + 156)? != 0 {
+            continue;
+        }
+        let anim = at(h(seq + 124)?)?;
+        let numframes = h(seq + 56)?;
+        for j in 0..usize::try_from(numbones).unwrap_or(0) {
+            let bone = boneindex.checked_add(j * 112)?;
+            for k in 0..numframes.max(0) {
+                bones.add(bone_position(b, bone, anim, k)?);
+            }
+        }
+        if bones.count > 0 {
+            verts.add([0, 1, 2].map(|a| (bones.maxs[a] - bones.mins[a]) * 0.5));
+            bones = Bound::new();
+        }
+    }
+    Some((verts.mins, verts.maxs))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,6 +552,132 @@ mod tests {
     fn model(n: usize) -> StudioModel {
         let hb = |i: usize| Hitbox { bone: (i % 2) as i32, group: i as i32 + 100, bbmin: [-1.0; 3], bbmax: [2.0; 3] };
         StudioModel { flags: 0, numbones: 2, hitboxes: (0..n).map(hb).collect(), sequences: vec![] }
+    }
+
+    /// A minimal studio file: one body part with one model of the given vertices, the given bones (value, scale),
+    /// and one sequence per entry of `seqs` (group, frames, per-axis run-length data for bone 0's record or `None`
+    /// for an unanimated axis).
+    struct Mdl {
+        verts: Vec<Vec3>,
+        bones: Vec<([f32; 3], [f32; 3])>,
+        seqs: Vec<Seq>,
+    }
+
+    /// Group, frame count, and per axis the run-length words of the first bone's record (`None`: not animated).
+    type Seq = (i32, i32, [Option<Vec<i16>>; 3]);
+
+    impl Mdl {
+        fn bytes(&self) -> Vec<u8> {
+            let mut b = vec![0u8; 244];
+            b[..4].copy_from_slice(b"IDST");
+            b[4..8].copy_from_slice(&10i32.to_le_bytes());
+            let put = |b: &mut Vec<u8>, at: usize, v: i32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            // body part, model, vertices
+            let part = b.len();
+            b.resize(part + 76, 0);
+            let model = b.len();
+            b.resize(model + 112, 0);
+            let vert = b.len();
+            for v in &self.verts {
+                for x in v {
+                    b.extend_from_slice(&x.to_le_bytes());
+                }
+            }
+            put(&mut b, 204, 1);
+            put(&mut b, 208, part as i32);
+            put(&mut b, part + 64, 1);
+            put(&mut b, part + 72, model as i32);
+            put(&mut b, model + 80, self.verts.len() as i32);
+            put(&mut b, model + 88, vert as i32);
+            // bones
+            let bones = b.len();
+            for (value, scale) in &self.bones {
+                let mut r = vec![0u8; 112];
+                for i in 0..3 {
+                    r[BONE_VALUE + 4 * i..BONE_VALUE + 4 + 4 * i].copy_from_slice(&value[i].to_le_bytes());
+                    r[BONE_SCALE + 4 * i..BONE_SCALE + 4 + 4 * i].copy_from_slice(&scale[i].to_le_bytes());
+                }
+                b.extend_from_slice(&r);
+            }
+            put(&mut b, 140, self.bones.len() as i32);
+            put(&mut b, 144, bones as i32);
+            // sequences, then each one's animation record and values
+            let seqs = b.len();
+            b.resize(seqs + 176 * self.seqs.len(), 0);
+            put(&mut b, 164, self.seqs.len() as i32);
+            put(&mut b, 168, seqs as i32);
+            for (n, (group, frames, axes)) in self.seqs.iter().enumerate() {
+                let s = seqs + 176 * n;
+                let anim = b.len();
+                b.resize(anim + 12, 0);
+                put(&mut b, s + 56, *frames);
+                put(&mut b, s + 124, anim as i32);
+                put(&mut b, s + 156, *group);
+                for (i, axis) in axes.iter().enumerate() {
+                    if let Some(words) = axis {
+                        let off = (b.len() - anim) as u16;
+                        b[anim + 2 * i..anim + 2 * i + 2].copy_from_slice(&off.to_le_bytes());
+                        for w in words {
+                            b.extend_from_slice(&w.to_le_bytes());
+                        }
+                    }
+                }
+            }
+            b
+        }
+    }
+
+    /// `valid` and `total` as the first word of a run.
+    fn run(valid: u8, total: u8) -> i16 {
+        i16::from_le_bytes([valid, total])
+    }
+
+    #[test]
+    fn vertices_only_give_their_box() {
+        let m = Mdl { verts: vec![[1.0, -2.0, 3.0], [-4.0, 5.0, 0.5]], bones: vec![], seqs: vec![] };
+        assert_eq!(studio_bounds(&m.bytes()), Some(([-4.0, -2.0, 0.5], [1.0, 5.0, 3.0])));
+    }
+
+    #[test]
+    fn each_sequence_adds_half_its_bone_extent_not_its_centre() {
+        // Bone 0 rests at x = 100 and is animated in x over 3 frames by 0, 10, 20 (scale 1); bone 1 rests at
+        // (0, 0, 40) and, sharing bone 0's record (the C quirk), moves the same way from x = 0.
+        let x = Some(vec![run(3, 3), 0, 10, 20]);
+        let m = Mdl {
+            verts: vec![[0.0; 3]],
+            bones: vec![([100.0, 0.0, 0.0], [1.0; 3]), ([0.0, 0.0, 40.0], [1.0; 3])],
+            seqs: vec![(0, 3, [x, None, None])],
+        };
+        // Bone positions: x in 100..120 and 0..20, z 0 and 40: box (0,0,0)-(120,0,40); half extent (60, 0, 20).
+        assert_eq!(studio_bounds(&m.bytes()), Some(([0.0; 3], [60.0, 0.0, 20.0])));
+    }
+
+    #[test]
+    fn runs_repeat_their_last_value_and_other_groups_are_skipped() {
+        // One run: 2 stored values for 5 frames; frames 2..4 repeat the last stored one (`valid <= j`).
+        let x = Some(vec![run(2, 5), -30, 50]);
+        let m = Mdl {
+            verts: vec![],
+            bones: vec![([0.0; 3], [2.0; 3])],
+            seqs: vec![(0, 5, [x.clone(), None, None]), (1, 5, [Some(vec![run(1, 1), 1000]), None, None])],
+        };
+        // x = 2 * {-30, 50, 50, 50, 50}: extent 160, half 80; the group-1 sequence is not read.
+        assert_eq!(studio_bounds(&m.bytes()), Some(([80.0, 0.0, 0.0], [80.0, 0.0, 0.0])));
+        // A second run reached by walking past the first (`total <= j`).
+        let walk = Some(vec![run(1, 2), 7, run(1, 1), -7]);
+        let m = Mdl { verts: vec![], bones: vec![([0.0; 3], [1.0; 3])], seqs: vec![(0, 3, [walk, None, None])] };
+        // Frames 0, 1 -> 7, frame 2 -> -7: extent 14, half 7.
+        assert_eq!(studio_bounds(&m.bytes()), Some(([7.0, 0.0, 0.0], [7.0, 0.0, 0.0])));
+    }
+
+    #[test]
+    fn not_a_model_or_cut_short_is_none() {
+        assert_eq!(studio_bounds(b"IBSP...."), None);
+        let x = Some(vec![run(3, 3), 0, 10, 20]);
+        let mut b = Mdl { verts: vec![], bones: vec![([0.0; 3], [1.0; 3])], seqs: vec![(0, 3, [x, None, None])] }.bytes();
+        // Cutting the last value off leaves frame 2 without its value.
+        b.truncate(b.len() - 2);
+        assert_eq!(studio_bounds(&b), None);
     }
 
     #[test]

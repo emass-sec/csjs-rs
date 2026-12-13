@@ -253,7 +253,7 @@ impl<S: EntityStore> Engine<S> {
         let mut cl_name = name1.clone();
         loop {
             let val = value_for_key(&ui, "name").to_owned();
-            let dup = (0..self.clients.len()).any(|j| j != ci && self.clients[j].net.state == NetState::Spawned && self.clients[j].name.eq_ignore_ascii_case(&val));
+            let dup = (0..self.clients.len()).any(|j| j != ci && self.clients[j].spawned() && self.clients[j].name.eq_ignore_ascii_case(&val));
             if !dup {
                 break;
             }
@@ -331,7 +331,7 @@ impl<S: EntityStore> Engine<S> {
         let t = self.tables.as_ref().ok_or("no delta tables")?;
         svc::write(&mut msg, t, &Svc::StuffText(Text::new(format!("fullserverinfo \"{}\"\n", self.cvars.serverinfo()).as_bytes())));
         for j in 0..self.clients.len() {
-            if self.clients[j].net.state == NetState::Spawned && self.in_use(j + 1) {
+            if self.clients[j].spawned() && self.in_use(j + 1) {
                 self.full_client_update(game, j, &mut msg);
             }
         }
@@ -496,7 +496,7 @@ impl<S: EntityStore> Engine<S> {
     {
         let realtime = self.realtime;
         for ci in 0..self.clients.len() {
-            if self.clients[ci].net.state != NetState::Spawned || !self.in_use(ci + 1) {
+            if !self.clients[ci].spawned() || !self.in_use(ci + 1) {
                 continue;
             }
             let n = &self.clients[ci].net;
