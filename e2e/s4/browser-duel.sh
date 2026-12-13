@@ -20,7 +20,8 @@
 # files in a/ and b/), the VM and host floors and the 8000 MB host start check (e2e/lib/guard.sh). BROWSER_MEM is each
 # browser's limit (4000m, the routine setting, D30).
 #
-# Usage: GAME_DATA=... STAGE=... VALVE_ZIP=... [GAMELIB=...] [BUY_AT=20] [BURSTS=45] [DEADLINE=240] e2e/s4/browser-duel.sh <run>
+# Usage: GAME_DATA=... STAGE=... VALVE_ZIP=... [GAMELIB=...] [BUY_AT=20] [BURSTS=45] [DEADLINE=240] [PREDICTION=1] e2e/s4/browser-duel.sh <run>
+# PREDICTION=1: each browser records its own prediction corrections (cl_showerror 1, e2e/a0/drive.mjs) in client-{a,b}.jsonl.
 # Needs what e2e/s4/browser.sh GAME=library needs.
 # Output: private/s4/net/<run>/ (gitignored): capture.cap, server.log, proxy.log, client-{a,b}.jsonl/.err,
 #         client-{a,b}/*.png, {a,b}/metrics.log, mem.log, hostmem.log, run.txt, verify-{netchan,msg,signon}.txt,
@@ -78,13 +79,16 @@ sleep 2
 # screenshot every tenth.
 bursts() { awk -v n="$BURSTS" -v who="$1" 'BEGIN { for (k = 0; k < n; k++) { printf " con:+attack wait:0.3 con:-attack wait:0.8"; if (k % 10 == 9) printf " shot:%s-burst%d", who, k + 1 } }'; }
 # Team and class by the number keys (the console does not open while the team menu is up, e2e/s4/browser.sh).
-ACTIONS_A="wait:4 shot:a-joined key:Digit2 wait:2 key:Digit1 wait:3 shot:a-spawned wait:$BUY_AT con:m4a1 wait:2 shot:a-bought$(bursts a) mark:a-done"
-ACTIONS_B="wait:4 shot:b-joined key:Digit1 wait:2 key:Digit1 wait:3 shot:b-spawned wait:$BUY_AT con:ak47 wait:2 shot:b-bought$(bursts b) mark:b-done"
+# PREDICTION=1: developer 1 and cl_showerror 1 first, after Escape (as e2e/s4/browser-memory.sh v1); without them
+# the client writes no correction for the recorder to find.
+PRED=""; [ "${PREDICTION:-0}" = 1 ] && PRED=" key:Escape wait:1 con:developer%201%3Bcl_showerror%201 wait:2"
+ACTIONS_A="wait:4 shot:a-joined$PRED key:Digit2 wait:2 key:Digit1 wait:3 shot:a-spawned wait:$BUY_AT con:m4a1 wait:2 shot:a-bought$(bursts a) mark:a-done"
+ACTIONS_B="wait:4 shot:b-joined$PRED key:Digit1 wait:2 key:Digit1 wait:3 shot:b-spawned wait:$BUY_AT con:ak47 wait:2 shot:b-bought$(bursts b) mark:b-done"
 client() { # name actions
   docker run --rm --name "csrs-s4-client-$1" --network "$NET" -u "$(id -u):$(id -g)" -e HOME=/tmp \
     --memory "$BROWSER_MEM" --memory-swap "$BROWSER_MEM" --shm-size 1g \
     -e VISIT="client-$1" -e QUERY="ws=ws://csrs-s4-proxy:27016/ws&assets=http://csrs-s4-assets:8081/&name=duel$1" \
-    -e ACTIONS="$2" -e STAY=5 -e DEADLINE="$DEADLINE" -e PROFILE=/out/profile \
+    -e ACTIONS="$2" -e STAY=5 -e DEADLINE="$DEADLINE" -e PROFILE=/out/profile -e PREDICTION="${PREDICTION:-0}" \
     -v "$A0:/harness:ro" -v "$A0/work:/work:ro" -v "$VALVE_ZIP:/zip/valve.zip:ro" -v "$OUT/client-$1:/out" \
     mcr.microsoft.com/playwright:v1.65.1-noble node /harness/drive.mjs > "$OUT/client-$1.jsonl" 2> "$OUT/client-$1.err"
 }
