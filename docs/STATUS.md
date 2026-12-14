@@ -1,11 +1,30 @@
 # STATUS (resume point)
 
-Updated: 2026-12-13, session 29 (**after the first manual playtest: the server stopped at `pfnClientCommand`, now
-implemented as C with a regression test; bomb and grenade coverage found and fixed `pfnPointContents`; playtest
-monitor with hits, objectives, resources and timestamped marks. Still at the M3 review checkpoint, waiting on your
-playtesting**).
+Updated: 2026-12-13, session 30 (**after the second manual playtest: the server stopped at `pfnTraceHull` (a knife
+swing into the air), now implemented as C with a regression test; the buy-menu art and menu sounds were missing
+from the staged download sets, now listed from the client's source; diagnostics kept per run. Still at the M3 review
+checkpoint, waiting on your third playtest**).
 **S4 in progress (D20, D21, D23, D26-D30).** Work on branch `s4/task-6d` (from `stage/s4` at `5a50f66`, D30 at
 `4495d9f`). `stage/s4` is at `5a50f66` (task 6c integrated by fast-forward). Nothing pushed, nothing deployed.
+
+Session 30 (your second playtest report; `docs/s4-results.md` 6d-21 to 6d-27):
+- **The stop** (6d-21): all three sessions ended at `pfnTraceHull`, exit 134, 10 to 20 s after spawning (session 3
+  after planting). A knife swing that hits nothing traces a hull (`wpn_knife.cpp:280-296`, `:492`). A missing engine
+  function, not a regression: it was an out-parameter stub since M1 and no test swung at the air.
+- **`pfnTraceHull`** (6d-22) as C (`pHit` null on a miss). `tests/melee.rs`: swings at the sky, a knife hit, a plant
+  then swings, the explosion breaking site B's crates and the next round restoring them. Over the network
+  (`stufftext.sh knife`): Rust stopped before, runs after, as C.
+- **Audit** (6d-23): every missing slot against the library's call sites; none reachable on de_dust2 with default
+  cvars (limits, map changes, bots, hostages and some map entities stay out).
+- **Assets** (6d-24): both servers send the same resource list; the missing files were client-side ones the A0.7
+  base set never saw. A source scan found them as classes (buy-menu and class images, menu sounds, sprite lists,
+  client-played sounds and sprites); `crates/csrs-assets/rules/client-base.txt` lists them with their source lines,
+  and `csrs-assets base` takes patterns. Staged locally; checked in a headless browser (art shown, sounds read; zip and
+  staged read the same files). R2 not updated.
+- **Diagnostics** (6d-25): per-run `private/play-logs/` (server log streamed, exit state kept before removal, asset
+  requests); the monitor follows each new server; `scripts/play-browser.sh` keeps the browser console.
+- **Waiting on you:** the third playtest (6d-26); the R2 upload of the new manifest if you want `r2` delivery fixed;
+  then the M3 decision.
 
 Session 29 (your playtest report; `docs/s4-results.md` 6d-13 to 6d-18):
 - **The stop** (6d-13): `BuyZoneIcon_Clear` sends `slot10` with `CLIENT_COMMAND` when the buy signal drops (leaving

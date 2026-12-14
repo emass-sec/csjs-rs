@@ -3180,3 +3180,164 @@ the default cvars; the playtest notes below say what to avoid.
 - The i686 release `csrs-server` that `play-local.sh` mounts was rebuilt from this tree; `stufftext.sh rust kill`
   re-run on it: the same two `slot10`, the server running.
 - **Commit on `s4/task-6d`:** part 10 (this round). Nothing pushed; `stage/s4` unchanged at `5a50f66`.
+
+### 6d-21. The second manual playtest: the server stopped at `pfnTraceHull` [verified, from the saved logs]
+
+- **What the files show.** Three sessions, each ending with the same fail-stop line, `csrs-gamedll: the game library
+  called pfnTraceHull (engine slot 34), which the adapter does not implement; stopping`, and the container's exit 134
+  (the abort under `--init`, 6d-13). `private/play-monitor.log` covers sessions 1 and 2 (the monitor was not
+  restarted for the third): the player spawned as the bomb carrier, and the stop came 10 to 20 s later (18:10:45
+  spawn, 18:11:01 stop in session 2). Session 3: the marks "weapon art is missing in buy menu" (server time 36.3 s)
+  and "game crashed" (67.6 s, container `exited exit 134`); the mark's log snapshot
+  (`private/play-marks/20261213-181321-242.log`) has `Planted_The_Bomb`, then the stop as the player moved near
+  (-1574, 2326, 36), bomb site B.
+- **Cause.** A knife swing traces a line 48 units ahead and, when it hits nothing, a hull
+  (`dlls/wpn_shared/wpn_knife.cpp:280-296` for the swing, `:492` for the stab; `UTIL_TraceHull` with `head_hull`).
+  Swinging at the air is enough. The playtest list says "knife attacks" worked: a knife hit on a wall or a player
+  needs only the line; the first miss stops the server.
+- **Classification.** Another engine function the adapter lacked, not a regression: `pfnTraceHull` was one of the
+  table's out-parameter stubs since M1, and no automated test swung a knife into the air (6d-16's audit listed
+  generic stubs, not the out-parameter ones). Nothing in part 10 touched the knife's path.
+
+### 6d-22. `pfnTraceHull` as C, and the playtest's sequence as a test [verified, code and runs]
+
+- **Implementation** (`crates/csrs-gamedll/src/engfuncs.rs`, slot 34): the same shape as `pfnTraceLine`, with the
+  hull number passed to the world's `trace_hull` (`csrs-world`, the query verified against recorded C queries since
+  S3). As the pinned engine (`engine/server/sv_game.c:2130-2139` -> `SV_Move`, `sv_world.c:1335-1338`), `pHit` stays
+  null on a miss (unlike `TraceLine`, which reports the world), and the globals' trace fields follow
+  (`:940-941`). A null vector is a bad argument and a zeroed result, as `TraceLine`. Out-parameter stubs left: 32, 33,
+  35, 37, 38, 77, 85, 86, 139 (6d-23: none reachable on de_dust2).
+- **Regression test** (`crates/csrs-gamedll/tests/melee.rs`, step 10 of `scripts/gamedll-m1.sh`): a terrorist and a
+  counter-terrorist on de_dust2 in one session. (1) The terrorist takes the knife and swings at the sky, primary
+  then secondary: 4 hull traces. (2) It knifes the counter-terrorist placed in front of it: five `attacked ... with
+  "knife"` lines (15 damage each). (3) Placed in bomb site B, it plants (`Planted_The_Bomb`), takes the knife and
+  swings at the sky while strafing: 4 more hull traces. (4) The bomb explodes (`Target_Bombed`) and fires the site's
+  target: site B's five crates (`func_breakable`, `tgt_b`) break, site A's five stay, and the next round restores all
+  ten. Asserted: no unsupported or refused call, no bad argument, no failed world query, the hull traces in steps 1
+  and 3, the log lines, the crate counts. Without the slot it would stop at step 1's first swing, as the playtest
+  did [inferred from the network run below; the test was written after the fix].
+  A broken crate stays an entity, no longer drawn and not solid, so the next round can restore it
+  (`dlls/func_break.cpp`, `CBreakable::Die`); the test counts standing crates by those two fields.
+- **Over the network, against C** (`e2e/s4/stufftext.sh <c|rust> knife`, new scenario: the probe takes the knife at
+  3 s and holds attack from 5 to 7 s with the spawn's view): the Rust server before the fix stopped (exit 134, the
+  same line); after it, running (exit 0), as C.
+
+### 6d-23. Which missing slots normal play can still reach [verified, static, ReGameDLL call sites]
+
+Every slot the adapter does not implement (fail-stop) or stubs (out-parameter stubs, also fail-stop), against the
+library's call sites (`dlls/`, `game_shared/`, `pm_shared/`; macros from `dlls/enginecallback.h`), each site read for
+its condition:
+
+| Reached by | Slots |
+|---|---|
+| Nothing (no call site) | 32 TraceToss, 37 TraceSphere, 86 CRC32_Init, 139 GetPlayerStats, and the other slots with no sites |
+| Code that cannot run here | 80 ClientPrintf (the `fov` command's body is `#if 0`, `client.cpp:3547-3554`), 94 CrosshairAngle (auto-aim deflection always zero, `player.cpp:8135-8213`), 114 BuildSoundMsg (no callers of `EMIT_SOUND_MSG`/`STOP_SOUND_MSG`), 15 GetEntityIllum (no caller of `Illumination`), 78/79 (save and restore), 149-151 (the tutor: `tutor_enable` is not a server cvar), 132-135 (delta encoders and group traces: the engine uses its own encoders; CS sets no `groupinfo`) |
+| A time, frag or round limit, or a map vote | 137 Cvar_DirectSet (only with `mp_timelimit` or `mp_fraglimit` set, `multiplay_gamerules.cpp:2684-2694`, `:2763-2770`), 6 ChangeLevel, 110 IsMapValid, 118 Info_RemoveKey (the map cycle) |
+| Hostage maps | 11 MoveToOrigin, 33 TraceMonsterHull, 147 GetApproxWavePlayLen |
+| Bots | 103 CreateFakeClient, 104 RunPlayerMove, 146 GetFileSize (navigation files) |
+| Map entities de_dust2 lacks | 35 TraceModel (players inside a brush volume: `trigger_changelevel`'s touch, `triggers.cpp:1388`, and `game_zone_player`, `maprules.cpp:443`), 105 NumberOfEntities (map-placed weapons that respawn, `multiplay_gamerules.cpp:4225-4230`), 18 EntitiesInPVS (`trigger_changelevel`'s list, `triggers.cpp:1523`), 97 EndSection (`triggers.cpp:2113`, `:2146`) |
+| Models' bones and attachments | 77 GetBonePosition, 85 GetAttachment (`animating.cpp:143-148`: no caller in the library) |
+
+With the defaults the Rust play server uses (all limits 0; it reads no `server.cfg`), no row but the first two is
+reachable on de_dust2. The next playtest's notes (6d-26) keep the limits, bots and hostage maps out.
+
+### 6d-24. Buy-menu art and menu sounds: the staged sets, against zip and the C server [verified, ran]
+
+- **The servers are not involved.** The resource list the Rust server sends at sign-on is identical to C's: 547
+  entries in the same order (the probe's `ResourceList` from the `knife` runs on both), and every manifest file in it
+  is in a set. Both are client-side files no server names.
+- **Cause.** The browser loader fetches `sets.base`, `sets.global` and the map's set before the engine starts, then
+  the server's list; a file the engine opens later that is in none of them is absent (no per-file fallback in the
+  loader, `game/client/src/manifest-assets.ts` in the fork). `sets.base` came from one A0.7 session that pressed `b`
+  but never focused a buy-menu item nor a menu entry: of `cstrike/gfx/vgui/*.tga` it caught 7 of 56; of the menu
+  sounds none. The buy menu shows `gfx/vgui/<weapon>.tga` (`3rdparty/mainui_cpp/menus/client/BuyMenu.cpp:429`); the
+  menus play `media/launch_*.wav`, else `sound/common/launch_*.wav` after a `FileExists` check
+  (`BaseMenu.cpp:45-58`, `:1017-1028`).
+- **Audit, broad not per file.** A scan of the client-side sources (`game/cs16-client` with `mainui_cpp`,
+  `game/engine`, `game/client/src`) for every path literal and path template (`"gfx/vgui/%s.tga"`,
+  `"sprites/%s.txt"`, `"sprites/%d_train.spr"`), resolved against the manifest (also under `sound/`), each hit outside
+  the sets read for when it runs. Besides the two above it found: `sprites/weapon_shieldgun.txt` (sent in WeaponList
+  when a shield is bought, `dlls/player.cpp:3409`), `observer.txt`, `autobuy.txt`/`rebuy.txt` (`cl_dll/ammo.cpp:987`,
+  `:1012`), the controls menu's key lists, another player's shotgun reload sound (`cl_dll/hud/radio.cpp:79-86`),
+  muzzle flash type 3 (`cl_dll/entity.cpp:255-273`), the kill sound's default, weather and vehicle files, the train
+  HUD sprite and the main menu's animated banner. Not needed: the 320-pixel HUD rows (the client's resolution is
+  always 640, `cl_dll/hud.cpp:475`, and every 640 row's sprite is in a set), Half-Life's own events (`ev_hldm.cpp`,
+  removed from the build, `cl_dll/CMakeLists.txt:18`), per-map files the map sets already hold (overviews, briefings).
+- **Fix: a rule list from the source.** `crates/csrs-assets/rules/client-base.txt` lists those files, mostly as
+  patterns (`cstrike/gfx/vgui/*.tga`), each with its source line; `csrs-assets base` now takes several lists and
+  patterns (`*` within one directory; a pattern matching nothing fails, so a stale rule is caught). Applied with the
+  A0.7 list: `sets.base` 130 -> 223 files, 6.6 -> 17.5 MB (1.7 MB more over the wire, gzip). Staged locally as
+  `m/20261214T015458Z.json` (`csrs-a0-stage`; every object was already staged). **R2 is unchanged**: `r2` delivery
+  still serves the old sets until that manifest is uploaded, which needs your go-ahead.
+- **Checked in the browser** (`e2e/a0/run.sh menus`, new: the C server, headless Chromium at 4000 MB, team, class,
+  then the buy menu's categories with focus moved by arrow keys and the mouse; the page records files read and failed
+  opens). With the new sets the buy menu shows the weapon images (screenshot `e2e/a0/out/menus-2/m3.png`: the AK-47
+  in the rifles menu), all seven `launch_*.wav` are read, and every `gfx/vgui` image the menu loads is present; no
+  failed open of a file the game data has (only `decals.wad`, opened a moment later). The same short walk on `zip`
+  and on the staged sets reads the same 620 files; zip reads 23 more, the texture WADs the engine mounts at start for
+  their directories, which A0.7 left out on purpose (`private/base/excluded-wads.txt`). The long walk does not fit a
+  4000 MB browser on the zip path (it stalled at the cap); on the staged path it opened 745 files, none missing.
+- **Inferred, not checked:** that the menu sounds were silent and the art missing for the same reason with the C
+  server under `local` delivery (the sets were the same; the playtests ran Rust only).
+
+### 6d-25. Diagnostics that survive a crash [verified, ran unless marked]
+
+- **Server log and exit state.** `scripts/play-local.sh` now writes `private/play-logs/<time>-<server>-<mode>/`:
+  `run.txt` (mode, server, map, start, the staged manifest), `server.log` (the container's log streamed from its
+  first line, so a crash keeps every line), `exit.txt` (status, exit code, OOM flag, error and times, read before the
+  container is removed) and, for `local`, `assets.log` (that run's asset requests). The C server's container is no
+  longer `--rm`, so its exit state is kept too. Ran with `SERVER=rust ... local` for 70 s, stopped by Ctrl-C: the
+  folder held all four files, `server.log` from the server's first line, `exit.txt` `exited exit 143` (the cleanup's
+  `docker stop`; a fail-stop is 134), and no container was left [the C variant not run].
+- **Monitor across restarts.** `scripts/play-monitor.sh` no longer ends with the first container: it waits for the
+  next running container of that name and follows it under a `SESSION` line. Tested with two throwaway containers
+  run one after the other (an ALERT and exit 3, then exit 0): both sessions followed, both exits reported.
+  `MONITOR_LOG` redirects its file (used for that test).
+- **Browser console.** `scripts/play-browser.sh` starts a Chromium browser on its own profile with
+  `--enable-logging --v=0`, which writes every console message (log, error, uncaught exceptions) to
+  `chrome_debug.log` in the profile as it happens [verified with the Playwright image's Chromium]. The browser
+  rewrites that file at its next launch [verified], so the script copies it to `private/play-logs/browser-<time>.log`
+  when the browser exits, saves a leftover from an earlier launch first, and `play-browser.sh save` copies it
+  mid-session. On this machine it picks Edge on the Windows side; that Edge honours the same flag is inferred (it is
+  Chromium-based; not launched here). The client is unchanged. Without the script: DevTools' console with "Preserve
+  log", then "Save as..." before closing the tab.
+
+### 6d-26. Playtest notes for the third manual session
+
+- **Start.** Terminal 1: `SERVER=rust scripts/play-local.sh local de_dust2` (it prints its diagnostics folder,
+  `private/play-logs/<time>-rust-local/`). Terminal 2: `scripts/play-monitor.sh` (start it once; it now follows
+  each new server by itself). Browser: `scripts/play-browser.sh` (terminal 3; opens http://localhost:8080/play in a
+  separate Edge profile whose console log is kept), or your own browser on **http://localhost:8080/play**. Mark
+  anomalies with `scripts/play-mark.sh "note"`. Use `local`, not `r2`: R2 still has the old sets (6d-24).
+- **First minute, the two fixes.** Open the buy menu and move over the items: each weapon's picture should show, and
+  menu entries should click and chime as the focus moves. Swing the knife at the air, primary and secondary: the
+  server should keep running.
+- **Still untested by hand:** HE, flashbang and smoke grenades (thrown at walls and at a second player if you have
+  one); the bomb's explosion (stay away; the crates at the site should break, and come back next round); defusing,
+  with and without a kit (a second browser as the other team, or let a round run out); several round transitions
+  (at least five rounds, both wins and a draw by time); extended play (20 minutes or more, watching the monitor's GAP
+  and RES lines); the shield (CT pistols menu) and its HUD icon; other weapons than M4A1, AK-47 and USP.
+- **Avoid** (still fail-stop, 6d-23): `mp_timelimit`, `mp_maxrounds`, `mp_winlimit`, `mp_fraglimit`, `changelevel`
+  or a map vote; `bot_add`; hostage maps (`cs_*`); maps other than de_dust2 (their entities are not audited).
+- **Afterwards, the report:** the `private/play-logs/` folders of the session (server log, exit state, asset
+  requests, and `browser-<time>.log` if you used the launcher), plus the marks. If the browser misbehaves without a
+  server stop, run `scripts/play-browser.sh save` before closing it.
+
+### 6d-27. Checks for this round [verified, ran]
+
+- Clippy clean (host, i686, fuzz targets). Workspace tests: 103 binaries, 445 passed, 0 failed (new: the base lists'
+  pattern test in `csrs-assets`; `melee` is i686-only). `scripts/gamedll-m1.sh`: all passed, `melee` under both fills.
+- `experiments/synth-run`: the three targets' tick hashes identical to `2f63129`. `scripts/wasm-check.sh`: ok.
+- Miri on x86-64 (Stacked, Tree Borrows) and i686 (Stacked, Tree Borrows): no undefined behaviour; the kept 5a case
+  reported under x86-64 Stacked Borrows, as designed. The adapter's unit tests now drive slot 35 (TraceModel) as the
+  stub example, and assert slot 34 implemented.
+- Valgrind, SSE2 library. `client_net`: passes; no invalid reads or writes; the same 5 uninitialised-value contexts;
+  definitely lost unchanged (83,579 bytes in 32 blocks), indirectly 7,511 in 367 (7,695 in 368 in 6d-20), possibly
+  4,772,477 in 256 (unchanged). `melee` (new, 13.5 minutes under Valgrind): passes with the same step frames; no
+  invalid reads or writes; 5 uninitialised-value contexts, all first in the library's `CHalfLifeMultiplay::Think`
+  (upstream); definitely lost 18,044 bytes in 29 blocks, the adapter's process-lifetime allocations (the adapter, its
+  config, C strings it keeps, the library handle) and the library's own; no frame in the TraceHull path.
+- The i686 release `csrs-server` was rebuilt with `pfnTraceHull` (18:25); `stufftext.sh rust knife` ran on it
+  (running, as C), and `play-local.sh` mounts it (its `run.txt` records the build time).
+- `scripts/hygiene.sh` clean. **Commit on `s4/task-6d`:** part 11 (this round). Nothing pushed; `stage/s4` unchanged
+  at `5a50f66`; R2 unchanged.

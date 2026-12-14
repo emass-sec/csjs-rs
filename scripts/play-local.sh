@@ -21,6 +21,12 @@
 # e.g. "--cvar mp_freezetime=0 --cvar mp_startmoney=16000"; they come after the script's own mp_logdetail=3, which
 # only makes the game log each hit for the monitor, and a later value wins). Mark an anomaly with
 # scripts/play-mark.sh "note".
+# Diagnostics that outlive a crash (S4 M3, second playtest): each run writes private/play-logs/<stamp>-<server>-<mode>/:
+#   run.txt     mode, server, map, start time and the staged manifest the loader is pointed at
+#   server.log  the server container's log, streamed from its first line as it is written (a crash keeps every line)
+#   exit.txt    at the end: the container's status, exit code, OOM flag and times, read before the container is removed
+#   assets.log  (local) the asset server's request log for this run
+# For the browser's console, start it with scripts/play-browser.sh (its log goes to private/play-logs/ as well).
 set -euo pipefail
 MODE="${1:?usage: scripts/play-local.sh <zip|local|r2> [map]}"; MAP="${2:-de_dust2}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -55,11 +61,27 @@ esac
 [ -d "$CLONE/website/node_modules" ] || (cd "$CLONE" && pnpm install --frozen-lockfile)
 [ -f "$CLONE/game/client/dist/index.js" ] || (cd "$CLONE/game/client" && pnpm build)
 
+RUN_DIR="$ROOT/private/play-logs/$(date +%Y%m%d-%H%M%S)-$SERVER-$MODE"
+mkdir -p "$RUN_DIR"
+{
+  echo "mode $MODE, server $SERVER, map $MAP, started $(date -Iseconds)"
+  if [ "$MODE" = local ]; then echo "staged manifest: $(tr -d '\n ' < "$STAGE/m/latest.json" 2>/dev/null || true)"; fi
+  if [ "$SERVER" = rust ]; then echo "server binary built $(stat -c '%y' "$LIB_SERVER")"; fi
+} > "$RUN_DIR/run.txt"
+echo "diagnostics: ${RUN_DIR#"$ROOT"/}"
+
 PIDS=()
+LOGGER=""
 cleanup() {
-  for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
+  trap - EXIT INT TERM
   docker stop -t 2 csrs-play-server >/dev/null 2>&1 || true
-  [ "$SERVER" = rust ] && { docker rm -f csrs-play-server >/dev/null 2>&1 || true; }
+  # The log stream ends with the container; then the exit state, before the container goes.
+  [ -n "$LOGGER" ] && { wait "$LOGGER" 2>/dev/null || true; }
+  docker inspect -f 'status {{.State.Status}} exit {{.State.ExitCode}} oom-killed {{.State.OOMKilled}} error "{{.State.Error}}" started {{.State.StartedAt}} finished {{.State.FinishedAt}}' \
+    csrs-play-server > "$RUN_DIR/exit.txt" 2>&1 || true
+  docker rm -f csrs-play-server >/dev/null 2>&1 || true
+  for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
+  echo "diagnostics kept in ${RUN_DIR#"$ROOT"/}: $(cat "$RUN_DIR/exit.txt" 2>/dev/null)"
 }
 trap cleanup EXIT INT TERM
 
@@ -73,17 +95,21 @@ if [ "$SERVER" = rust ]; then
     --library /lib/cs_server.so --cvar mp_logdetail=3 ${PLAY_CVARS:-} >/dev/null
   echo "server: Rust (csrs-server --game library), ws://localhost:27016/ws ($MAP); live: scripts/play-monitor.sh"
 else
-  docker run -d -i --rm --name csrs-play-server -p 127.0.0.1:27016:27016 \
+  # Not --rm: the exit state is read at the end (cleanup), then the container is removed.
+  docker rm -f csrs-play-server >/dev/null 2>&1 || true
+  docker run -d -i --name csrs-play-server -p 127.0.0.1:27016:27016 \
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" csjs-public-server \
     +hostname csrs-local +maxplayers 4 +map "$MAP" >/dev/null
   echo "server: ws://localhost:27016/ws ($MAP); logs: docker logs -f csrs-play-server"
 fi
+docker logs -f csrs-play-server > "$RUN_DIR/server.log" 2>&1 &
+LOGGER=$!
 
 if [ "$MODE" = local ]; then
   [ -f "$STAGE/m/latest.json" ] || { echo "no staged tree in $STAGE (csrs-assets stage)" >&2; exit 1; }
-  "$ROOT/target/release/csrs-assets" serve "$STAGE" --listen 127.0.0.1:8081 --log "$ROOT/private/play-assets.log" &
+  "$ROOT/target/release/csrs-assets" serve "$STAGE" --listen 127.0.0.1:8081 --log "$RUN_DIR/assets.log" &
   PIDS+=($!)
-  echo "assets: $ASSETS (request log: private/play-assets.log)"
+  echo "assets: $ASSETS (request log: ${RUN_DIR#"$ROOT"/}/assets.log)"
 fi
 
 echo "website: http://localhost:8080/play  (mode $MODE, assets $ASSETS)"

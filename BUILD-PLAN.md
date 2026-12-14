@@ -640,12 +640,16 @@ Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 censu
      server stopped at `pfnClientCommand` (a buy menu left open, then leaving the buy zone); implemented as C, with a
      regression test, and `pfnPointContents` found missing and implemented by new bomb and grenade coverage
      (`docs/s4-results.md` 6d-13 to 6d-16). M3 stays at its review checkpoint until the owner's initial manual
-     playtesting is done.* **Outstanding S4 requirements (owner, 2026-12-13):** hostage animation support
+     playtesting is done.* *Second manual playtest (owner, 2026-12-13): the server stopped at `pfnTraceHull` (a knife
+     swing into the air), implemented with `tests/melee.rs`; the buy-menu art and menu sounds were missing from the
+     staged download sets, now listed from the client's source (`crates/csrs-assets/rules/client-base.txt`);
+     diagnostics kept per run (6d-21 to 6d-26).* **Outstanding S4 requirements (owner, 2026-12-13):** hostage animation support
      (`Mod_LoadCacheFile` for `hostage.mdl`'s sequence groups, which fail stop today; 6d-2) with hostage maps (their voice
      lengths, `pfnGetApproxWavePlayLen`, 6d-16); the pistol-pose headshot discrepancy (a head aim at a pistol-pose
      player took the chest; explanation inferred, 6d-6); and coverage of the gameplay paths not yet verified
-     (grenades and the bomb now covered in process, 6d-16; still open: hostages, map changes (`pfnChangeLevel`,
-     `pfnIsMapValid`, `pfnCvar_DirectSet` for `mp_timelimit`), bots, the remaining unimplemented slots);
+     (grenades and the bomb now covered in process, 6d-16; the knife and crates, 6d-22; still open: hostages, map
+     changes (`pfnChangeLevel`, `pfnIsMapValid`, `pfnCvar_DirectSet` for `mp_timelimit`), bots, the remaining
+     unimplemented slots, listed by what reaches them in 6d-23), and the R2 copy of the staged manifest (6d-24);
    - M4: 10 minutes with no prediction errors (`cl_showerror 1`).
 8. Coverage table, results doc, closing replay.
 

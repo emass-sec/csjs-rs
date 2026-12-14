@@ -6,7 +6,8 @@
 #   csrs-a0-assets  `csrs-assets serve` on a staged tree (stand-in for R2 + CDN)
 #   browser         headless Chromium (Playwright image) running drive.mjs
 # Usage: GAME_DATA=... STAGE=... VALVE_ZIP=... ./run.sh <scenario> [run-name]
-# Scenarios: trace (A0.7 base-set recording, valve.zip path), visits (first visit,
+# Scenarios: trace (A0.7 base-set recording, valve.zip path), menus (S4 M3: the same menu walk on
+# the valve.zip path and on the staged sets, files opened and failed opens recorded in both), visits (first visit,
 # second visit, changelevel, corrupted cache entry), fallback-zip (asset server down),
 # removed (A0.8: STAGE_REMOVED from make-removed-stage.py; one file missing from the map
 # set, one missing from the manifest), r2 (first, second and changelevel visits against
@@ -70,6 +71,24 @@ case "$SCENARIO" in
     STAY=5 visit trace "ws=$WS&delivery=archive&trace=1" \
       "wait:3 key:1 wait:2 key:5 wait:4 hold:w:2 key:b wait:2 key:Escape hold:Tab:2 key:Escape wait:2 key:Escape wait:1 mark:done"
     summary trace ;;
+  menus)
+    # Team and class, then the buy menu: each category (1 pistols .. 8 equipment), focus moved down
+    # its items with the arrow keys and the mouse swept over the menu, so that every weapon image and
+    # menu sound the walk can reach is opened; Escape between categories; then the scoreboard.
+    start_server; start_assets
+    walk="wait:3 key:1 wait:2 key:5 wait:4"
+    for c in 1 2 3 4 5 8; do
+      walk="$walk key:b wait:2 key:$c wait:1 key:ArrowDown key:ArrowDown key:ArrowDown key:ArrowUp move:60,120,380,520,24 move:380,120,60,520,24 key:Escape wait:1 key:Escape"
+    done
+    walk="${WALK:-$walk hold:Tab:2 wait:1 mark:done}"
+    # MENUS_VISITS (default "zip staged"): the zip path needs more than a 4 GB browser for a long walk.
+    for v in ${MENUS_VISITS:-zip staged}; do
+      rm -rf "$OUT/profile"
+      case "$v" in
+        zip) STAY=5 visit menus-zip "ws=$WS&delivery=archive&trace=1" "$walk"; summary menus-zip ;;
+        staged) STAY=5 visit menus-staged "ws=$WS&assets=$ASSETS&trace=1" "$walk"; summary menus-staged ;;
+      esac
+    done ;;
   visits)
     start_server; start_assets
     STAY=8 visit first "ws=$WS&assets=$ASSETS" "wait:3 key:1 wait:2 key:5 wait:3"; summary first

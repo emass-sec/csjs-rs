@@ -27,9 +27,11 @@ const USAGE: &str = "usage:
   csrs-assets stage <game-data> <manifest.json> <out-dir>
       Write the upload tree outside any git work tree: a/<xx>/<sha256> objects (gzipped
       where the manifest says so, sizes checked), m/<build-id>.json and m/latest.json.
-  csrs-assets base <manifest.json> <base-list.txt> [-o <manifest.json>]
-      Set sets.base from a list of asset names (one per line, # comments) and remove
+  csrs-assets base <manifest.json> <base-list.txt>... [-o <manifest.json>]
+      Set sets.base from lists of asset names (one per line, # comments; `*` matches
+      any run of characters other than `/`, and a pattern must match a file) and remove
       them from every map set. Names already in global stay in global only.
+      rules/client-base.txt is the list of client-side files from the client's source.
   csrs-assets serve <stage-dir> [--listen <addr:port>] [--origin <origin>] [--log <file>]
       Serve a staged tree locally over HTTP/1.1 with the hosting headers (default
       127.0.0.1:8081, Access-Control-Allow-Origin *). Only a/<xx>/<sha256>,
@@ -221,15 +223,16 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         "base" => {
             let a = parse(rest, &["-o"], &[])?;
-            let [manifest_path, list] = a.positional.as_slice() else { return Err(USAGE.to_string()) };
+            let [manifest_path, lists @ ..] = a.positional.as_slice() else { return Err(USAGE.to_string()) };
+            if lists.is_empty() {
+                return Err(USAGE.to_string());
+            }
             let mut manifest = Manifest::read(Path::new(manifest_path))?;
-            let text = std::fs::read_to_string(list).map_err(|e| format!("{list}: {e}"))?;
-            let names = text
-                .lines()
-                .map(|l| l.split('#').next().unwrap_or("").trim())
-                .filter(|l| !l.is_empty())
-                .map(str::to_string)
-                .collect();
+            let lists = lists
+                .iter()
+                .map(|l| std::fs::read_to_string(l).map(|t| (l.clone(), t)).map_err(|e| format!("{l}: {e}")))
+                .collect::<Result<Vec<_>, _>>()?;
+            let names = sets::base_names(&manifest, &lists)?;
             let summary = sets::apply_base(&mut manifest, &names)?;
             manifest.validate()?;
             manifest.stamp();

@@ -940,3 +940,31 @@ No web sources were used.
   `controls/ItemsHolder.cpp:185`, `:261` (played on a focus change).
 - The staged manifest `csrs-a0-stage/m/20261207T121832Z.json` (gitignored): `valve/sound/common/launch_*.wav` in
   `files` and in no set; the user's game data holds them under `valve/sound/common/`. Read 2026-12-13.
+- S4 6d after the second manual playtest (`docs/s4-results.md` 6d-21 to 6d-26), read 2026-12-13 at csjs `f648675`:
+  - ReGameDLL: `dlls/wpn_shared/wpn_knife.cpp:280-296`, `:492` (the swing's and the stab's hull trace after a line
+    miss); `dlls/func_break.cpp` (`CBreakable::Die`: a broken entity kept, `EF_NODRAW`, `SOLID_NOT`);
+    `dlls/ggrenade.cpp:225-250`, `:1510-1531` (the bomb target fired at the explosion under `REGAMEDLL_FIXES`);
+    `dlls/triggers.cpp:1928`, `:1948-1977` (`func_bomb_target`), `:1388`, `:1523`, `:2113`, `:2146`;
+    `dlls/maprules.cpp:443`; `dlls/util.cpp:108-135`, `:868`, `:910`, `:991`, `:1814-1840`; `dlls/util.h:175-190`;
+    `dlls/animating.cpp:143-148`; `dlls/player.cpp:3395-3420` (WeaponList `weapon_shieldgun`), `:8062-8213`
+    (illumination, auto-aim); `dlls/client.cpp:3547-3554` (`fov`, `#if 0`), `:4770-4791`, `:4955-5054`, `:5336-5355`;
+    `dlls/multiplay_gamerules.cpp:2676-2694`, `:2745-2770`, `:4225-4247`, `:4588-4598`; `dlls/hostage/hostage.cpp:1364-1387`,
+    `hostage_localnav.cpp:429`; `game_shared/bot/nav_file.cpp:598`; `dlls/tutor.cpp:64`; `dlls/enginecallback.h` (the
+    macro names).
+  - The pinned engine: `engine/server/sv_game.c:2130-2139` (`pfnTraceHull`), `:3559-3570`; `sv_world.c:940-941`,
+    `:1335-1338`; `engine/client/console.c:2494-2502`.
+  - The client: `game/cs16-client/3rdparty/mainui_cpp/menus/client/BuyMenu.cpp:25`, `:415-431`, `:592-640` (the
+    images `gfx/vgui/<image>.tga`); `menus/client/JoinClass.cpp:142`, `:163`; `BaseMenu.cpp:45-58`, `:1017-1028`
+    (`FileExists`, then the `sound/common/` path); `controls/AnimatedBanner.cpp:24-28`, `:49-61`; `menus/Main.cpp:319`;
+    `controls/BackgroundBitmap.cpp:228-238`; `model/KbActListModel.h:56`; `cl_dll/ammo.cpp:95-110`, `:987`, `:1012`;
+    `cl_dll/hud.cpp:473-536` (`m_iRes = 640`); `cl_dll/hud/radio.cpp:74-86`; `cl_dll/entity.cpp:255-273`;
+    `cl_dll/death.cpp:64`; `cl_dll/environment.cpp:73-77`, `:1259`, `:1479`, `:1701`; `cl_dll/events/event_vehicle.cpp:34-39`;
+    `cl_dll/train.cpp:40-55`; `cl_dll/health.cpp:37-38`; `cl_dll/flashlight.cpp:31`; `cl_dll/hud_redraw.cpp:118-128`;
+    `cl_dll/hud/spectator_gui.cpp:102-104`; `cl_dll/CMakeLists.txt:18` (`ev_hldm.cpp` removed from the build).
+  - The fork's loader: `private/csjs-fork` `game/client/src/manifest-assets.ts` (at `e313ee7`): the sets fetched
+    before start and at sign-on, no per-file fallback.
+  - The staged manifests (gitignored): `csrs-a0-stage/m/20261207T121832Z.json` (before) and
+    `m/20261214T015458Z.json` (base 223 files); the user's game data `cstrike/sprites/*.txt`, de_dust2's entity and
+    model lumps (bomb targets `tgt_a`/`tgt_b`, ten crates).
+  - Chromium's `--enable-logging --v=0`: console messages in `<user-data-dir>/chrome_debug.log`, rewritten at the next
+    launch; checked 2026-12-13 with the Chromium in `mcr.microsoft.com/playwright:v1.65.1-noble`.

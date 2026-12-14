@@ -2329,9 +2329,72 @@ unsafe extern "C" fn TraceMonsterHull(_e: *mut Edict, _v1: *const f32, _v2: *con
     // SAFETY: as above.
     unsupported_then::<33, c_int>(|| unsafe { zero_n(ptr, 1) })
 }
-unsafe extern "C" fn TraceHull(_v1: *const f32, _v2: *const f32, _no: c_int, _hull: c_int, _skip: *mut Edict, ptr: *mut CTrace) {
-    // SAFETY: as above.
-    unsupported_then::<34, ()>(|| unsafe { zero_n(ptr, 1) })
+/// `pfnTraceHull` (`sv_game.c:2130-2139`): `SV_Move` with the world model's clip box for `hullNumber` (out of 0..=3:
+/// 0), `fNoMonsters` as for `TraceLine` and `globals->trace_flags` read for `FTRACE_SIMPLEBOX`; `SV_Move` copies the
+/// result to the globals (`sv_world.c:1335-1338`, a missing hit entity there becoming the world) and
+/// `SV_ConvertTrace` to the game's `TraceResult`. Unlike `TraceLine`, `pHit` stays null when nothing was hit
+/// (`PM_InitTrace`; `SV_ClipMoveToEntity` sets it only for a hit, `:940-941`). The knife's swing asks it when the
+/// line in front of the player hits nothing (`wpn_knife.cpp:280-296`, `:492`): the second playtest's stop.
+unsafe extern "C" fn TraceHull(v1: *const f32, v2: *const f32, fNoMonsters: c_int, hullNumber: c_int, pentToSkip: *mut Edict, ptr: *mut CTrace) {
+    // SAFETY: vectors from the game.
+    let (start, end) = unsafe { (vec3(v1), vec3(v2)) };
+    let arg = match (start, end) {
+        (Some(a), Some(b)) => Some(format!("{} {} {fNoMonsters} {hullNumber}", report::vec3(a), report::vec3(b))),
+        _ => None,
+    };
+    typed(34, None, arg, (), || {
+        let (Some(start), Some(end)) = (start, end) else {
+            // C reads through the null vector and crashes.
+            report::bad_arg(34, "a null vector");
+            // SAFETY: the game's trace result, if any.
+            unsafe { zero_n(ptr, 1) };
+            return;
+        };
+        let skip = if pentToSkip.is_null() { None } else { entity(34, pentToSkip) };
+        let ignore = match fNoMonsters & 0xFF {
+            1 => csrs_game::IgnoreMonsters::Yes,
+            2 => csrs_game::IgnoreMonsters::Missile,
+            _ => csrs_game::IgnoreMonsters::No,
+        };
+        let o = csrs_game::TraceOptions { ignore, skip, simple_box: adapter::trace_flags() & 1 != 0, ignore_glass: fNoMonsters >> 8 != 0 };
+        let r = region::current();
+        let done = with_cx(34, None, |cx| {
+            if report::logging() {
+                report::fact("a.nm", fNoMonsters.to_string());
+                report::fact("a.hull", hullNumber.to_string());
+                report::fact("a.skip", edict_text(cx, pentToSkip));
+            }
+            let t = cx.trace_hull(start, end, csrs_game::HullKind(hullNumber), o);
+            let hit = t.hit.map_or(ptr::null_mut(), |h| r.ptr(usize::from(h.index())));
+            if report::logging() {
+                trace_facts(cx, &t, hit);
+            }
+            Some((t, hit))
+        });
+        let Some((t, hit)) = done else {
+            // SAFETY: the game's trace result, if any.
+            unsafe { zero_n(ptr, 1) };
+            return;
+        };
+        adapter::copy_trace_to_globals(&t, if hit.is_null() { r.ptr(0) } else { hit });
+        if !ptr.is_null() {
+            // SAFETY: the game's `TraceResult` (`SV_ConvertTrace` returns for a null one).
+            unsafe {
+                ptr.write_unaligned(CTrace {
+                    fAllSolid: c_int::from(t.all_solid),
+                    fStartSolid: c_int::from(t.start_solid),
+                    fInOpen: c_int::from(t.in_open),
+                    fInWater: c_int::from(t.in_water),
+                    flFraction: t.fraction,
+                    vecEndPos: t.end,
+                    flPlaneDist: t.plane_dist,
+                    vecPlaneNormal: t.plane_normal,
+                    pHit: hit,
+                    iHitgroup: t.hitgroup,
+                })
+            };
+        }
+    })
 }
 unsafe extern "C" fn TraceModel(_v1: *const f32, _v2: *const f32, _hull: c_int, _e: *mut Edict, ptr: *mut CTrace) {
     // SAFETY: as above.
@@ -2546,7 +2609,7 @@ table! {
 }
 
 /// The slots whose entry is an out-parameter stub (reports and stops, or zero-fills), not an implementation.
-const OUT_PARAM_STUBS: [usize; 10] = [32, 33, 34, 35, 37, 38, 77, 85, 86, 139];
+const OUT_PARAM_STUBS: [usize; 9] = [32, 33, 35, 37, 38, 77, 85, 86, 139];
 
 /// Which slots have a trampoline, for the coverage table.
 pub(crate) fn implemented() -> [bool; SLOTS] {
@@ -2567,11 +2630,12 @@ mod tests {
         let (t, implemented) = build();
         // SAFETY: our own table.
         let t = unsafe { &*t.as_ptr() };
-        assert!(t.pfnTraceHull.is_some() && t.pfnEngineFprintf.is_some(), "stubs fill every unimplemented slot");
+        assert!(t.pfnTraceModel.is_some() && t.pfnEngineFprintf.is_some(), "stubs fill every unimplemented slot");
         assert!(super::implemented()[41], "ClientCommand is implemented (M3 playtest)");
         assert!(super::implemented()[45], "PointContents is implemented (M3: the C4 and grenades)");
-        assert!(implemented[67] && implemented[34], "the table marks every non-generic entry");
-        assert!(!super::implemented()[34], "an out-parameter stub is not an implementation");
+        assert!(implemented[67] && implemented[35], "the table marks every non-generic entry");
+        assert!(!super::implemented()[35], "an out-parameter stub is not an implementation");
+        assert!(super::implemented()[34], "TraceHull is implemented (M3: the knife, second playtest)");
         assert!(super::implemented()[31], "TraceLine is implemented (task 6c)");
         assert_eq!(LOG_NAMES[1], "eng.PrecacheSound");
     }
@@ -2583,18 +2647,18 @@ mod tests {
         let (t, _) = build();
         // SAFETY: our own table.
         let t = unsafe { &*t.as_ptr() };
-        let before = report::snapshot().unsupported[34];
+        let before = report::snapshot().unsupported[35];
         // The trace result as plain bytes (so its padding is initialized too), aligned for the C layout, all 0xFF.
         #[repr(C, align(8))]
         struct Buf([u8; core::mem::size_of::<CTrace>()]);
         let mut buf = Buf([0xFF; core::mem::size_of::<CTrace>()]);
         // SAFETY: the stub writes only the trace result, every byte of it, through this pointer.
-        unsafe { t.pfnTraceHull.unwrap()(ptr::null(), ptr::null(), 0, 0, ptr::null_mut(), buf.0.as_mut_ptr().cast::<CTrace>()) };
+        unsafe { t.pfnTraceModel.unwrap()(ptr::null(), ptr::null(), 0, ptr::null_mut(), buf.0.as_mut_ptr().cast::<CTrace>()) };
         assert!(buf.0.iter().all(|&b| b == 0), "out-parameters zero-filled");
         // SAFETY: the generic stub ignores its arguments.
         let r = unsafe { t.pfnGetEntityIllum.unwrap()(ptr::null_mut()) };
         assert_eq!(r, 0);
-        assert_eq!(report::snapshot().unsupported[34], before + 1);
+        assert_eq!(report::snapshot().unsupported[35], before + 1);
     }
 
     /// Run in a child process (`abort` cannot be caught): the parent test re-runs this binary with a filter and an
