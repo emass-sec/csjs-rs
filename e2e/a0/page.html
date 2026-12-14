@@ -6,19 +6,23 @@
 <canvas id="canvas" width="800" height="600" tabindex="0"></canvas>
 <script type="module">
 // Query parameters: ws, delivery (manifest|archive), assets (asset base URL),
-// trace=1 (record files opened under /rodir with bytes read), corrupt=<asset name>, name=<player name>.
+// trace=1 (record files opened under /rodir with bytes read, and the paths under /rodir whose open
+// failed), corrupt=<asset name>, name=<player name>.
 const params = new URLSearchParams(location.search);
 const t0 = performance.now();
 const log = (kind, data = {}) => console.log("E2E " + JSON.stringify({ t: +((performance.now() - t0) / 1000).toFixed(2), kind, ...data }));
 const opened = new Map(); // path -> bytes read
-globalThis.__csrs = { opened, module: undefined };
+const failed = new Set(); // paths under /rodir whose open threw (missing files, or directories probed as files)
+globalThis.__csrs = { opened, failed, module: undefined };
 globalThis.__csrsOnModule = (module) => {
   globalThis.__csrs.module = module;
   if (params.get("trace") !== "1") return;
   const FS = module.FS;
   const open = FS.open, read = FS.read;
   FS.open = function (path, ...rest) {
-    const stream = open.call(this, path, ...rest);
+    let stream;
+    try { stream = open.call(this, path, ...rest); }
+    catch (e) { if (typeof path === "string" && path.startsWith("/rodir/")) failed.add(path); throw e; }
     const p = typeof path === "string" ? path : stream.path;
     if (stream?.path?.startsWith("/rodir/") && FS.isFile(stream.node.mode) && !opened.has(stream.path)) opened.set(stream.path, 0);
     return stream;

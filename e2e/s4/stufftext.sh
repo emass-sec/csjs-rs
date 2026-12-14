@@ -8,7 +8,9 @@
 #           client surviving round expiration";
 #   kill    dies by `kill` (CBasePlayer::Killed clears the buy zone icon);
 #   walk    walks (forward, turning, back) and may leave the buy zone;
-#   nudge   (Rust only) the server lifts the player out of the buy zone (csrs-server --nudge).
+#   nudge   (Rust only) the server lifts the player out of the buy zone (csrs-server --nudge);
+#   knife   (the second playtest's stop) takes the knife and swings for 2 s, with the spawn's view: a swing whose line
+#           hits nothing asks a hull trace (`pfnTraceHull`). Also counts the events the probe read while swinging.
 # Prints each svc_stufftext the probe received (probe seconds) and the server's state at the end. Both servers run
 # with an init process, so a fail-stop shows as exit 134 (SIGABRT), not 139 (as PID 1, a self-raised SIGABRT is
 # ignored and glibc's abort() falls back to a faulting instruction).
@@ -33,6 +35,7 @@ case "$SCEN" in
   expiry) SECS=80; PROBE_ARGS="--cmd-at 3:buy"; EXTRA="" ;;
   kill)   SECS=15; PROBE_ARGS="--cmd-at 3:buy --cmd-at 6:kill"; EXTRA="" ;;
   walk)   SECS=20; PROBE_ARGS="--cmd-at 1:buy --walk"; EXTRA="" ;;
+  knife)  SECS=12; PROBE_ARGS="--cmd-at 3:weapon_knife --attack 5:7"; EXTRA="" ;;
   nudge)  [ "$SERVER" = rust ] || { echo "nudge is Rust only" >&2; exit 2; }
           SECS=15; PROBE_ARGS="--cmd-at 3:buy"; EXTRA="--nudge 12:400" ;;
   *) echo "unknown scenario $SCEN" >&2; exit 2 ;;
@@ -74,5 +77,11 @@ for line in open(sys.argv[1]):
         print(f"  stufftext at {j.get('t')}: {b!r}")
         n += 1
 print(f"  {n} stufftext")
+ev = 0
+for line in open(sys.argv[1]):
+    j = json.loads(line)
+    if j.get("name") in ("Event", "EventReliable") and 4.5 <= (j.get("t") or 0) <= 8.0:
+        ev += 1
+print(f"  {ev} event messages from 4.5 to 8 s")
 EOF
 } | tee "$OUT/result.txt"

@@ -2,6 +2,7 @@
 // One visit in headless Chromium with a persistent profile (IndexedDB and HTTP cache
 // survive between visits). Env: VISIT (name), PROFILE (dir), QUERY (page query string),
 // ACTIONS (space-separated: wait:<s> key:<Key> hold:<Key>[+<Key>..]:<s> mouse:<s> (hold the left button)
+// move:<x0>,<y0>,<x1>,<y1>,<steps> (move the mouse across the 800x600 canvas in steps, 0.1 s apart),
 // cmd:<console command> (only works while the console is open) con:<console command> (opens the
 // in-game menu and the console, submits, closes both) mark:<text>; "_" in commands becomes a space unless the command contains "%", then it is URI-decoded),
 // shot:<name> (screenshot to /out/<name>.png), pred:<label> (prediction report so far, PREDICTION=1), mem:<label> (wasm memory sizes; PREDICTION=1 captures them),
@@ -223,6 +224,21 @@ if (playable) {
     if (verb === "wait") await sleep(Number(arg));
     else if (verb === "key") { await page.keyboard.press(arg); await sleep(1); }
     else if (verb === "hold") { const [key, s] = arg.split(":"); const keys = key.split("+"); for (const k of keys) await page.keyboard.down(k); await sleep(Number(s)); for (const k of keys.reverse()) await page.keyboard.up(k); }
+    else if (verb === "move") {
+      const [x0, y0, x1, y1, steps] = arg.split(",").map(Number);
+      const box = await Promise.race([
+        page.evaluate(() => { const r = document.getElementById("canvas")?.getBoundingClientRect(); return r ? { x: r.x, y: r.y } : null; }),
+        sleep(5).then(() => "timeout"),
+      ]).catch(e => String(e));
+      if (!box || typeof box === "string") out({ kind: "move-failed", error: box ?? "no canvas" });
+      else {
+        for (let i = 0; i <= steps; i++) {
+          const ok = await Promise.race([page.mouse.move(box.x + x0 + (x1 - x0) * i / steps, box.y + y0 + (y1 - y0) * i / steps).then(() => true), sleep(5).then(() => false)]);
+          if (!ok) { out({ kind: "move-failed", error: `mouse.move timed out at step ${i}` }); break; }
+          await sleep(0.1);
+        }
+      }
+    }
     else if (verb === "mark") out({ kind: "mark", text: arg.replaceAll("_", " ") });
     else if (verb === "shot") await page.screenshot({ path: `/out/${arg}.png` }).catch(e => out({ kind: "shot-failed", error: String(e) }));
     else if (verb === "mem") out({ kind: "mem", label: arg, ...(await page.evaluate(() => ({ wasm: (globalThis.__csrsMemories ?? []).map(m => m.buffer.byteLength), jsHeap: performance.memory?.usedJSHeapSize })).catch(e => ({ error: String(e) }))) });
@@ -283,6 +299,8 @@ if (find.length) {
 }
 const opened = await page.evaluate(() => [...globalThis.__csrs?.opened ?? []]).catch(() => []);
 if (opened.length) out({ kind: "opened", files: opened });
+const failedOpens = await page.evaluate(() => [...globalThis.__csrs?.failed ?? []]).catch(() => []);
+if (failedOpens.length) out({ kind: "failed-opens", files: failedOpens });
 out({ kind: "visit-end", ok: playable && !failed, playableCount, assetBytes: assetBase ? assetBytes() : undefined, zipBytes, seconds: +((Date.now() - started) / 1000).toFixed(1) });
 await context.close();
 server.close();
