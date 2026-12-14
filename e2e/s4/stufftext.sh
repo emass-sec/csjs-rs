@@ -1,0 +1,78 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# S4 M3 playtest fix: the commands the game sends a client to run (pfnClientCommand -> svc_stufftext), the Rust server
+# against C, in the conditions of the first manual playtest. One probe joins the counter-terrorists and opens the buy
+# menu (`buy`, which leaves `m_iMenu` at `Menu_Buy` until the server hears otherwise; the browser's VGUI menu can
+# close without telling it). Then, by scenario:
+#   expiry  stands until the round expires (mp_roundtime 1) and the next round starts: the playtest's "single human
+#           client surviving round expiration";
+#   kill    dies by `kill` (CBasePlayer::Killed clears the buy zone icon);
+#   walk    walks (forward, turning, back) and may leave the buy zone;
+#   nudge   (Rust only) the server lifts the player out of the buy zone (csrs-server --nudge).
+# Prints each svc_stufftext the probe received (probe seconds) and the server's state at the end. Both servers run
+# with an init process, so a fail-stop shows as exit 134 (SIGABRT), not 139 (as PID 1, a self-raised SIGABRT is
+# ignored and glibc's abort() falls back to a faulting instruction).
+#
+# Usage: GAME_DATA=... e2e/s4/stufftext.sh <c|rust> <expiry|kill|walk|nudge> <run>
+# Output: private/s6d/stufftext/<run>/ (gitignored): probe.jsonl, probe.out, server.log, result.txt.
+set -e
+SERVER="${1:?c or rust}"; SCEN="${2:?scenario}"; RUN="${3:?run name}"
+: "${GAME_DATA:?}"
+HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
+OUT="$ROOT/private/s6d/stufftext/$RUN"; NAME=csrs-st-server; PORT="${PORT:-27018}"
+[ -e "$OUT" ] && { echo "$OUT exists" >&2; exit 1; }
+mkdir -p "$OUT"
+GAMELIB="$(realpath "${GAMELIB:-$ROOT/target/refs/regamedll-sse2/cs_server.so}")"
+ENGINE="$(realpath "$ROOT/target/refs/engine-sse2/xash")"
+SERVER_BIN="$ROOT/target/i686-unknown-linux-gnu/release/csrs-server"
+cleanup() { timeout 30 docker rm -f "$NAME" >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+cleanup
+case "$SCEN" in
+  expiry) SECS=80; PROBE_ARGS="--cmd-at 3:buy"; EXTRA="" ;;
+  kill)   SECS=15; PROBE_ARGS="--cmd-at 3:buy --cmd-at 6:kill"; EXTRA="" ;;
+  walk)   SECS=20; PROBE_ARGS="--cmd-at 1:buy --walk"; EXTRA="" ;;
+  nudge)  [ "$SERVER" = rust ] || { echo "nudge is Rust only" >&2; exit 2; }
+          SECS=15; PROBE_ARGS="--cmd-at 3:buy"; EXTRA="--nudge 12:400" ;;
+  *) echo "unknown scenario $SCEN" >&2; exit 2 ;;
+esac
+if [ "$SERVER" = c ]; then
+  docker run -d --init --name "$NAME" -p "127.0.0.1:$PORT:27016" --memory 1g -u "$(id -u):$(id -g)" \
+    --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" \
+    --mount "type=bind,src=$ENGINE,dst=/csjs/xash,readonly" --mount "type=bind,src=$GAMELIB,dst=/csjs/cs_server.so,readonly" \
+    --entrypoint /csjs/xash csjs-public-server \
+    -game cstrike -rodir /data -dll /csjs/cs_server.so -console +hostname st +maxplayers 4 \
+    +sys_ticrate 100 +mp_freezetime 0 +mp_roundtime 1 +map de_dust2 > /dev/null
+  sleep 8
+else
+  # shellcheck disable=SC2086 # EXTRA is a list of arguments
+  docker run -d --init --name "$NAME" -p "127.0.0.1:$PORT:27016" --memory 1g -u "$(id -u):$(id -g)" \
+    --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$SERVER_BIN,dst=/csrs-server,readonly" \
+    --mount "type=bind,src=$GAMELIB,dst=/lib/cs_server.so,readonly" --entrypoint /csrs-server csrs-rust-i686 \
+    --root /data --game library --library /lib/cs_server.so --map de_dust2 --listen 0.0.0.0:27016 --maxplayers 4 \
+    --max-edicts 2048 --cvar mp_freezetime=0 --cvar mp_roundtime=1 $EXTRA > /dev/null
+  sleep 4
+fi
+# shellcheck disable=SC2086 # PROBE_ARGS is a list of arguments
+timeout $((SECS + 30)) "$ROOT/target/release/csrs-probe" --connect "127.0.0.1:$PORT" --delta "$GAME_DATA/cstrike/delta.lst" \
+  --root "$GAME_DATA" --seconds "$SECS" --name st --cmd "jointeam 2" --cmd "joinclass 1" $PROBE_ARGS \
+  --out "$OUT/probe.jsonl" > "$OUT/probe.out" 2>&1 || echo "probe: exit $?" >> "$OUT/probe.out"
+sleep 1
+timeout 30 docker logs "$NAME" > "$OUT/server.log" 2>&1 || true
+{
+  echo "server $SERVER, scenario $SCEN: $(timeout 10 docker inspect -f '{{.State.Status}} exit {{.State.ExitCode}}' "$NAME")"
+  grep -h "stopping\|stuff\|Error" "$OUT/server.log" | head -5 || true
+  python3 - "$OUT/probe.jsonl" <<'EOF'
+import json, re, sys
+n = 0
+for line in open(sys.argv[1]):
+    j = json.loads(line)
+    if j.get("name") == "StuffText":
+        m = re.search(r"bytes: \[([^\]]*)\]", j["debug"])
+        b = bytes(int(x) for x in m.group(1).split(",")) if m and m.group(1).strip() else b""
+        print(f"  stufftext at {j.get('t')}: {b!r}")
+        n += 1
+print(f"  {n} stufftext")
+EOF
+} | tee "$OUT/result.txt"

@@ -452,6 +452,18 @@ unsafe extern "C" fn DecalIndex(m: *const c_char) -> c_int {
     })
 }
 
+/// `pfnPointContents` (the table holds `SV_PointContents`, `sv_world.c:797-804`): the contents at a point, the
+/// world's and its water brushes', currents folded into water. A null vector is `CONTENTS_NONE` (0), as C's
+/// `SV_TruePointContents` (`:775-789`) answers it. The game asks where its C4 and grenades are (water).
+unsafe extern "C" fn PointContents(rgflVector: *const f32) -> c_int {
+    // SAFETY: a vector from the game.
+    let p = unsafe { vec3(rgflVector) };
+    typed_r(45, None, p.map(report::vec3), 0, |r| r.to_string(), || {
+        let Some(p) = p else { return 0 };
+        active::with_query!(45, 0, |cx| cx.point_contents(p))
+    })
+}
+
 // ---- 46..=55: messages ----
 
 /// `pfnMessageBegin`: the message is collected and handed to the engine whole at `MessageEnd`.
@@ -769,16 +781,72 @@ fn alert(atype: c_int, msg: &str) {
     })
 }
 
+/// `pfnClientCommand` after the formatting (`sv_game.c:2346-2375`): the engine's `client_command` with the client's
+/// entity. A null edict is C's "not spawned" case (`SV_IsValidEdict`), not a bad argument; a pointer outside the
+/// edict block is reported as one, and also answered as "not spawned".
+fn client_command(e: *mut Edict, line: &[u8]) {
+    typed(41, tag(e), Some(String::from_utf8_lossy(line).into_owned()), (), || {
+        let ent = if e.is_null() { None } else { entity(41, e) };
+        active::with_cx(41, (), |cx| cx.client_command(ent, line));
+    })
+}
+
 #[cfg(all(target_arch = "x86", target_os = "linux"))]
 mod variadic {
-    //! `pfnAlertMessage` is C-variadic, which stable Rust cannot define. A small i386 entry point (cdecl: the caller
-    //! pops the arguments) passes the type, the format and the address of the first variable argument (an i386
-    //! `va_list`) to [`alert_hook`], which formats with the C library's `vsnprintf`, as the C engine does.
+    //! `pfnAlertMessage` and `pfnClientCommand` are C-variadic, which stable Rust cannot define. A small i386 entry
+    //! point per slot (cdecl: the caller pops the arguments) passes the two fixed arguments and the address of the
+    //! first variable argument (an i386 `va_list`) to its hook, which formats with the C library's `vsnprintf`, as
+    //! the C engine does.
     use super::*;
 
     extern "C" {
         fn vsnprintf(s: *mut c_char, n: usize, fmt: *const c_char, ap: *mut c_void) -> c_int;
         pub(super) fn csrs_gamedll_alert_message(atype: c_int, fmt: *mut c_char, ...);
+        pub(super) fn csrs_gamedll_client_command(e: *mut Edict, fmt: *mut c_char, ...);
+    }
+
+    /// `string buffer` (`MAX_STRING`, 256 bytes) and `Q_vsnprintf` in `pfnClientCommand`: a longer line is cut at 255
+    /// bytes, as `vsnprintf` cuts it. A null format, which C would pass to `vsnprintf`, is refused as a bad argument.
+    extern "C" fn client_command_hook(e: *mut Edict, fmt: *const c_char, ap: *mut c_void) {
+        guard("eng.ClientCommand", (), || {
+            if fmt.is_null() {
+                report::bad_arg(41, "a null format");
+                return;
+            }
+            let mut buf = [0 as c_char; 256];
+            // SAFETY: `ap` is the i386 `va_list` of the game's call, `fmt` its format; the buffer bounds the output.
+            unsafe { vsnprintf(buf.as_mut_ptr(), buf.len(), fmt, ap) };
+            // SAFETY: vsnprintf NUL-terminates within the buffer.
+            let line = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_bytes().to_vec();
+            super::client_command(e, &line);
+        })
+    }
+
+    core::arch::global_asm!(
+        ".pushsection .text.csrs_gamedll_client_command,\"ax\",@progbits",
+        ".globl csrs_gamedll_client_command",
+        ".type csrs_gamedll_client_command,@function",
+        "csrs_gamedll_client_command:",
+        "push ebp",
+        "mov ebp, esp",
+        // As `csrs_gamedll_alert_message`: aligned to 16 for the call after the three pushes.
+        "and esp, -16",
+        "sub esp, 4",
+        "lea eax, [ebp + 16]",
+        "push eax",
+        "push dword ptr [ebp + 12]",
+        "push dword ptr [ebp + 8]",
+        "call {hook}",
+        "mov esp, ebp",
+        "pop ebp",
+        "ret",
+        ".size csrs_gamedll_client_command, . - csrs_gamedll_client_command",
+        ".popsection",
+        hook = sym client_command_hook,
+    );
+
+    pub(super) fn client_command() -> unsafe extern "C" fn(*mut Edict, *mut c_char, ...) {
+        csrs_gamedll_client_command
     }
 
     /// `char buffer[2048]` and `Q_vsnprintf` in `pfnAlertMessage`.
@@ -842,6 +910,24 @@ mod variadic {
     pub(super) fn alert_message() -> unsafe extern "C" fn(c_int, *mut c_char, ...) {
         // SAFETY: see the module comment.
         unsafe { core::mem::transmute::<unsafe extern "C" fn(c_int, *mut c_char), unsafe extern "C" fn(c_int, *mut c_char, ...)>(plain) }
+    }
+
+    /// `pfnClientCommand` with the format as the line (no arguments are read).
+    unsafe extern "C" fn plain_client_command(e: *mut Edict, fmt: *mut c_char) {
+        guard("eng.ClientCommand", (), || {
+            if fmt.is_null() {
+                report::bad_arg(41, "a null format");
+                return;
+            }
+            // SAFETY: a C string from the game.
+            let line = unsafe { CStr::from_ptr(fmt) }.to_bytes();
+            super::client_command(e, &line[..line.len().min(255)]);
+        })
+    }
+
+    pub(super) fn client_command() -> unsafe extern "C" fn(*mut Edict, *mut c_char, ...) {
+        // SAFETY: see the module comment.
+        unsafe { core::mem::transmute::<unsafe extern "C" fn(*mut Edict, *mut c_char), unsafe extern "C" fn(*mut Edict, *mut c_char, ...)>(plain_client_command) }
     }
 }
 
@@ -2368,20 +2454,13 @@ stubs! {
     stub12(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12);
 }
 
-/// The two C-variadic slots without a trampoline (`ClientCommand`, `EngineFprintf`): a stub of the fixed arguments.
-/// A cdecl callee that ignores the variable arguments is called correctly by a variadic call (the caller owns and
-/// pops the argument area, on i386 and on the x86-64 System V ABI alike).
-impl<const N: usize> Stub<N> for Option<unsafe extern "C" fn(*mut Edict, *mut c_char, ...)> {
-    fn stub() -> Self {
-        let f: unsafe extern "C" fn(*mut Edict, *mut c_char) = stub2::<N, (), *mut Edict, *mut c_char>;
-        // SAFETY: see above.
-        Some(unsafe { core::mem::transmute::<unsafe extern "C" fn(*mut Edict, *mut c_char), unsafe extern "C" fn(*mut Edict, *mut c_char, ...)>(f) })
-    }
-}
+/// The C-variadic slot without a trampoline (`EngineFprintf`): a stub of the fixed arguments. A cdecl callee that
+/// ignores the variable arguments is called correctly by a variadic call (the caller owns and pops the argument area,
+/// on i386 and on the x86-64 System V ABI alike).
 impl<const N: usize> Stub<N> for Option<unsafe extern "C" fn(*mut c_void, *mut c_char, ...)> {
     fn stub() -> Self {
         let f: unsafe extern "C" fn(*mut c_void, *mut c_char) = stub2::<N, (), *mut c_void, *mut c_char>;
-        // SAFETY: as above.
+        // SAFETY: see above.
         Some(unsafe { core::mem::transmute::<unsafe extern "C" fn(*mut c_void, *mut c_char), unsafe extern "C" fn(*mut c_void, *mut c_char, ...)>(f) })
     }
 }
@@ -2427,8 +2506,8 @@ table! {
     29 pfnEmitSound = EmitSound, 30 pfnEmitAmbientSound = EmitAmbientSound, 31 pfnTraceLine = TraceLine, 32 pfnTraceToss = TraceToss, 33 pfnTraceMonsterHull = TraceMonsterHull,
     34 pfnTraceHull = TraceHull, 35 pfnTraceModel = TraceModel, 36 pfnTraceTexture = TraceTexture, 37 pfnTraceSphere = TraceSphere,
     38 pfnGetAimVector = GetAimVector,
-    39 pfnServerCommand = ServerCommand, 40 pfnServerExecute = ServerExecute, 41 pfnClientCommand,
-    42 pfnParticleEffect, 43 pfnLightStyle = LightStyle, 44 pfnDecalIndex = DecalIndex, 45 pfnPointContents,
+    39 pfnServerCommand = ServerCommand, 40 pfnServerExecute = ServerExecute, 41 pfnClientCommand = variadic::client_command(),
+    42 pfnParticleEffect, 43 pfnLightStyle = LightStyle, 44 pfnDecalIndex = DecalIndex, 45 pfnPointContents = PointContents,
     46 pfnMessageBegin = MessageBegin, 47 pfnMessageEnd = MessageEnd, 48 pfnWriteByte = WriteByte,
     49 pfnWriteChar = WriteChar, 50 pfnWriteShort = WriteShort, 51 pfnWriteLong = WriteLong,
     52 pfnWriteAngle = WriteAngle, 53 pfnWriteCoord = WriteCoord, 54 pfnWriteString = WriteString,
@@ -2488,7 +2567,9 @@ mod tests {
         let (t, implemented) = build();
         // SAFETY: our own table.
         let t = unsafe { &*t.as_ptr() };
-        assert!(t.pfnTraceHull.is_some() && t.pfnClientCommand.is_some(), "stubs fill every unimplemented slot");
+        assert!(t.pfnTraceHull.is_some() && t.pfnEngineFprintf.is_some(), "stubs fill every unimplemented slot");
+        assert!(super::implemented()[41], "ClientCommand is implemented (M3 playtest)");
+        assert!(super::implemented()[45], "PointContents is implemented (M3: the C4 and grenades)");
         assert!(implemented[67] && implemented[34], "the table marks every non-generic entry");
         assert!(!super::implemented()[34], "an out-parameter stub is not an implementation");
         assert!(super::implemented()[31], "TraceLine is implemented (task 6c)");

@@ -98,11 +98,9 @@ macro_rules! query_impl {
             fn string_bytes(&self, s: StrId) -> std::borrow::Cow<'_, [u8]> {
                 self.e.store.string_bytes(s)
             }
-            fn point_contents(&self, p: Vec3) -> i32 {
-                match self.e.world.as_ref() {
-                    Some(w) => w.point_contents(&StoreView { engine: &*self.e }, p).map_or(csrs_world::consts::contents::EMPTY, |c| c.0),
-                    None => csrs_world::consts::contents::EMPTY,
-                }
+            fn point_contents(&mut self, p: Vec3) -> i32 {
+                // A failed query is recorded (or stops the server) and answers empty, as the physics' own.
+                crate::phys::point_contents(self.e, p).0
             }
             fn fat_set(&self, org: Vec3, kind: SetKind) -> VisSet {
                 let Some(w) = self.e.world.as_ref() else { return VisSet(Vec::new()) };
@@ -634,6 +632,31 @@ impl<S: EntityStore> Context for Cx<'_, S> {
         let n = v.unwrap_or(own) as u16;
         if let Some(t) = self.e.tables.as_ref() {
             csrs_msg::svc::write(&mut self.e.clients[ci].net.reliable, t, &csrs_msg::svc::Svc::SetView(n));
+        }
+    }
+
+    fn client_command(&mut self, e: Option<EntityId>, text: &[u8]) {
+        // `pfnClientCommand` (`sv_game.c:2346-2375`), after the formatting: nothing unless the server is active; the
+        // edict must be a valid one of a client slot, in any state (`SV_ClientFromEdict( pEdict, false )`,
+        // `:1229-1248`), else a console message; nothing for a fake client; then `SV_IsValidCmd` (`:1212-1220`): the
+        // line goes into the reliable stream only if it ends in a newline or ';', else another console message.
+        if self.e.state != State::Active {
+            return;
+        }
+        let n = self.e.clients.len();
+        let Some(ci) = e.and_then(|e| self.e.resolve(e)).filter(|&i| (1..=n).contains(&i) && self.e.in_use(i)).map(|i| i - 1) else {
+            self.e.messages.push("Error: stuffcmd: client is not spawned!".to_owned());
+            return;
+        };
+        if self.e.clients[ci].fake {
+            return;
+        }
+        if matches!(text.last(), Some(b'\n' | b';')) {
+            if let Some(t) = self.e.tables.as_ref() {
+                csrs_msg::svc::write(&mut self.e.clients[ci].net.reliable, t, &csrs_msg::svc::Svc::StuffText(csrs_msg::Text::new(text)));
+            }
+        } else {
+            self.e.messages.push(format!("Error: Tried to stuff bad command {}", String::from_utf8_lossy(text)));
         }
     }
 

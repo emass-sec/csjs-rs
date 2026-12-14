@@ -130,8 +130,9 @@ pub trait Query {
     }
 
     // ---- collision ----
-    /// `PointContents`.
-    fn point_contents(&self, p: Vec3) -> i32;
+    /// `PointContents` (`SV_PointContents`, `sv_world.c:797-804`): the world's contents at `p` with the non-solid
+    /// brush entities' (water), currents folded into water. A failed world query is the engine's to record.
+    fn point_contents(&mut self, p: Vec3) -> i32;
 
     // ---- visibility (`pfnSetFatPVS`, `pfnSetFatPAS`, `pfnCheckVisibility`; S4 task 5c) ----
 
@@ -320,6 +321,11 @@ pub trait Context: Query {
     /// `SetView`: the entity the client's view follows (`None`, or the client's own entity, resets it to the
     /// player); the engine tells the client reliably at once. A camera (`trigger_camera`) uses it.
     fn set_view(&mut self, c: ClientId, view: Option<EntityId>);
+    /// `ClientCommand`: a command line for a client to run, sent in its reliable stream (`svc_stufftext`). `e` is the
+    /// client's player entity (`None` when the caller's handle names no entity). Only an active server sends; a
+    /// fake client gets nothing; a line must end in a newline or `;` (`SV_IsValidCmd`), else it is refused with a
+    /// console message, as is an entity that is not a client's.
+    fn client_command(&mut self, e: Option<EntityId>, text: &[u8]);
 
     // ---- time and randomness ----
     /// `RandomLong`: the engine's generator (decision G7).

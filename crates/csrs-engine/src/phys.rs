@@ -47,7 +47,7 @@ fn sv_move<S: EntityStore>(e: &mut Engine<S>, start: Vec3, mins: Vec3, maxs: Vec
     }
 }
 
-fn point_contents<S: EntityStore>(e: &mut Engine<S>, p: Vec3) -> (i32, i32) {
+pub(crate) fn point_contents<S: EntityStore>(e: &mut Engine<S>, p: Vec3) -> (i32, i32) {
     let Some(w) = e.world.as_ref() else { return (contents::EMPTY, contents::EMPTY) };
     match w.point_contents(&StoreView { engine: &*e }, p) {
         Ok(c) => c,

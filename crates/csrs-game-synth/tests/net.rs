@@ -127,7 +127,8 @@ fn drive(e: &mut Engine<NativeStore>, g: &mut FnGame, tables: &Tables, userinfo:
             }
             // Once spawned, a move every frame in an unreliable-only packet (so the move is byte-aligned for the
             // checksum, as `CL_WritePacket` computes it over its own buffer).
-            let spawned = matches!(net.slot(ClientId(0)), Some(Slot::Spawned));
+            // The scripted client's slot: the first, unless a fake client took it before the session.
+            let spawned = (0..3).any(|i| matches!(net.slot(ClientId(i)), Some(Slot::Spawned)));
             if spawned {
                 after_spawn(g, c.moves_out);
             }
@@ -529,6 +530,60 @@ fn a_nothost_event_skips_the_invoker_that_predicts_its_weapons() {
     let got: Vec<i32> = msgs.iter().filter_map(|(_, m)| match m { Svc::Event(v) => Some(v.clone()), _ => None }).flatten()
         .map(|q| arg_i(&event_args(&tables, &q.packet.unwrap().1.unwrap()), 56)).collect();
     assert_eq!(got, [2]);
+}
+
+/// `ClientCommand` (`pfnClientCommand`, `sv_game.c:2346-2375`; S4 M3 playtest): a line for the client to run, in its
+/// reliable stream as `svc_stufftext`, only when it ends in a newline or ';' (`SV_IsValidCmd`, `:1212-1220`); nothing
+/// while the map loads; an entity that is not a client's (the world, none) gets C's console message; a fake client
+/// gets nothing. ReGameDLL's playtest call: `slot10` when a player with the buy menu open leaves the buy zone.
+#[test]
+fn a_client_command_reaches_only_a_real_client_as_a_valid_line() {
+    use csrs_game::{Context, Query};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let tables = Tables::from_delta_lst(DELTA_LST).expect("fixture tables");
+    let mut e = engine(3);
+    let mut g = FnGame::new();
+    e.set_delta(tables.clone(), Box::new(NoEncoder));
+    let stage: Rc<Cell<u32>> = Rc::default();
+    let (s2, fired, loading) = (stage.clone(), Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let l2 = loading.clone();
+    g.on_frame = Some(Box::new(move |cx, _| {
+        if !l2.get() {
+            // The first frame runs while the map loads (`sv.state` is not active): nothing, and no message.
+            l2.set(true);
+            let w = Some(cx.world());
+            cx.client_command(w, b"while loading\n");
+        }
+        if s2.get() >= 3 && !fired.get() {
+            fired.set(true);
+            let (bot, player) = (cx.client_entity(ClientId(0)), cx.client_entity(ClientId(1)));
+            cx.client_command(player, b"slot10\n");
+            cx.client_command(player, b"echo a;");
+            cx.client_command(player, b"no terminator");
+            cx.client_command(player, b"");
+            cx.client_command(bot, b"bot\n");
+            let w = Some(cx.world());
+            cx.client_command(w, b"world\n");
+            cx.client_command(None, b"none\n");
+        }
+    }));
+    e.load_map(&mut g, "synth", &map(r#"{ "classname" "worldspawn" }"#)).unwrap();
+    let bot = e.fake_connect(&mut g, "Bot").expect("a slot for the fake client");
+    assert_eq!(bot.index(), 1);
+    let s3 = stage.clone();
+    let Session { msgs, .. } = drive(&mut e, &mut g, &tables, "\\name\\scripted", 12, move |_, m| s3.set(m));
+    assert!(loading.get());
+    let stuffed: Vec<Vec<u8>> = msgs.iter().filter_map(|(_, m)| match m { Svc::StuffText(t) => Some(t.bytes.clone()), _ => None }).collect();
+    let game: Vec<&Vec<u8>> = stuffed.iter().filter(|b| !b.starts_with(b"fullserverinfo")).collect();
+    assert_eq!(game, [&b"slot10\n".to_vec(), &b"echo a;".to_vec()], "{stuffed:?}");
+    let messages = e.take_messages();
+    let ours: Vec<&String> = messages.iter().filter(|m| m.contains("stuff")).collect();
+    assert_eq!(
+        ours,
+        ["Error: Tried to stuff bad command no terminator", "Error: Tried to stuff bad command ", "Error: stuffcmd: client is not spawned!", "Error: stuffcmd: client is not spawned!"],
+        "{messages:?}"
+    );
 }
 
 /// `kill` (`SV_Kill_f`, `sv_client.c:1994-2014`): the game's `ClientKill` for a spawned client that is alive; a

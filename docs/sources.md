@@ -918,3 +918,25 @@ No web sources were used.
 - `cstrike/delta.lst` `weapon_data` (the field order `e2e/s4/weapons-compare.py` reads), and
   `cstrike/models/player/gign/gign.mdl` hitbox table (head hitbox on bone 7), from the user's own game files, read
   2026-12-13; not in the repository.
+- S4 6d after the first manual playtest (`docs/s4-results.md` 6d-13 to 6d-18), read 2026-12-13 at csjs `f648675`:
+  `game/engine/engine/server/sv_game.c:1212-1220` (`SV_IsValidCmd`), `:1229-1248` (`SV_ClientFromEdict`),
+  `:2345-2375` (`pfnClientCommand`); `server/sv_world.c:775-804` (`SV_TruePointContents`, `SV_PointContents`, the
+  table's `pfnPointContents`), `:702-767` (`SV_WaterLinks`); `server/sv_main.c:1091` and `server/sv_init.c:728-750`
+  (the client's startup tries the server library); `client/vgui/vgui_draw.c:318-347` (the `vgui_support` loader);
+  `client/parse/cl_parse.c:2489-2503` (`svc_stufftext` into the filtered buffer); `common/cmd.c:828-856`
+  (`Cmd_ShouldAllowCommand`), `common/cvar.c:51` (`cl_filterstuffcmd`, default 1); `client/dll_int/cl_pmove.c:205-222`
+  (the `cl_showerror` lines).
+- ReGameDLL in the same tree, read 2026-12-13: `dlls/player.cpp:2046-2067` (`BuyZoneIcon_Clear`: `BuyClose`,
+  `CLIENT_COMMAND(.., "slot10\n")`), `:2592`, `:3960`, `:7139-7210` (its callers: `Killed`, `Disappear`,
+  `HandleSignals`), `:4624-4680` (`CanPlayerBuy`, silent outside a buy zone); `dlls/client.cpp:3616-3621` (`buy`
+  opens `Menu_Buy`), `:2917-2934` (`client_buy_close`, `menuselect 10` close it), `:2465-2565` (buy aliases),
+  `:1826-2012`, `:3384`, `:3553` (other `CLIENT_COMMAND` and `CLIENT_PRINTF` sites); `dlls/triggers.cpp:635-647`,
+  `:1375`; `dlls/hostage/hostage.cpp:875`, `:1590`; `dlls/multiplay_gamerules.cpp:2071` (`GiveC4` each round),
+  `:2686-2694` (`timeleft` through `pfnCvar_DirectSet`), `:4229` (`NUMBER_OF_ENTITIES`), `:4843`, `:5025-5043`
+  (`IS_MAP_VALID`, `CHANGE_LEVEL`); `dlls/game.cpp:15`, `:48` (`mp_timelimit`, `mp_maxrounds` default 0);
+  `dlls/ggrenade.cpp:1027-1052` (`DefuseBombStart`, five seconds with a kit).
+- The client in the same tree: `game/cs16-client/cl_dll/menu.cpp:270-310` (`ShowVGUIMenu` through the menu
+  library); `3rdparty/mainui_cpp/BaseMenu.cpp:45-58`, `:1006-1030` (the menu sounds and their fallback path),
+  `controls/ItemsHolder.cpp:185`, `:261` (played on a focus change).
+- The staged manifest `csrs-a0-stage/m/20261207T121832Z.json` (gitignored): `valve/sound/common/launch_*.wav` in
+  `files` and in no set; the user's game data holds them under `valve/sound/common/`. Read 2026-12-13.
