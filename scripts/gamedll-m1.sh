@@ -20,7 +20,10 @@
 #   6. S3's headless client joining over the engine's network layer, every frame from the library's snapshot
 #      callbacks (tests/client_net.rs, task 6c), with the SSE2 build under the same two fills;
 #   7. two headless clients: one buys a rifle and shoots the other dead through the game's bone setup, and the round
-#      ends (tests/combat.rs, S4 M3), with the SSE2 build under the same two fills.
+#      ends (tests/combat.rs, S4 M3), with the SSE2 build under the same two fills;
+#   8. the first manual playtest's stop: a lone player with the buy menu open survives the round's expiry, then
+#      leaves the buy zone and dies, and the game's `slot10` commands reach it (tests/playtest.rs, S4 M3), the same;
+#   9. the bomb planted, exploding and defused, and the three grenades (tests/objectives.rs, S4 M3), the same.
 # Writes target/gamedll-m1/ (the logs, the coverage, field and fact tables).
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -65,5 +68,9 @@ for p in 255 1; do
   RUN_LIB="$SSE2" run "$p" --test client_net
   echo "== two headless clients: a buy, a kill through the game's bones, the round end (S4 M3), MALLOC_PERTURB_=$p"
   RUN_LIB="$SSE2" run "$p" --test combat
+  echo "== a lone player: the round's expiry, leaving the buy zone, a death; ClientCommand (S4 M3 playtest), MALLOC_PERTURB_=$p"
+  RUN_LIB="$SSE2" run "$p" --test playtest
+  echo "== the bomb (plant, explosion, defusal) and the grenades (S4 M3), MALLOC_PERTURB_=$p"
+  RUN_LIB="$SSE2" run "$p" --test objectives
 done
 echo "gamedll-m1: all passed"

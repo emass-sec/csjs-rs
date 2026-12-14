@@ -1,10 +1,34 @@
 # STATUS (resume point)
 
-Updated: 2026-12-13, session 28 (**M3: two unmodified browsers buy, shoot, damage and kill each other on the Rust
-server, and the rounds end. `pfnTraceTexture` and the game's bone setup for hitbox traces; combat against C over the
-network; weapon prediction's input matches C; playtesting with a live monitor. At the M3 review checkpoint**).
+Updated: 2026-12-13, session 29 (**after the first manual playtest: the server stopped at `pfnClientCommand`, now
+implemented as C with a regression test; bomb and grenade coverage found and fixed `pfnPointContents`; playtest
+monitor with hits, objectives, resources and timestamped marks. Still at the M3 review checkpoint, waiting on your
+playtesting**).
 **S4 in progress (D20, D21, D23, D26-D30).** Work on branch `s4/task-6d` (from `stage/s4` at `5a50f66`, D30 at
 `4495d9f`). `stage/s4` is at `5a50f66` (task 6c integrated by fast-forward). Nothing pushed, nothing deployed.
+
+Session 29 (your playtest report; `docs/s4-results.md` 6d-13 to 6d-18):
+- **The stop** (6d-13): `BuyZoneIcon_Clear` sends `slot10` with `CLIENT_COMMAND` when the buy signal drops (leaving
+  the buy zone, dying) while the server has the buy menu open (`buy`). Exit 139 is the fail-stop's `abort()` under
+  PID 1 (the self-sent SIGABRT is ignored, glibc then faults); with `--init` it is 134. Not a memory error.
+- **`pfnClientCommand`** (6d-14) as `sv_game.c:2345-2375`: active server, a client's edict, no fake clients,
+  256-byte `vsnprintf`, `SV_IsValidCmd`, reliable `svc_stufftext`, C's two console errors. i386 variadic entry point
+  as `AlertMessage`'s. The client keeps its own stuffed-command filter.
+- **Against C** (6d-15, `e2e/s4/stufftext.sh`): the same commands in every scenario (death: two `slot10` on both;
+  walking and surviving a round's expiry alone: none). Regression test `tests/playtest.rs` (expiry, leaving the zone,
+  death). The automated tests had never opened the buy menu (they bought with item commands).
+- **Bomb and grenades** (6d-16, `tests/objectives.rs`): plant, explosion, defusal with a kit, HE, flashbang, smoke.
+  The first run stopped at **`pfnPointContents`**, which the first manual bomb plant would also have hit; implemented
+  (the engine's `SV_PointContents`, failures now recorded). Unimplemented slots still reachable, none on de_dust2 with
+  default cvars: `mp_timelimit` (`pfnCvar_DirectSet`), map changes, `fov`, bots, hostage maps.
+- **Browser** (6d-17): the two library-loading errors appear with C too, at client startup (listen-server library,
+  `vgui_support`); harmless. Missing menu hover sounds: `sound/common/launch_*.wav` are in no download set of the
+  staged manifest, so `local`/`r2` delivery never fetches them (cause inferred; `zip` mode decides it).
+- **Tooling** (6d-18): `play-local.sh` (Rust) runs under `--init` and with `mp_logdetail 3`; the monitor adds ERROR,
+  HIT, OBJ, RES (CPU, memory, host memory) and MARK; `scripts/play-mark.sh "note"` marks an anomaly with a log
+  snapshot.
+- **Waiting on you:** initial manual playtesting (instructions in the session's final message); then the M3 decision.
+  Outstanding S4 requirements recorded in `BUILD-PLAN.md` (hostage animation, the pistol-pose headshot, coverage).
 
 Session 28 (D30; `docs/s4-results.md` 6d):
 - **`pfnTraceTexture`** (6d-1): the texture name of the brush face a shot crosses, as `SV_TraceTexture`; tested on

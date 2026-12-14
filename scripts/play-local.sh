@@ -13,10 +13,14 @@
 # SERVER=rust (S4 M3) starts the Rust server instead: csrs-server --game library (i686), the unmodified ReGameDLL
 # hosted by the Rust engine, fail-stop on any engine function the adapter does not implement. Follow it live in a
 # second terminal with scripts/play-monitor.sh. Its container is kept after it stops (for the monitor and
-# `docker logs`), and removed at the next start or when this script ends.
+# `docker logs`), and removed at the next start or when this script ends. It runs under an init process, so a
+# fail-stop exits 134 (SIGABRT); without one the server is PID 1, whose self-raised SIGABRT the kernel ignores, and
+# glibc's abort() then faults (exit 139).
 # Env (optional): GAME_DATA, VALVE_ZIP, STAGE, CLONE, CSRS_R2_ASSET_URL; SERVER (c or rust), GAMELIB (rust: the game
 # library, default target/refs/regamedll-sse2/cs_server.so), PLAY_CVARS (rust: extra `--cvar name=value` arguments,
-# e.g. "--cvar mp_freezetime=0 --cvar mp_startmoney=16000").
+# e.g. "--cvar mp_freezetime=0 --cvar mp_startmoney=16000"; they come after the script's own mp_logdetail=3, which
+# only makes the game log each hit for the monitor, and a later value wins). Mark an anomaly with
+# scripts/play-mark.sh "note".
 set -euo pipefail
 MODE="${1:?usage: scripts/play-local.sh <zip|local|r2> [map]}"; MAP="${2:-de_dust2}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -62,11 +66,11 @@ trap cleanup EXIT INT TERM
 if [ "$SERVER" = rust ]; then
   docker rm -f csrs-play-server >/dev/null 2>&1 || true
   # shellcheck disable=SC2086 # PLAY_CVARS is a list of arguments
-  docker run -d --name csrs-play-server -p 127.0.0.1:27016:27016 --memory 1g -u "$(id -u):$(id -g)" \
+  docker run -d --init --name csrs-play-server -p 127.0.0.1:27016:27016 --memory 1g -u "$(id -u):$(id -g)" \
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$LIB_SERVER,dst=/csrs-server,readonly" \
     --mount "type=bind,src=$GAMELIB,dst=/lib/cs_server.so,readonly" --entrypoint /csrs-server csrs-rust-i686 \
     --root /data --map "$MAP" --listen 0.0.0.0:27016 --maxplayers 4 --max-edicts 2048 --game library \
-    --library /lib/cs_server.so ${PLAY_CVARS:-} >/dev/null
+    --library /lib/cs_server.so --cvar mp_logdetail=3 ${PLAY_CVARS:-} >/dev/null
   echo "server: Rust (csrs-server --game library), ws://localhost:27016/ws ($MAP); live: scripts/play-monitor.sh"
 else
   docker run -d -i --rm --name csrs-play-server -p 127.0.0.1:27016:27016 \

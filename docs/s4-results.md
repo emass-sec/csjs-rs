@@ -2981,3 +2981,202 @@ nothing (the recorder never found a line: `slotsFound` false); `s6d-duel-browser
   (part 5: two browsers, M3), `a36c1b7` (part 6: playtesting and monitor), `7b6c54a` (part 7: weapon data and shot
   counts), `0181cdd` (part 8: prediction in the duel), and this documentation with the `blend` tests. Nothing pushed;
   `stage/s4` unchanged at `5a50f66` until you decide.
+
+### 6d-13. The first manual playtest: the server stopped at `pfnClientCommand` [verified, ran unless marked]
+
+Your playtest (two sessions, `SERVER=rust scripts/play-local.sh`): team and class selection, buying, firing, weapon
+switching and about 100 frames a second worked. Both sessions ended about a minute in: the browser saw WebSocket
+close 1006 and the server exited 139 after "the game library called pfnClientCommand (engine slot 41), which the
+adapter does not implement; stopping".
+
+- **Exit 139 is the designed fail-stop, not a bad memory access.** The adapter stops with `abort()`. In its
+  container the server is PID 1, and the kernel ignores a signal that PID 1 sends itself when it has no handler.
+  glibc's `abort()` then falls back to an instruction that faults, so the process dies of SIGSEGV (139). Reproduced
+  both ways: without an init process, exit 139 after the same message; with `docker run --init`, exit 134 (SIGABRT).
+  `play-local.sh` (Rust) and the new `e2e/s4/stufftext.sh` now run the server under `--init`, so a fail-stop reads as
+  134 [verified, ran].
+- **Call site, command, condition.** `BuyZoneIcon_Clear` (`dlls/player.cpp:2046-2067`) hides the buy zone icon and,
+  if the server still has the player's buy menu open (`m_iMenu` from `Menu_Buy` to `Menu_BuyItem`), sends
+  `BuyClose` and `CLIENT_COMMAND(player, "slot10\n")`. The string is a literal, with no format arguments. The `buy`
+  command opens that menu (`client.cpp:3616-3621`). An item command (`m4a1`) does not close it; `menuselect 10` does
+  (`client.cpp:2924-2934`), and whether the browser's menu sends one when it closes was not checked. While it is
+  open, the call comes when the buy signal drops: when the player leaves the buy zone
+  (`HandleSignals`, `player.cpp:7139-7210`), dies (`Killed`, `:2592`) or disappears (`:3960`). In your sessions
+  this most likely meant opening the buy menu (B), buying, then walking out of the spawn [inferred: the container,
+  and with it the log, was removed when the script ended]. The other `CLIENT_COMMAND` sites in the build (`slot10`
+  in the team menu's refusals, `client.cpp:1826-2012`; `cl_pmove_version`, `:3384`; mp3 commands, `triggers.cpp:635-647`;
+  `disconnect` for a hostage killer, `hostage/hostage.cpp:875`; `point_command`) take the same path.
+- **Reproduced over the network before the fix:** a probe joins the counter-terrorists, sends `buy`, and the server
+  lifts it out of the zone (`csrs-server --nudge`): the stop, the message, exit 139 (134 with `--init`).
+
+### 6d-14. `pfnClientCommand` as the pinned C engine [verified, code and tests]
+
+- **C reference** (`engine/server/sv_game.c:2345-2375`): nothing unless the server is active; the client is looked
+  up from the edict (`SV_ClientFromEdict`, `:1229-1248`: a valid edict in a client slot, any connection state),
+  otherwise `Error: stuffcmd: client is not spawned!`; nothing for a fake client; the format is expanded with
+  `Q_vsnprintf` into a 256-byte buffer (truncating); the line must end in a newline or ';' (`SV_IsValidCmd`,
+  `:1212-1220`), otherwise `Error: Tried to stuff bad command %s`; a valid line goes into the client's reliable
+  stream as `svc_stufftext`.
+- **Rust:** `Context::client_command` (`csrs-game`) with the engine's implementation (`csrs-engine/src/cx.rs`)
+  follows each of those steps; the two refusals are the engine's console messages, as C's `S_ERROR` lines. The
+  adapter's slot 41 is a C-variadic entry point like `pfnAlertMessage`'s: an i386 `global_asm!` stub passes the edict,
+  the format and the `va_list` to a Rust hook, which formats with the C library's `vsnprintf` into 256 bytes and
+  calls the engine. FFI invariants kept: a null format is a reported bad argument; the edict is checked against
+  the edict block before it names an entity (a null or foreign pointer is C's "not spawned"); the hook runs under the
+  adapter's panic guard; on the Miri targets a non-variadic stand-in reads the format unformatted.
+- **Command security:** the server sends only what C sends (a line that ends a command). The client keeps its own
+  restrictions: a stuffed line goes into the client's filtered command buffer (`engine/client/parse/cl_parse.c:2489-2503`),
+  where privileged commands are always refused and, with `cl_filterstuffcmd 1` (the default), so are filterable
+  commands and names starting `cl_`, `gl_`, `r_`, `m_`, `hud_`, `joy_`, `con_`, `scr_`
+  (`engine/common/cmd.c:828-856`, `cvar.c:51`). `slot10` is a client library command and passes. Nothing on the
+  client was changed.
+- **Tests:** `a_client_command_reaches_only_a_real_client_as_a_valid_line` (`csrs-game-synth/tests/net.rs`: nothing
+  while loading, the two valid lines delivered reliably and in order, an unterminated and an empty line refused with
+  C's message, nothing for a fake client, the world and no entity answered "not spawned"); the census test checks that
+  slot 41 is implemented. `drive` in that file now finds the scripted client in any slot (a fake client takes slot 0
+  in the new test).
+
+### 6d-15. The playtest's conditions, the Rust server against C [verified, ran]
+
+`e2e/s4/stufftext.sh <c|rust> <scenario> <run>` (output in gitignored `private/s6d/stufftext/`): one probe joins the
+counter-terrorists and sends `buy`, then one scenario; each server under `--init`, 1-minute rounds. The game's commands
+the probe read (probe seconds; besides the engine's own `fullserverinfo` at sign-on):
+
+| Scenario | Rust | C |
+|---|---|---|
+| `kill` at 6 s | `slot10` at 6.051 and 6.791 | `slot10` at 6.041 and 6.734 |
+| walking from 1 s (stays in the buy zone) | none | none |
+| survives the round's expiry alone (`#Target_Saved`), 80 s | none | none |
+| lifted out of the zone (`--nudge`, Rust only) | `slot10` at 8.339 | (no operator lift on C) |
+
+Every server was still running at the end. Two `slot10` at a death on both servers: `BuyZoneIcon_Clear` leaves
+`m_iMenu` as it was, so `Killed` sends one and the signal change after the death sends the second. The probe
+does not run what it is sent; a real client's `slot10` can answer `menuselect 10`, which closes the server's menu,
+so a browser may get one [inferred].
+**A single player surviving the round's expiry calls nothing**: the round time default is 5 minutes, and the buy menu
+left open only matters when the buy signal drops.
+
+**Regression test** (`csrs-gamedll/tests/playtest.rs`, game data, in `scripts/gamedll-m1.sh`): one human
+counter-terrorist with 1-minute rounds opens the buy menu, survives the round's expiry and respawn (no command), opens it
+again and is moved out of its buy zone (one `slot10`), is moved back, opens it and dies by `kill` (two more), all
+read by the client as `svc_stufftext`. The adapter reports 3 `ClientCommand` calls, nothing unsupported or refused,
+no world error.
+
+**Why the automated tests missed it:** every scripted purchase used an item command (`m4a1`, `ak47`: `combat.sh`,
+`combat.rs`, `browser-duel.sh`), which never opens the buy menu, so `m_iMenu` stayed closed and `BuyZoneIcon_Clear`
+had nothing to close. Players in the browser duels died, but never with the menu open. The rounds in 6c-17 had no
+purchases. A human uses the menu first. The tests now include it.
+
+### 6d-16. Bomb and grenades: one more missing slot found before play [verified, ran]
+
+`csrs-gamedll/tests/objectives.rs` (game data, in `scripts/gamedll-m1.sh`), two headless clients on de_dust2 with a
+10-second bomb timer:
+1. the terrorist, placed in bomb site A with the C4 the game gave it, selects the C4 and holds attack: planted, then
+   exploded (`Planted_The_Bomb`, `Target_Bombed`);
+2. it plants again; the counter-terrorist, with the kit it bought, is placed by the bomb and holds `+use` at it:
+   `Begin_Bomb_Defuse_With_Kit`, `Defused_The_Bomb`, `Bomb_Defused`;
+3. the counter-terrorist buys an HE grenade, a flashbang and a smoke grenade and throws each at the terrorist, 200
+   units away: the HE grenade hit it for 83 (and its thrower for 31: friendly fire is on in this test); the
+   flashbang's `ScreenFade` reached the terrorist the frame after it went off; the smoke grenade burst.
+
+**Its first run stopped at `pfnPointContents` (slot 45)**, which ReGameDLL calls for the C4 and the grenades, so the
+first bomb plant of a manual session would have stopped the server too. Implemented as C: the table entry is
+`SV_PointContents` (`sv_world.c:797-804`): the world's hull 0 plus the water brushes (`SV_WaterLinks`), currents
+folded into water, a null vector `CONTENTS_NONE` (`:775-789`). The engine already had this (`csrs-world`
+`Sv::point_contents`); `Query::point_contents` now takes `&mut self` so a failed world query is recorded (or stops the
+server, 6d-3) like every other world query, instead of answering "empty" silently. The rest passed unchanged: no
+unsupported or refused slot, no world error. The test's own fixes on the way were timing only: waiting for the next
+round's start before each step, buying after the respawned player's buy zone signal (about half a second after the
+round starts), and keeping the aim through the release (the game throws on the first command without attack, in that
+command's direction).
+
+**Slots still unimplemented that ReGameDLL can reach** (a static search of this build's call sites, so inferred
+for reachability): `pfnCvar_DirectSet` (`timeleft` every second when `mp_timelimit` is set;
+`multiplay_gamerules.cpp:2693`), `pfnChangeLevel` and `pfnIsMapValid` (the end of a map by time, rounds or win limit, or
+a `trigger_changelevel`), `pfnClientPrintf` (the `fov` console command, `client.cpp:3553`), `pfnCreateFakeClient`
+(bots), `pfnGetApproxWavePlayLen` (hostage voices, `hostage/hostage.cpp:1590`, so hostage maps stop), and
+`pfnNumberOfEntities` (map-placed weapons respawning; none on de_dust2). None of them is reached on de_dust2 with
+the default cvars; the playtest notes below say what to avoid.
+
+### 6d-17. The browser's library errors and the menu hover sounds [verified unless marked]
+
+- **"error loading dynamic library dlls/cs_emscripten_wasm32.so" and "... libvgui_support.so"**: the same two errors,
+  at the same moment (4 to 6 s after the page loads, before any connection), with the C server and with the Rust
+  server (runs `s6d-console-c` and `s6d-console-rust`, full console recorded, `CONSOLE_ALL=1`). Both come from the
+  browser client's own engine at startup: `SV_Init` tries the game's server library for a listen server
+  (`engine/server/sv_main.c:1091` -> `SV_InitGame`, `sv_init.c:728-750`, silent for multiplayer), and the VGUI
+  loader tries `vgui_support` when the client library does not provide one (`engine/client/vgui/vgui_draw.c:318-347`).
+  The web build ships neither. Not server related, and harmless to play.
+- **Menu hover sounds**: the team and class menus are the client's menu library (`cl_dll/menu.cpp:270-310`, through
+  `mainui_cpp`), which plays `media/launch_*.wav` on a focus change, falling back to `sound/common/launch_*.wav`
+  (`3rdparty/mainui_cpp/BaseMenu.cpp:45-58`, `:1006-1030`; `controls/ItemsHolder.cpp:185`, `:261`). That is a local
+  file, so the server has no part in it. The files exist in the game data (`valve/sound/common/launch_*.wav`) and in
+  the staged manifest's file list, but **in none of its download sets** (`base`, `global` or any map's): the A0.7
+  base set came from a session that joined by console commands and never hovered over a menu. With `local` or `r2`
+  delivery, the mode the playtest instructions used, the files are therefore not in the browser's file system when
+  the menu plays them [the missing sets verified; that this silences the menus is inferred]. With `zip` delivery
+  they are present. A 30-second check that decides it: open the team menu once with `scripts/play-local.sh zip`. If
+  the sounds play there, the fix is adding the seven `sound/common/launch_*.wav` (and `sound/ui/` files the menus
+  use) to the base list, a staging change; the client stays unmodified.
+
+### 6d-18. Playtest tooling [verified, ran]
+
+- `scripts/play-monitor.sh` adds: ERROR (engine console errors that do not stop the server, such as a refused
+  `ClientCommand`), HIT (each hit with weapon, damage and health left, from the game's log; `play-local.sh` sets
+  `mp_logdetail 3`, which only affects logging), OBJ (bomb picked up, dropped, planted, defusing, defused; hostage
+  events), round starts, RES every `RES_S` seconds (the server's CPU and memory from `docker stats`, the host's
+  available memory) and MARK lines. Everything it prints is also appended to `private/play-monitor.log`.
+- `scripts/play-mark.sh "note"` marks an anomaly: the wall-clock time to the millisecond, the note, the server's
+  latest status line (server time, frames, longest frame gap) and its state, appended to `private/play-marks.log`
+  (shown live by the monitor), with the last 400 log lines kept as they were in `private/play-marks/<time>.log`.
+- Smoke test: monitor and mark against a Rust server container with a probe that bought, died and left; every line
+  kind appeared, frame gaps 10.0 to 10.5 ms, server CPU 1 to 13 %, 45 to 47 MiB. HIT lines checked on a duel run
+  with `mp_logdetail 3` (8 hits logged).
+- Prediction corrections are the client's: in the game console, `developer 1; cl_showerror 1` shows red
+  "prediction error: N units" and yellow "player teleported" lines at the top left
+  (`engine/client/dll_int/cl_pmove.c:205-222`).
+- The server binary `play-local.sh SERVER=rust` mounts is the working tree's
+  `target/i686-unknown-linux-gnu/release/csrs-server`, rebuilt from `s4/task-6d` with these changes (not
+  `stage/s4`'s build). It never passes `--duel`.
+
+### 6d-19. Playtest notes (for the next manual session)
+
+- **Start** (terminal 1): `SERVER=rust scripts/play-local.sh local de_dust2`. It starts the i686 `csrs-server --game
+  library` (the unmodified ReGameDLL, fail-stop) under `--init` on `ws://localhost:27016/ws`, `csrs-assets serve` on
+  127.0.0.1:8081 and the website on 127.0.0.1:8080. Open **http://localhost:8080/play** (as `localhost`, not
+  127.0.0.1). Use `zip` in place of `local` to rule out on-demand delivery (the menu sounds, 6d-17). Extra cvars:
+  `PLAY_CVARS="--cvar mp_freezetime=0 --cvar mp_startmoney=16000"`, for example.
+- **Monitor** (terminal 2): `scripts/play-monitor.sh`. **Mark** (terminal 3): `scripts/play-mark.sh "what you saw"`.
+- **Players:** up to 4 (`--maxplayers 4`). A second player is a second browser on this machine (a private window or
+  another browser profile, so the two do not share stored settings [inferred]); the website and server listen on
+  127.0.0.1 only. No bots: `bot_add` reaches `pfnCreateFakeClient`, which is not implemented, so it would stop the
+  server.
+- **Tested (automated):** joining, team and class menus, buying with item commands and opening the buy menu
+  (`buy`), firing (M4A1, AK-47, USP), damage, kills, headshots, round ends by elimination and by time, the bomb
+  (plant, explosion, defusal with a kit), HE, flashbang and smoke grenades, the buy menu closed on leaving the zone
+  or dying. Your playtest adds what scripts cannot: buying through the menu's items, other weapons, defusing without
+  a kit, movement over the whole map.
+- **Avoid (would fail-stop; the monitor shows ALERT):** setting `mp_timelimit`, `mp_maxrounds` or `mp_winlimit`, or
+  `changelevel` (map changes); the console command `fov`; `bot_add`; hostage maps (`cs_*`). Unknown paths may also
+  stop the server: that is the design, and a mark plus the monitor's last lines is the report.
+- **Known differences and limits:** the browser's two library-loading errors are normal (6d-17); prediction
+  corrections show only on screen with `developer 1; cl_showerror 1`; the pistol-pose head aim (6d-6) is open.
+- **Stop:** Ctrl-C in terminal 1 stops the website, the asset server and the game server (the server's container is
+  removed when the script ends; the monitor ends by itself and prints the exit code). The monitor and marks stay in
+  `private/play-monitor.log`, `private/play-marks.log` and `private/play-marks/`.
+
+### 6d-20. Checks for this round [verified, ran]
+
+- Clippy clean (host, i686 and fuzz targets; first run flagged the new test's doc list and two casts, fixed).
+  Workspace tests: 102 binaries, 444 passed, 0 failed (new: the `client_command` engine test). `scripts/gamedll-m1.sh`:
+  all passed, with `playtest` and `objectives` under both fills (`MALLOC_PERTURB_` 255 and 1).
+- `experiments/synth-run`: the three targets' tick hashes identical to `2f63129`. `scripts/wasm-check.sh`: ok.
+- Miri on x86-64 (Stacked, Tree Borrows) and i686 (Stacked, Tree Borrows): no undefined behaviour; the kept 5a case
+  still reported under Stacked Borrows, as designed.
+- Valgrind on `client_net` (SSE2 library): passes; no invalid reads or writes; the same 5 uninitialised-value
+  contexts. Definitely lost unchanged (83,579 bytes in 32 blocks); indirectly lost 7,695 in 368 and possibly lost
+  4,772,477 in 256, against 4,771,816 in 373 and 8,356 in 251 in 6d-11: the same total (4,863,751 bytes in 656
+  blocks), the large retained block classified the other way this run, as 6d-11 described.
+- The i686 release `csrs-server` that `play-local.sh` mounts was rebuilt from this tree; `stufftext.sh rust kill`
+  re-run on it: the same two `slot10`, the server running.
+- **Commit on `s4/task-6d`:** part 10 (this round). Nothing pushed; `stage/s4` unchanged at `5a50f66`.
