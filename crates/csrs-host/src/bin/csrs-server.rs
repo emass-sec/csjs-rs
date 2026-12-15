@@ -16,6 +16,8 @@
 //! - `--metrics <file>` appends one JSON line per second: frames, frame cost percentiles (the server's own work per
 //!   frame) and the longest gap between frames, packets and bytes in and out in that second, entities in use, the
 //!   clients, the engine messages printed, and the marks of that second.
+//! - `--trace all|<part>[,<part>...]` starts with the game adapter's call trace on (to stderr), all calls or only those
+//!   whose name contains a part; with `--replay` it shows a recorded session's calls in order, offline.
 //! - `--console <file>` reads commands appended to that file (one per line, checked four times a second): `mark
 //!   <note>` (a timestamped marker in the status output, the metrics and the recording), `trace on|off` (the game
 //!   adapter's call trace to stderr), `trace filter <part>[,<part>...]|off` (only calls whose name contains a part),
@@ -70,10 +72,11 @@ fn main() {
     let mut nudges: Vec<(f64, f32)> = Vec::new();
     let mut duel: Option<(usize, usize, f32)> = None;
     let (mut record, mut replay, mut metrics, mut console): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) = (None, None, None, None);
+    let mut trace: Option<String> = None;
     // The arguments that define the session, for a recording's header (the tooling options left out).
     let mut header: Vec<String> = Vec::new();
     while let Some(a) = args.next() {
-        let tooling = matches!(a.as_str(), "--record" | "--replay" | "--metrics" | "--console" | "--listen" | "--seconds");
+        let tooling = matches!(a.as_str(), "--record" | "--replay" | "--metrics" | "--console" | "--listen" | "--seconds" | "--trace");
         let mut val = || {
             let v = args.next().unwrap_or_else(|| die(&format!("{a} needs a value")));
             if !tooling {
@@ -86,6 +89,7 @@ fn main() {
             "--replay" => replay = Some(PathBuf::from(val())),
             "--metrics" => metrics = Some(PathBuf::from(val())),
             "--console" => console = Some(PathBuf::from(val())),
+            "--trace" => trace = Some(val()),
             "--root" => root = Some(PathBuf::from(val())),
             "--game-dir" => game_dir = Some(PathBuf::from(val())),
             "--map" => cfg.map = val(),
@@ -130,7 +134,11 @@ fn main() {
     if (record.is_some() || replay.is_some()) && (duel.is_some() || !nudges.is_empty()) {
         die("--record and --replay cannot be used with --duel or --nudge (they change the game outside its inputs)");
     }
-    let run = Run { listen, seconds, dump, nudges, duel, record, replay, metrics, console, header: header.join("\n") };
+    #[cfg(not(all(target_os = "linux", target_arch = "x86")))]
+    if let Some(t) = &trace {
+        die(&format!("--trace {t}: no game adapter in this build"));
+    }
+    let run = Run { trace, listen, seconds, dump, nudges, duel, record, replay, metrics, console, header: header.join("\n") };
     let mut clock = MonotonicClock::default();
     match game.as_str() {
         "synth" => go(Server::load(files, &cfg, Synth::default(), no_encoder(), clock.now()), &mut clock, run),
@@ -177,6 +185,10 @@ fn library_server(lib: &std::path::Path, fs: Option<PathBuf>, files: DirResource
 
 /// The options of one run besides the server's own configuration.
 struct Run {
+    /// `--trace`: applied once the game library is loaded (loading sets the adapter's trace from its configuration).
+    /// Read only where the adapter exists (elsewhere `--trace` is refused when parsed).
+    #[cfg_attr(not(all(target_os = "linux", target_arch = "x86")), allow(dead_code))]
+    trace: Option<String>,
     listen: SocketAddr,
     seconds: Option<f64>,
     dump: Option<PathBuf>,
@@ -197,6 +209,11 @@ where
     G: for<'a> csrs_game::Game<csrs_engine::Cx<'a, S>>,
 {
     let mut s = server.unwrap_or_else(|e| die(&e));
+    #[cfg(all(target_os = "linux", target_arch = "x86"))]
+    if let Some(t) = &run.trace {
+        csrs_gamedll::report::set_trace_filter((t != "all").then(|| t.split(',').map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()).collect()));
+        csrs_gamedll::report::set_trace(true);
+    }
     if let Some(path) = &run.replay {
         let file = std::fs::File::open(path).unwrap_or_else(|e| die(&format!("{}: {e}", path.display())));
         let (session, truncated) = csrs_host::record::read(std::io::BufReader::new(file)).unwrap_or_else(|e| die(&format!("{}: {e}", path.display())));

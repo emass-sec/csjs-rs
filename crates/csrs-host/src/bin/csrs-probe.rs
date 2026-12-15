@@ -47,6 +47,8 @@ fn main() {
     // (from second, height above the target's origin), in order.
     let mut aim: Vec<(f64, f32)> = Vec::new();
     let mut face: Vec<(f64, f32)> = Vec::new();
+    // The view angles of the last `--face`/`--aim` command (kept when no target can be read).
+    let mut last_view = [0.0f32; 3];
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| die(&format!("{a} needs a value")));
         match a.as_str() {
@@ -230,12 +232,17 @@ fn main() {
             } else if let (false, Some(t0)) = (face.is_empty(), active_at) {
                 let firing = attack.iter().any(|&(a, b)| (a..b).contains(&(now - t0)));
                 let turn = face.iter().rev().find(|(from, _)| now - t0 >= *from).map_or(face[0].1, |f| f.1);
-                let viewangles = aim_at(&p, 0.0).map_or([0.0; 3], |a| [0.0, a[1] + turn, 0.0]);
+                // No target this tick (the clientdata or the entity list not read yet, as around a respawn's full
+                // update): keep the last view, as a real client does; snapping to yaw 0 here made the victim's gait
+                // after a respawn depend on that timing (s4-results 6e-10).
+                let viewangles = aim_at(&p, 0.0).map_or(last_view, |a| [0.0, a[1] + turn, 0.0]);
+                last_view = viewangles;
                 p.set_command(Command { msec: (dt * 1000.0).round().clamp(1.0, 255.0) as u8, viewangles, buttons: if firing { IN_ATTACK } else { 0 }, ..Command::default() });
             } else if let (false, Some(t0)) = (aim.is_empty(), active_at) {
                 let firing = attack.iter().any(|&(a, b)| (a..b).contains(&(now - t0)));
                 let dz = aim.iter().rev().find(|(from, _)| now - t0 >= *from).map_or(aim[0].1, |a| a.1);
-                let viewangles = aim_at(&p, dz).unwrap_or_default();
+                let viewangles = aim_at(&p, dz).unwrap_or(last_view);
+                last_view = viewangles;
                 p.set_command(Command { msec: (dt * 1000.0).round().clamp(1.0, 255.0) as u8, viewangles, buttons: if firing { IN_ATTACK } else { 0 }, ..Command::default() });
             } else {
                 // Standing: the view the server last set (`svc_setangle`, as the client's `CL_ParseSetAngle` does), with

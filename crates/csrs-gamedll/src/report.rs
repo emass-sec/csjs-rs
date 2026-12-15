@@ -400,7 +400,8 @@ pub(crate) fn note(msg: String) {
 pub(crate) fn log(name: &str, entity: Option<(u16, u32)>, arg: Option<&str>) -> Option<usize> {
     with(|r| {
         if r.trace && r.trace_filter.as_ref().map_or(true, |f| f.iter().any(|p| name.contains(p.as_str()))) {
-            eprintln!("[gamedll] {}{name} {}", "  ".repeat(r.depth as usize), arg.unwrap_or(""));
+            let ent = entity.map_or(String::new(), |(i, _)| format!(" e{i}"));
+            eprintln!("[gamedll] {}{name}{ent} {}", "  ".repeat(r.depth as usize), arg.unwrap_or(""));
         }
         if r.log_enabled {
             let depth = r.depth;

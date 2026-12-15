@@ -64,11 +64,18 @@ docker network inspect "$NET" >/dev/null 2>&1 || docker network create --interna
 guard_watch_start csrs-6d-shooter csrs-6d-victim csrs-6d-t
 
 if [ "$SERVER" = c ]; then
+  # SPY=1: the game library behind the spy (scripts/build-spy.sh) with its engine-call log, in $OUT/spy/calllog.jsonl.
+  DLL=/csjs/cs_server.so; SPY_ARGS=""
+  if [ "${SPY:-0}" = 1 ]; then
+    mkdir -p "$OUT/spy"; DLL=/spy/libcsrs_spy.so
+    SPY_ARGS="--mount type=bind,src=$ROOT/target/i686-unknown-linux-gnu/release,dst=/spy,readonly -v $OUT:/out -e CSRS_SPY_OUT=/out/spy -e CSRS_SPY_CALLLOG=1"
+  fi
+  # shellcheck disable=SC2086 # SPY_ARGS is a list of arguments
   docker run -d --name csrs-6d-server --network "$NET" --memory 1g -u "$(id -u):$(id -g)" \
-    --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" \
+    --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" $SPY_ARGS \
     --mount "type=bind,src=$ENGINE,dst=/csjs/xash,readonly" --mount "type=bind,src=$GAMELIB,dst=/csjs/cs_server.so,readonly" \
     --entrypoint /csjs/xash csjs-public-server \
-    -game cstrike -rodir /data -dll /csjs/cs_server.so -console +hostname s6d +maxplayers 4 \
+    -game cstrike -rodir /data -dll "$DLL" -console +hostname s6d +maxplayers 4 \
     +sys_ticrate 100 +mp_freezetime 0 +mp_roundtime 1 +mp_friendlyfire 1 +mp_startmoney 16000 +map de_dust2 > /dev/null
 else
   docker run -d --name csrs-6d-server --network "$NET" --memory 1g -u "$(id -u):$(id -g)" \

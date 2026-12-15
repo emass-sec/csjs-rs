@@ -3651,7 +3651,7 @@ three stay fail-stop. ReGameDLL's own bots need more than these slots:
   `csrs-fs-stdio` and `csrs-gamedll`'s unit tests. The library keeps its callback as a pointer, not an integer, so
   strict provenance holds.
 
-### 6e-7. The pistol-pose head aim (6d-6), mapped by facing [verified, ran in process; C comparison not yet run]
+### 6e-7. The pistol-pose head aim (6d-6), mapped by facing [verified, ran in process; the C comparison: 6e-10]
 
 **Question.** In 6d-6 the duel's head-aimed bullets (24 units above the target's origin, from the shooter's eye)
 missed a target in its pistol pose. The explanation was inferred, and the user listed it as an outstanding S4
@@ -3695,7 +3695,7 @@ from hitting the head.
   game computes, which follows C as above [verified]. That C computes the same bones for the same entity state is
   inherited from task 4 and the M1 state comparisons [inferred for this exact state].
 
-**Against C over the network: prepared, not run.**
+**Against C over the network** (run later; results and analysis in 6e-10).
 - `e2e/s4/head-aim.sh` (new) runs `combat.sh`'s session on either server with the facings above:
   - the victim turns relative to the shooter: `csrs-probe --face <degrees>[:<s0>]`, new;
   - `combat.sh` gained `VICTIM_ARGS` and `SHOOTER_ARGS`;
@@ -3703,9 +3703,8 @@ from hitting the head.
     hitting the head, with one each.
 - `e2e/s4/head-aim-summary.py` classifies each window from what the victim received: a teammate's head hit through
   friendly fire takes about 43 health, a body hit 13 (6d-5); nothing means a miss.
-- Both runs were refused by the host guard: Windows free commit was 6,283 MB, then 5,852 MB, against the 8,000 MB
-  start limit. As before (6c-14), I did not force past it. When memory allows:
-  `WEAPON=usp SERVER=c|rust e2e/s4/head-aim.sh <run>`, and the same with `WEAPON=m4a1`.
+- The first attempts were refused by the host guard (Windows free commit 6,283 MB, then 5,852 MB, against the 8,000 MB
+  start limit; not forced). They ran once 9,078 MB were free: 6e-10.
 
 ### 6e-8. Task 8: the coverage table of the 159 engine functions [verified, generated]
 
@@ -3817,3 +3816,72 @@ session replays to the same server output.
     corrections are not in it.
   - `trace` is the adapter's call trace, available only in the i686 build. The x86-64 build answers that it has no
     adapter.
+
+### 6e-10. The head aim against C: the victim's gait, not the hitboxes [verified, ran; the trigger open]
+
+`e2e/s4/head-aim.sh` (6e-7), on both servers once memory allowed. Each run: three probes on de_dust2; the victim turns
+to each facing in 6 s windows; the shooter fires single shots 24 units above the victim's origin. Runs in
+`private/s6d/` (`usp-*`, `m4a1-*`).
+
+| Facing (relative to the shooter) | USP pose, C (2 runs) | USP pose, Rust (2) | M4A1 pose, C (4) | M4A1 pose, Rust (4) | M4A1 pose, C under the spy (1) |
+|---|---|---|---|---|---|
+| 0 | none | **head** | none | none | none |
+| 45 | | | head | head | head |
+| 90 | none | none | **head (4 of 4)** | none | none |
+| 135 | none | none | head in 2 of 4 | none | none |
+| 180 | head | head | none | none | none |
+| 225 | | | head in 3 of 3 alive | head | head |
+| 270, 315 | none | none | | | |
+
+- **The difference is the victim's animation state, not the hitbox code.**
+  - Both engines take a player's bones from ReGameDLL's blending interface, `SV_StudioSetupBones` in
+    `dlls/animation.cpp:983-1209`. The adapter installs it as Xash does (`csrs-gamedll/src/blend.rs`;
+    `common/mod_studio.c:1250-1264`).
+  - That function rotates the skeleton by the player's gait yaw (`UTIL_GetPlayerGaitYaw`, :1183) and blends the upper
+    body by the player's yaw blend, not by `angles` alone.
+  - The game derives the gait yaw in `StudioEstimateGait` (`dlls/player.cpp:8975-9058`). It follows the facing a step
+    per command, each step scaled by `frametime` and a modifier: 3.5 beyond 90°, 0.05 within 5°. A step under 0.1° is
+    dropped. At 60 commands a second the gait yaw therefore freezes: within about 2° with the 3.5 modifier, anywhere
+    below about 120° with the 0.05 one. So each window's pose depends on all the turns before it.
+  - Both servers send the result in the player's entity state, as `blending[0]` (`CalculateYawBlend`, :9095-9150).
+    Decoded from the shooter's capture just before each first shot, `blending[0]` agrees between the servers in the
+    windows where the results agree, and differs where they differ. Example: at 90° in the M4A1 pose, C has 6 (a gait
+    85° behind the facing) and Rust 120 (5° behind). Frame, sequence, gait sequence, angles and controllers are equal
+    or only time-shifted.
+- **Where the gait states part: the respawn at the round restart**, about 1.9 s after the second team joins.
+  - `Spawn` sets the gait yaw to 0 and the previous gait origin to (0,0,0) (`player.cpp:5772-5775`).
+  - At the first command after the respawn, C's victim gets `blending[0]` 255 (M4A1 runs) or 244 (USP runs). Rust's
+    gets 116 (M4A1 runs) or 0 (USP runs).
+  - The arithmetic in `CalculateYawBlend` fits these: 116 is a gait yaw set to the direction of the origin's jump from
+    (0,0,0) (about 82°); 255 and 0 are a gait yaw left at 0, which is what a gait step with `frametime` 0 does
+    (:8988-8992).
+  - From there each engine's state is frozen by the dead zone above, so the whole session follows that one command.
+- **It is timing-sensitive in both engines.**
+  - The same C engine and library under the spy (`SPY=1`, new in `combat.sh`; slower) gave Rust's results in all six
+    M4A1 windows, with Rust's 116 after the respawn.
+  - Rust's own USP runs show the "gait left at 0" pattern that C's M4A1 runs show.
+  - Ruled out:
+    - the probe's view angles (`--face` fell back to yaw 0 when it had no target for a tick; now it keeps its last
+      view, and run 4 showed the same split);
+    - `FL_FROZEN`: Xash zeroes a frozen player's command `msec` (`sv_client.c:3396-3410`), but ReGameDLL sets the flag
+      only from `trigger_camera` (`triggers.cpp:2348`, `player.cpp:8074-8080`);
+    - choking: both servers send the respawn burst with `svc_setangle`, then a choke, at the same 50-a-second cadence.
+  - Not found: what gives C's first post-respawn gait step its `frametime` of 0 (or skips its motion estimate), and
+    why the timing usually lands the other way on Rust. In Xash, `PlayerPostThink` is called only from `SV_RunCmd`,
+    with `frametime` set from the command's `msec` (`sv_pmove.c:928`, `:992-996`).
+- **What this means.**
+  - No evidence of an engine difference in hitbox traces. The 6d-6 question is answered: the pistol pose is not the
+    cause, and the head box is narrow and off the origin's axis.
+  - A gameplay-visible divergence does exist: the upper-body twist of a player standing still after a respawn can
+    differ from C. Grazing head shots can then land on one server and miss on the other. In normal play any movement
+    resets the gait yaw to the direction of travel (:9048-9057), so it lasts only while a player stands still, as here.
+  - `tests/head_aim.rs` keeps its in-process map and does not assert C's pattern: the pattern depends on a
+    timing-sensitive history, and the C reference does not reproduce it under observation.
+  - Recorded as an open S4 compatibility item for the playtests and S5 (the rules' own animation code), with what to
+    do next: log `frametime` and the player's origin at each `PlayerPostThink` in C without the spy's overhead, or
+    from a patched reference engine, around one respawn.
+- **Tooling added on the way.**
+  - `csrs-server --trace all|<part>,...`: the adapter's call trace from the start, also under `--replay`. Loading
+    the library resets the trace, so the option applies after the load. Trace lines now carry the entity index.
+  - `combat.sh` `SPY=1`.
+  - `csrs-probe` keeps its last view when `--face`/`--aim` has no target.

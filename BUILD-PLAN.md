@@ -647,7 +647,8 @@ Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 censu
      (`Mod_LoadCacheFile` for `hostage.mdl`'s sequence groups, which fail stop today; 6d-2) with hostage maps (their voice
      lengths, `pfnGetApproxWavePlayLen`, 6d-16); the pistol-pose headshot discrepancy (a head aim at a pistol-pose
      player took the chest; explanation inferred, 6d-6) (*6e-7: mapped in process by facing, both poses; the miss is the
-     aim point's; against C prepared, not run (host memory)*); and coverage of the gameplay paths not yet verified
+     aim point's; 6e-10: against C the differences follow the victim's gait state after a respawn, timing-sensitive
+     on both engines, trigger open; no hitbox difference found*); and coverage of the gameplay paths not yet verified
      (grenades and the bomb now covered in process, 6d-16; the knife and crates, 6d-22; still open: hostages (*done
      2026-12-15, 6e-6: the game's file system, `TraceMonsterHull`, a rescue and a kill in process, cs_office against C
      over the network; `hostage.mdl`'s external sequence groups not reached by classic hostages*), map
