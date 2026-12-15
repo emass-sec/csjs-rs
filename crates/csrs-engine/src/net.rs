@@ -275,6 +275,10 @@ impl NetServer {
         G: for<'a> Game<Cx<'a, S>>,
         T: Transport,
     {
+        // A level change queued during the last frame runs first (`COM_Frame`: `STATE_CHANGELEVEL`, then this frame).
+        if let Some(map) = e.take_pending_level() {
+            self.level_change(e, game, t, &map);
+        }
         if !e.frame_begin(host) {
             // No map: connectionless packets are still answered (the C server answers `info` without one).
             while let Some((peer, d)) = t.recv() {
@@ -294,6 +298,57 @@ impl NetServer {
         }
         self.send_client_messages(e, game, t);
         e.frame_end();
+    }
+
+    /// A multiplayer level change (`SV_ChangeLevel`, `sv_save.c:2036-2104`), with the network's part of it:
+    /// 1. `SV_InactivateClients` (`sv_frame.c:929-960`): every slot from connected up goes back to connected
+    ///    ([`Slot::level_change`]) and its unsent reliable data is dropped; the engine does its side
+    ///    ([`Engine::inactivate_clients`]);
+    /// 2. `SV_FinalMessage` (`sv_main.c:1104-1142`): `svc_stufftext "reconnect\n"` to each of them as an unreliable
+    ///    netchan payload, all clients once and then all again;
+    /// 3. the new map: `SV_DeactivateServer`, `SV_SpawnServer`, `ResetGlobalState`, `SV_SpawnEntities`,
+    ///    `SV_ActivateServer` ([`Engine::run_level_change`]);
+    /// 4. `SV_ActivateServer`'s loop (`sv_init.c:630-640`): `Netchan_Clear` on each client from connected up.
+    ///
+    /// The clients answer `reconnect`: the browser client and `csrs-probe` disconnect and connect again from
+    /// `getchallenge` (the CSJS change, `csrs_signon::client::Client::reconnect`); a C client in `ca_connected`
+    /// would send `new` on the same channel.
+    fn level_change<S, G, T>(&mut self, e: &mut Engine<S>, game: &mut G, t: &mut T, map: &str)
+    where
+        S: EntityStore,
+        G: for<'a> Game<Cx<'a, S>>,
+        T: Transport,
+    {
+        let mut told = Vec::new();
+        for ci in 0..self.conns.len() {
+            let Some(conn) = self.conns[ci].as_mut() else { continue };
+            if conn.slot.level_change() {
+                conn.chan.message().clear();
+                told.push(ci);
+            }
+        }
+        e.inactivate_clients();
+        let mut msg = BitWriter::new(64);
+        svc::write(&mut msg, &self.tables, &Svc::StuffText(csrs_msg::Text::new(b"reconnect\n")));
+        for _ in 0..2 {
+            for &ci in &told {
+                let Some(conn) = self.conns[ci].as_mut() else { continue };
+                let sizes = block_sizes(&e.clients[ci].net.userinfo, conn.extensions, false);
+                if let Some(d) = conn.chan.transmit(msg.data(), msg.pos(), sizes) {
+                    t.send(conn.peer, d);
+                }
+            }
+        }
+        if let Err(err) = e.run_level_change(game, map) {
+            e.messages.push(format!("Error: changelevel {map} failed: {err}"));
+            return;
+        }
+        for conn in self.conns.iter_mut().flatten() {
+            if matches!(conn.slot, Slot::Connected(_) | Slot::Spawning | Slot::Spawned) {
+                conn.chan.clear();
+                conn.cleartime = 0.0;
+            }
+        }
     }
 
     /// The transport lost a peer (a WebSocket closed): the client is dropped as on a timeout, without waiting.
@@ -651,6 +706,10 @@ impl NetServer {
         for ci in 0..self.conns.len() {
             let Some(conn) = self.conns[ci].as_ref() else { continue };
             if matches!(conn.slot, Slot::Zombie | Slot::Free) {
+                continue;
+            }
+            // `FCL_SKIP_NET_MESSAGE`: a level change was queued this frame (`sv_frame.c:829-833`).
+            if std::mem::take(&mut e.clients[ci].net.skip_message) {
                 continue;
             }
             self.drain(e, ci);

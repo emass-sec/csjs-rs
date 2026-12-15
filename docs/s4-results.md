@@ -3425,3 +3425,91 @@ does would need that resolved).
   whose file was missing (silent) next to the few that played; possibly something only real play shows (many sounds
   at once filling the 64 dynamic channels, a stalled frame starving the audio callback). Kept open as an S4
   compatibility item for the next manual session, with the radio called from the radio menus and a mark at each cut.
+
+### 6e-4. Defusing with and without a kit, in process [verified, ran]
+
+The third playtest did not try defusing, so `crates/csrs-gamedll/tests/objectives.rs` gained a fourth round: after the
+grenades the counter-terrorist dies (`kill`, which drops its kit; `mp_c4timer` raised to 25 for the next round, read
+at its start), and in the next round defuses a third bomb without a kit. Steps reached (frames):
+`Join 432, Plant(1) 924, Explode 2428, Plant(2) 2920, Defuse(kit) 3984, Grenades 5785, KitLoss 6307, Plant(3) 6799,
+Defuse(no kit) 8364`. The game logged `Begin_Bomb_Defuse_With_Kit` and `Begin_Bomb_Defuse_Without_Kit`; the defusals
+took 501 and 1,001 frames (5 and 10 s at 100 frames a second, `CGrenade::Use`); no unsupported or refused call, no
+world error; under both memory fills (`MALLOC_PERTURB_` 255 and 1) in `scripts/gamedll-m1.sh`. Not covered: the
+browser's own defuse (the progress bar, the sounds), which needs a manual session.
+
+### 6e-5. Level changes the game asks for, with players [verified unless marked]
+
+**What C does** [verified, source]. `pfnChangeLevel` (`sv_game.c:1354-1384`) ignores an empty name or an inactive
+server and passes one request per map load (`static last_spawncount`) to `SV_QueueChangeLevel` (`:707-768`): the
+extension stripped, `SV_MapIsValid` (`:893-944`: the BSP opens and passes `Mod_TestBmodelLumps`, else "changelevel:
+%s is invalid or not supported" or "changelevel: map %s doesn't exist"), no smooth transition in multiplayer,
+`SV_SkipUpdates` (`sv_frame.c:905-920`: the spawned clients get no message that frame), then `COM_ChangeLevel`, which
+the host loop runs before its next frame (`common/host_state.c:109-133`, `:196-199`). `SV_ChangeLevel`
+(`sv_save.c:2036-2104`) inactivates the clients (`sv_frame.c:929-960`: spawned to connected, buffers cleared), sends
+each `svc_stufftext "reconnect\n"` twice as unreliable netchan data (`SV_FinalMessage`, `sv_main.c:1104-1142`), loads
+the map, and clears every connected client's netchan at activation (`Netchan_Clear`, `net_chan.c:385-436`;
+`sv_init.c:630-640`). The CSJS client answers `reconnect` by disconnecting and connecting again from `getchallenge`
+(the CSJS change, `cl_main.c:1966-1971`). ReGameDLL asks for a level change at the end of a map by time, rounds or
+wins, after `mp_chattime` (`CheckGameOver`, `multiplay_gamerules.cpp:2626-2660`; `ChangeLevel`, `:4912-5048`), by map
+vote (`:4843`) and from a `trigger_changelevel` (`triggers.cpp:1375`); it reads the map cycle with `pfnIsMapValid`,
+`GET_KEY_VALUE` and `REMOVE_KEY_VALUE` (`:4530-4600`), and sets `mp_timeleft` and `mp_fragsleft` once a second with
+`pfnCvar_DirectSet` while a limit runs (`:2693`, `:2769`).
+
+**Implemented:**
+- Adapter slots 6 `ChangeLevel`, 110 `IsMapValid` (`MAP_IS_EXIST`), 118 `Info_RemoveKey` (in place on the game's
+  buffer, byte for byte as `common/infostring.c:230-284`: the first key that *begins with* the name, C's prefix
+  compare, is cut out) and 137 `Cvar_DirectSet` (`common/cvar.c:697-727`: a variable the engine does not hold is
+  registered from the game's struct first; a null value prints C's message and changes nothing). `InfoKeyValue` now
+  reads any string the game passes, as C's `Info_ValueForKey` does (it refused buffers the engine had not given out:
+  the map cycle's rules are the game's own), and reads it as C does (`infostring.c:186-226`: the leading backslash
+  optional, keys compared exactly; it ignored case before). The adapter's `info_set` stays simplified (documented).
+- `csrs_game::Context::change_level` and `is_map_valid`; the engine's `game_change_level` (the once-per-load gate),
+  `queue_change_level` (C's checks and messages, `SV_SkipUpdates`), `map_flags` (the BSP header check reduced to the
+  version and the lump bounds [inferred to agree on the game's maps]), `inactivate_clients` and `run_level_change`;
+  `NetServer` runs a queued change at the start of its next frame: inactivation, `reconnect` twice, the map from the
+  game data, then `Netchan::clear` (new, `csrs-netchan`, with a test) on every connected channel; a client flagged by
+  `SV_SkipUpdates` gets no message that frame.
+- **Engine variables the game reads by name were missing** (found because the game never read its map cycle: it read
+  `mapcyclefile` as "", then passed an uninitialised name to `IsMapValid`, `multiplay_gamerules.cpp:4912-5034`, and
+  fell back to `de_dust`). A search of every `CVAR_GET_*` name in ReGameDLL against both registries found seven more
+  that C's engine registers (`sv_main.c:71-72`, `:120-123`, `:944`, `:950`) and this one did not: `mapcyclefile`,
+  `motdfile`, `lservercfgfile`, `suitvolume`, and `violence_hblood`, `violence_ablood`, `violence_hgibs`,
+  `violence_agibs`. **The last four mattered in play:** read as 0, they made `UTIL_ShouldShowBlood` false
+  (`util.cpp:1013-1029`), so hits drew no blood, and no gibs [inferred from the source; not yet seen in a browser].
+  All eight are registered now with C's defaults. The four names left (`room_type`, `sv_language`, `tutor_enable`,
+  `voice_serverdebug`) are not engine variables in C either.
+- **The map's CD track.** C sends `cd loop %3d` to the first client that spawns after the game set
+  `globals->cdAudioTrack` (worldspawn's `sounds` key, `world.cpp:463`; `sv_client.c:1366-1371`), and clears it; the
+  engine never read it. Now `Game::take_cd_audio_track` (the adapter reads and clears the global) and `net_spawn`
+  writes it first in the spawn message, as C. `de_inferno` names track 1.
+- **Hosts and tools.** `csrs-server --game-dir <folder>`: a folder searched before the root, as the C server searches
+  its own `cstrike/` before `-rodir` (the CSJS image keeps `server.cfg` and `mapcycle.txt` there,
+  `server/defaults/cstrike/`); the engine runs no `server.cfg`, so its settings go in `--cvar`. The probe now sends
+  `disconnect` as C's client does (`CL_SendDisconnectMessage`: at once, three times as unreliable netchan data, then no
+  channel); it queued it for its next tick, so the binary's immediate `getchallenge` could go first. `csrs-probe` sends
+  its `--cmd` commands again after each sign-on and reports its `activations`.
+
+**Tests.**
+- `crates/csrs-gamedll/tests/map_change.rs` (new; in `scripts/gamedll-m1.sh`, both fills): ReGameDLL on de_dust2 with
+  two headless clients, `mp_timelimit` 0.1, `mp_chattime` 1, and a map cycle laid over the game data (`de_inferno` with
+  `minplayers`/`maxplayers` rules and one command, then `de_dust2`). The game set `mp_timeleft` 15 times, checked three
+  map names, removed both rule keys, asked once for `de_inferno` ("CHANGE LEVEL: de_inferno", "RULES:
+  \mp_friendlyfire\1"); the level changed at the next frame, both clients read `reconnect`, signed on again 38 frames
+  later with new user ids, joined their teams and played; no unsupported or refused call, no bad argument, no world
+  error. The rule's command went to `pfnServerCommand`, kept and not run (no command buffer, a known limit).
+- Over the network against C (`e2e/s4/stufftext.sh <c|rust> mapchange`, new scenario: the same map cycle, without the
+  command, and `mp_timelimit` 0.25 on both, through the test's own `server.cfg` and `mapcycle.txt` mounted over the C
+  image's and `--game-dir`/`--cvar` for Rust). Runs `private/s6d/stufftext/c-mapchange-1`, `rust-mapchange-2`. Both
+  servers end each map after 15 s and go `de_dust2` → `de_inferno` → `de_dust2` (C, which started 4 s earlier, once
+  more to `de_inferno`); at each change the probe read `reconnect`, signed on again and walked on the new map (C 4
+  sign-ons, Rust 3 in the window). Per sign-on, the stufftexts are the same (`reconnect`, `fullserverinfo`, and on
+  `de_inferno` `cd loop   1`, which Rust lacked before the fix above, run `rust-mapchange-1`), and the message types in
+  the 3 s after each `svc_serverdata` are the same; only the counts of per-frame messages (and `ReqState`, a periodic
+  user message, and one `Geiger`) differ, with the sign-on's timing [inferred].
+- `scripts/gamedll-m1.sh`: all passed (M1, two maps and the level changes against C under both fills, after the new
+  variables); `scripts/clippy.sh` clean; workspace tests pass; `scripts/wasm-check.sh` passes.
+
+**Limits kept** [verified, source]: no command buffer (a map cycle line's commands and `exec` are not run); no smooth
+transition (`trigger_changelevel` with a landmark in single player, refused with a message); bots are not dropped at a
+level change (C drops them; none run here yet). The CSJS server's own map cycle is `de_dust2` alone with
+`mp_timelimit 0`, so it changes level only on an operator's `changelevel` or a vote.

@@ -124,6 +124,7 @@ fn main() {
     let mut last_resend = start;
     let mut last_tick = start;
     let mut active_at: Option<f64> = None;
+    let (mut was_active, mut activations) = (false, Vec::<f64>::new());
     let mut buf = vec![0u8; 1 << 16];
     let mut closed = false;
     let mut last_origin: Option<[f32; 3]> = None;
@@ -173,12 +174,17 @@ fn main() {
             }
         }
         times.resize(p.log.len(), now);
-        if p.active() && active_at.is_none() {
-            active_at = Some(now);
+        // The `--cmd` commands at each sign-on's end: the first, and again after a level change's reconnect (as a
+        // player joins a team again on the next map). `t` and `--cmd-at` count from the first.
+        let active = p.active();
+        if active && !was_active {
+            active_at.get_or_insert(now);
+            activations.push(now);
             for c in &cmds {
                 p.queue_command(c);
             }
         }
+        was_active = active;
         if let Some(t0) = active_at {
             timed.retain(|(t, c)| {
                 let due = now - t0 >= *t;
@@ -246,9 +252,10 @@ fn main() {
     let names = p.names();
     let count = |n: &str| names.iter().filter(|x| *x == n).count();
     let summary = format!(
-        "{{\"summary\":true,\"active\":{},\"active_at\":{},\"messages\":{},\"packetentities\":{},\"deltapacketentities\":{},\"clientdata\":{},\"moves\":{},\"read_errors\":{},\"refused\":{},\"entities_last_frame\":{},\"player_origin\":{:?},\"path\":{:.1},\"sent\":{:?}}}",
+        "{{\"summary\":true,\"active\":{},\"active_at\":{},\"activations\":{:?},\"messages\":{},\"packetentities\":{},\"deltapacketentities\":{},\"clientdata\":{},\"moves\":{},\"read_errors\":{},\"refused\":{},\"entities_last_frame\":{},\"player_origin\":{:?},\"path\":{:.1},\"sent\":{:?}}}",
         p.active(),
         active_at.map_or("null".into(), |t| format!("{t:.3}")),
+        activations.iter().map(|t| (t * 1000.0).round() / 1000.0).collect::<Vec<_>>(),
         p.log.len(),
         p.log.iter().filter(|r| matches!(&r.msg, csrs_msg::svc::Svc::PacketEntities(pe) if pe.delta_from.is_none())).count(),
         p.log.iter().filter(|r| matches!(&r.msg, csrs_msg::svc::Svc::PacketEntities(pe) if pe.delta_from.is_some())).count(),

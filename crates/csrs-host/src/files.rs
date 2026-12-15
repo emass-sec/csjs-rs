@@ -17,6 +17,9 @@ pub const SEARCH: [&str; 2] = ["cstrike", "valve"];
 #[derive(Clone, Debug)]
 pub struct DirResources {
     root: PathBuf,
+    /// A folder searched before the root's: the C server's own writable `cstrike/` (its working directory), which
+    /// Xash searches before the read-only `-rodir` data. The CSJS image keeps `server.cfg` and `mapcycle.txt` there.
+    game_dir: Option<PathBuf>,
 }
 
 /// Why a root was refused.
@@ -52,7 +55,7 @@ impl DirResources {
                 return Err(RootError::Layout(format!("no {s}/ folder{hint}")));
             }
         }
-        let r = DirResources { root: root.to_owned() };
+        let r = DirResources { root: root.to_owned(), game_dir: None };
         validate_game_data(&r).map_err(RootError::Content)?;
         Ok(r)
     }
@@ -71,15 +74,25 @@ impl DirResources {
         }
     }
 
+    /// Searches `dir` first, before the root's folders ([`DirResources::game_dir`]).
+    pub fn with_game_dir(mut self, dir: &Path) -> Self {
+        self.game_dir = Some(dir.to_owned());
+        self
+    }
+
+    fn dirs(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.game_dir.iter().cloned().chain(SEARCH.iter().map(|s| self.root.join(s)))
+    }
+
     fn find(&self, path: &str) -> Option<PathBuf> {
         let path = game_path(path)?;
-        SEARCH.iter().find_map(|s| resolve(&self.root.join(s), &path))
+        self.dirs().find_map(|d| resolve(&d, &path))
     }
 
     /// The file in every search directory that has it, in search order.
     fn find_all(&self, path: &str) -> Vec<PathBuf> {
         let Some(path) = game_path(path) else { return Vec::new() };
-        SEARCH.iter().filter_map(|s| resolve(&self.root.join(s), &path)).collect()
+        self.dirs().filter_map(|d| resolve(&d, &path)).collect()
     }
 }
 
@@ -162,7 +175,7 @@ impl Resources for DirResources {
         std::fs::metadata(self.find(path)?).ok().map(|m| m.len())
     }
     fn describe(&self) -> String {
-        "game data directory (cstrike, then valve)".into()
+        if self.game_dir.is_some() { "game folder, then game data directory (cstrike, then valve)".into() } else { "game data directory (cstrike, then valve)".into() }
     }
     fn load_all(&self, path: &str) -> Vec<Vec<u8>> {
         self.find_all(path).into_iter().filter_map(|p| std::fs::read(p).ok()).collect()
@@ -215,6 +228,14 @@ mod tests {
         }
         // The usual mistake: the game folder itself as the root.
         assert!(matches!(DirResources::open(&d.join("cstrike")), Err(RootError::Layout(_))));
+        // A game folder searched first (the C server's own `cstrike/` before `-rodir`).
+        let g = d.join("own");
+        std::fs::create_dir_all(&g).unwrap();
+        std::fs::write(g.join("mapcycle.txt"), b"de_inferno\n").unwrap();
+        let r = DirResources::open(&d).expect("valid root").with_game_dir(&g);
+        assert_eq!(r.load("mapcycle.txt").as_deref(), Some(&b"de_inferno\n"[..]));
+        assert_eq!(r.load("models/player.mdl").as_deref(), Some(&b"IDST cs"[..]), "the rest from the root");
+        assert_eq!(r.load_all("mapcycle.txt").len(), 1);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

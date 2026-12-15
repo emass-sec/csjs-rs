@@ -94,6 +94,9 @@ pub struct ClientNet {
     pub userinfo_penalty: f32,
     pub userinfo_next_changetime: f64,
     pub userinfo_change_attempts: i32,
+    /// `FCL_SKIP_NET_MESSAGE` (`SV_SkipUpdates`, `sv_frame.c:905-920`): set on spawned clients when a level change
+    /// is queued; the next client message is not sent, and the flag cleared (`sv_frame.c:829-833`).
+    pub skip_message: bool,
 }
 
 impl Default for ClientNet {
@@ -132,6 +135,7 @@ impl Default for ClientNet {
             userinfo_penalty: 0.0,
             userinfo_next_changetime: 0.0,
             userinfo_change_attempts: 0,
+            skip_message: false,
         }
     }
 }
@@ -431,15 +435,19 @@ impl<S: EntityStore> Engine<S> {
 
     // ---- spawn ----
 
-    /// `SV_PutClientInServer` for a transport client: the game part ([`Engine::put_in_server`]), then the sign-on
-    /// buffer, `svc_setview` and `svc_signonnum 1`.
+    /// `SV_PutClientInServer` for a transport client: the game part ([`Engine::put_in_server`]), the map's CD track
+    /// if the game named one (`cd loop %3d`, `sv_client.c:1366-1371`), then the sign-on buffer, `svc_setview` and
+    /// `svc_signonnum 1`.
     pub fn net_spawn<G>(&mut self, game: &mut G, c: ClientId) -> BitWriter
     where
         G: for<'a> Game<Cx<'a, S>>,
     {
         let ci = usize::from(c.0);
-        self.put_in_server(game, c);
+        let track = self.put_in_server(game, c);
         let mut msg = buffer(MAX_INIT_MSG + 0x200);
+        if let (true, Some(t)) = (track != 0, self.tables.as_ref()) {
+            svc::write(&mut msg, t, &Svc::StuffText(Text::new(format!("cd loop {track:3}\n").as_bytes())));
+        }
         msg::append(&mut msg, &self.signon);
         let view = self.clients[ci].net.view_entity.unwrap_or(c.entity_index() as usize);
         if let Some(t) = self.tables.as_ref() {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `csrs-server`: the Rust engine with a game, serving a map over WebSocket.
 //!
-//! Usage: `csrs-server --root <game-data root> [--map de_dust2] [--listen 0.0.0.0:27016] [--maxplayers 4]
+//! Usage: `csrs-server --root <game-data root> [--game-dir <folder>] [--map de_dust2] [--listen 0.0.0.0:27016] [--maxplayers 4]
 //! [--game synth | --game library --library <cs_server.so>] [--seed N] [--seconds N] [--max-edicts N]
 //! [--cvar name=value]... [--frame-dump <path>] [--nudge t:dz[,t:dz]...] [--duel a,b]`
 //!
@@ -24,7 +24,9 @@
 //! `--game library` (i686 Linux builds only; S4 task 6c, M2) hosts the game library through `csrs-gamedll` on its
 //! C-layout store, with the native port of ReGameDLL's delta encoders.
 //!
-//! The root is the folder holding `cstrike/` and `valve/`; it is checked before anything loads. The engine's
+//! The root is the folder holding `cstrike/` and `valve/`; it is checked before anything loads. `--game-dir` names a
+//! folder searched before the root's, as the C server searches its own writable `cstrike/` before `-rodir` (the CSJS
+//! image keeps `server.cfg` and `mapcycle.txt` there; the engine runs no `server.cfg`: set its cvars with `--cvar`). The engine's
 //! messages go to stderr; one status line per second to stdout.
 
 use std::net::SocketAddr;
@@ -40,6 +42,7 @@ use csrs_host::ws::WsTransport;
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut root: Option<PathBuf> = None;
+    let mut game_dir: Option<PathBuf> = None;
     let mut listen: SocketAddr = "0.0.0.0:27016".parse().unwrap();
     let mut cfg = Config::default();
     let mut game = "synth".to_owned();
@@ -52,6 +55,7 @@ fn main() {
         let mut val = || args.next().unwrap_or_else(|| die(&format!("{a} needs a value")));
         match a.as_str() {
             "--root" => root = Some(PathBuf::from(val())),
+            "--game-dir" => game_dir = Some(PathBuf::from(val())),
             "--map" => cfg.map = val(),
             "--listen" => listen = val().parse().unwrap_or_else(|_| die("bad --listen")),
             "--maxplayers" => cfg.max_clients = val().parse().unwrap_or_else(|_| die("bad --maxplayers")),
@@ -86,7 +90,10 @@ fn main() {
         }
     }
     let root = root.unwrap_or_else(|| die("--root is required"));
-    let files = DirResources::open(&root).unwrap_or_else(|e| die(&e.to_string()));
+    let mut files = DirResources::open(&root).unwrap_or_else(|e| die(&e.to_string()));
+    if let Some(g) = &game_dir {
+        files = files.with_game_dir(g);
+    }
     let mut clock = MonotonicClock::default();
     let mut t = WsTransport::bind(listen).unwrap_or_else(|e| die(&format!("listen {listen}: {e}")));
     match game.as_str() {

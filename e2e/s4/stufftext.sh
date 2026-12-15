@@ -15,11 +15,15 @@
 #           it ("Fire in the hole"); the timeline of sounds, SendAudio and events is in timeline.txt (timeline.py).
 #   freeze  the round-start radio: mp_freezetime 3, a death by `kill` at 6 s, then the next round's freeze end; the
 #           probe walks from 2 s so the freeze end's movement and sounds are in the timeline.
+#   mapchange (S4 6e) the game ends the map by time: mp_timelimit 0.25 (15 s), mp_chattime 1, and a map cycle of
+#           de_inferno (with minplayers/maxplayers rules) then de_dust2, the same on both servers (C: the test's
+#           server.cfg and mapcycle.txt over the image's own in /csjs/cstrike; Rust: --game-dir and --cvar). The
+#           probe follows the level change's reconnect, joins again, and must be playing on de_inferno.
 # Prints each svc_stufftext the probe received (probe seconds) and the server's state at the end. Both servers run
 # with an init process, so a fail-stop shows as exit 134 (SIGABRT), not 139 (as PID 1, a self-raised SIGABRT is
 # ignored and glibc's abort() falls back to a faulting instruction).
 #
-# Usage: GAME_DATA=... e2e/s4/stufftext.sh <c|rust> <expiry|kill|walk|nudge|knife|radio> <run>
+# Usage: GAME_DATA=... e2e/s4/stufftext.sh <c|rust> <expiry|kill|walk|nudge|knife|radio|freeze|mapchange> <run>
 # Output: private/s6d/stufftext/<run>/ (gitignored): probe.jsonl, probe.out, server.log, result.txt.
 set -e
 SERVER="${1:?c or rust}"; SCEN="${2:?scenario}"; RUN="${3:?run name}"
@@ -44,13 +48,25 @@ case "$SCEN" in
   radio)  SECS=16; PROBE_ARGS="--cmd-at 3:roger --cmd-at 5:go --cmd-at 7:coverme --cmd-at 9:hegren \
             --cmd-at 10:weapon_hegrenade --attack 11:11.5"; EXTRA="" ;;
   freeze) SECS=30; FREEZE=3; PROBE_ARGS="--cmd-at 6:kill --walk"; EXTRA="" ;;
+  mapchange) SECS=40; PROBE_ARGS="--walk"; EXTRA="--game-dir /game --cvar mp_timelimit=0.25 --cvar mp_chattime=1 \
+            --cvar sv_lan=1 --cvar sv_connect_timeout=180" ;;
   nudge)  [ "$SERVER" = rust ] || { echo "nudge is Rust only" >&2; exit 2; }
           SECS=15; PROBE_ARGS="--cmd-at 3:buy"; EXTRA="--nudge 12:400" ;;
   *) echo "unknown scenario $SCEN" >&2; exit 2 ;;
 esac
+# The test's own game folder files: the CSJS server.cfg's settings with the scenario's, and a map cycle.
+mkdir -p "$OUT/game"
+printf 'de_dust2\n' > "$OUT/game/mapcycle.txt"
+printf 'sv_lan 1\nmp_timelimit 0\nsv_connect_timeout 180\n' > "$OUT/game/server.cfg"
+if [ "$SCEN" = mapchange ]; then
+  printf 'de_inferno "\\minplayers\\0\\maxplayers\\8"\nde_dust2\n' > "$OUT/game/mapcycle.txt"
+  printf 'sv_lan 1\nmp_timelimit 0.25\nmp_chattime 1\nsv_connect_timeout 180\n' > "$OUT/game/server.cfg"
+fi
 if [ "$SERVER" = c ]; then
   docker run -d --init --name "$NAME" -p "127.0.0.1:$PORT:27016" --memory 1g -u "$(id -u):$(id -g)" \
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" \
+    --mount "type=bind,src=$OUT/game/mapcycle.txt,dst=/csjs/cstrike/mapcycle.txt,readonly" \
+    --mount "type=bind,src=$OUT/game/server.cfg,dst=/csjs/cstrike/server.cfg,readonly" \
     --mount "type=bind,src=$ENGINE,dst=/csjs/xash,readonly" --mount "type=bind,src=$GAMELIB,dst=/csjs/cs_server.so,readonly" \
     --entrypoint /csjs/xash csjs-public-server \
     -game cstrike -rodir /data -dll /csjs/cs_server.so -console +hostname st +maxplayers 4 \
@@ -60,7 +76,8 @@ else
   # shellcheck disable=SC2086 # EXTRA is a list of arguments
   docker run -d --init --name "$NAME" -p "127.0.0.1:$PORT:27016" --memory 1g -u "$(id -u):$(id -g)" \
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$SERVER_BIN,dst=/csrs-server,readonly" \
-    --mount "type=bind,src=$GAMELIB,dst=/lib/cs_server.so,readonly" --entrypoint /csrs-server csrs-rust-i686 \
+    --mount "type=bind,src=$GAMELIB,dst=/lib/cs_server.so,readonly" --mount "type=bind,src=$OUT/game,dst=/game,readonly" \
+    --entrypoint /csrs-server csrs-rust-i686 \
     --root /data --game library --library /lib/cs_server.so --map de_dust2 --listen 0.0.0.0:27016 --maxplayers 4 \
     --max-edicts 2048 --cvar mp_freezetime=$FREEZE --cvar mp_roundtime=1 $EXTRA > /dev/null
   sleep 4

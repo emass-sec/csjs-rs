@@ -646,18 +646,64 @@ unsafe extern "C" fn CVarRegister(pCvar: *mut Cvar) {
             report::note(format!("CVarRegister: \"{name}\" is already defined; the game's variable stays unlinked, as in C"));
             return;
         };
-        adapter::with(|a| {
-            let link = CvarLink { name: name.clone(), ptr: pCvar, own: None, c_name: CText::default(), c_string: CText::new(&view.string) };
-            // `var->string = copystringpool(...)`, `var->value = Q_atof(var->string)`.
-            // SAFETY: as above.
-            unsafe {
-                (*pCvar).string = link.c_string.as_ptr();
-                (*pCvar).value = view.value;
-            }
-            a.cvars.push(link);
-        });
+        link_game_cvar(pCvar, &name, &view);
         // SAFETY: as above.
         report::fact("r.value", report::num(unsafe { (*pCvar).value }));
+    })
+}
+
+/// The engine now holds `name`: the game's struct linked to it, its `string` the engine's copy and its `value`
+/// parsed (`var->string = copystringpool(...)`, `var->value = Q_atof(var->string)`, `common/cvar.c:498-556`).
+fn link_game_cvar(p: *mut Cvar, name: &str, view: &csrs_game::CvarView) {
+    adapter::with(|a| {
+        let link = CvarLink { name: name.to_owned(), ptr: p, own: None, c_name: CText::default(), c_string: CText::new(&view.string) };
+        // SAFETY: the game's registered struct; no Rust reference to it is live, and C does not run.
+        unsafe {
+            (*p).string = link.c_string.as_ptr();
+            (*p).value = view.value;
+        }
+        a.cvars.push(link);
+    });
+}
+
+/// `pfnCvar_DirectSet` → `Cvar_DirectSet` (`common/cvar.c:697-727`), which `Cvar_Set` runs after its name lookup: a
+/// null variable is ignored; one the engine does not hold yet is registered first (`Cvar_RegisterVariable`); a null
+/// value resets only an engine-made variable, so for the game's struct C prints and changes nothing. ReGameDLL sets
+/// `mp_timeleft` and `mp_fragsleft` this way once a second while a time or frag limit runs
+/// (`multiplay_gamerules.cpp:2693`, `:2769`).
+unsafe extern "C" fn Cvar_DirectSet(var: *mut Cvar, value: *const c_char) {
+    if var.is_null() {
+        return counted(137, (), || ());
+    }
+    // SAFETY: the game's struct (a name, a string) and a C string, or null.
+    let (name, value, default, flags) = unsafe { (text(137, (*var).name), text(137, value), text(137, (*var).string), (*var).flags) };
+    typed(137, None, name.clone(), (), || {
+        if report::logging() {
+            report::fact("a.v", value.clone().unwrap_or_else(|| "null".into()));
+        }
+        let Some(name) = name else {
+            report::bad_arg(137, "cvar without a name");
+            return;
+        };
+        let linked = adapter::with(|a| a.cvar(&name).is_some_and(|l| l.ptr == var)).unwrap_or(false);
+        if !linked {
+            let view = with_cx(137, None, |cx| {
+                if cx.cvar(&name).is_none() {
+                    cx.cvar_register(&name, default.as_deref().unwrap_or(""), flags as i32);
+                }
+                cx.cvar(&name)
+            });
+            match view {
+                Some(v) if adapter::with(|a| a.cvar(&name).is_none()).unwrap_or(false) => link_game_cvar(var, &name, &v),
+                _ => report::note(format!("Cvar_DirectSet: \"{name}\" is held by another struct; set by name")),
+            }
+        }
+        let Some(value) = value else {
+            with_cx(137, (), |cx| cx.log(&format!("{name} has no default value and can't be reset.\n")));
+            return;
+        };
+        with_cx(137, (), |cx| cx.cvar_set(&name, &value));
+        after_set(137, &name);
     })
 }
 
@@ -1249,6 +1295,108 @@ unsafe extern "C" fn GetGameDir(szGetGameDir: *mut c_char) {
     })
 }
 
+/// `pfnChangeLevel` (`sv_game.c:1354-1384`): an empty or null name is ignored; otherwise the engine queues the level
+/// change (once per map load, `SV_QueueChangeLevel`'s checks; [`csrs_game::Context::change_level`]). The landmark's
+/// cut at the first space (`HACKS_RELATED_HLMODS`) does not matter: multiplayer never uses it.
+unsafe extern "C" fn ChangeLevel(s1: *const c_char, s2: *const c_char) {
+    // SAFETY: C strings from the game, or null.
+    let (level, landmark) = unsafe { (text(6, s1), text(6, s2)) };
+    typed(6, None, level.clone(), (), || {
+        if report::logging() {
+            report::fact("a.landmark", landmark.clone().unwrap_or_else(|| "null".into()));
+        }
+        let Some(level) = level.filter(|l| !l.is_empty()) else { return };
+        let landmark = landmark.unwrap_or_default();
+        let landmark = landmark.split(' ').next().unwrap_or("");
+        with_cx(6, (), |cx| cx.change_level(&level, landmark));
+    })
+}
+
+/// `pfnIsMapValid` (`sv_game.c:3720-3727`): `MAP_IS_EXIST`, whether `maps/<name>.bsp` opens. ReGameDLL asks it for
+/// each map-cycle entry and the next map (`multiplay_gamerules.cpp:4563`, `:5025`).
+unsafe extern "C" fn IsMapValid(filename: *mut c_char) -> c_int {
+    // SAFETY: a C string from the game.
+    let name = unsafe { text(110, filename) };
+    typed_r(110, None, name.clone(), 0, |r| r.to_string(), || {
+        let Some(name) = name else {
+            report::bad_arg(110, "null map name");
+            return 0;
+        };
+        c_int::from(with_cx(110, false, |cx| cx.is_map_valid(&name)))
+    })
+}
+
+/// `Info_RemoveKey` (`common/infostring.c:230-284`) on the game's buffer, in place: the first pair whose key begins
+/// with `key` (C compares `strlen(key)` bytes, at most 127) is cut out and the rest moved down; a key holding `\` is
+/// refused. As C, keys and values are read at most 127 bytes at a time. Only one thing differs: where C would read
+/// past the terminator (a 127-byte key ending the string), this stops. ReGameDLL strips `minplayers` and
+/// `maxplayers` from a map-cycle line's rules with it (`multiplay_gamerules.cpp:4597-4598`).
+pub(crate) fn info_remove_key(buf: &mut [u8], key: &[u8]) -> bool {
+    const MAX_KV: usize = 128;
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let cmpsize = key.len().min(MAX_KV - 1);
+    if key.contains(&b'\\') {
+        return false;
+    }
+    let at = |i: usize| if i < len { buf[i] } else { 0 };
+    let mut s = 0usize;
+    loop {
+        let start = s;
+        if at(s) == b'\\' {
+            s += 1;
+        }
+        let pk = s;
+        let mut count = 0;
+        while count < MAX_KV - 1 && at(s) != b'\\' {
+            if at(s) == 0 {
+                return false;
+            }
+            s += 1;
+            count += 1;
+        }
+        let pkey = buf[pk..s].to_vec();
+        s += 1;
+        if s > len {
+            return false;
+        }
+        count = 0;
+        while count < MAX_KV - 1 && at(s) != b'\\' && at(s) != 0 {
+            s += 1;
+            count += 1;
+        }
+        // `Q_strncmp( key, pkey, cmpsize )`.
+        if pkey.len() >= cmpsize && pkey[..cmpsize] == key[..cmpsize] {
+            let end = (len + 1).min(buf.len());
+            buf.copy_within(s..end, start);
+            return true;
+        }
+        if at(s) == 0 {
+            return false;
+        }
+    }
+}
+
+unsafe extern "C" fn Info_RemoveKey(s: *mut c_char, key: *const c_char) {
+    // SAFETY: a C string from the game.
+    let k = unsafe { text(118, key) };
+    typed(118, None, k.clone(), (), || {
+        let Some(k) = k else { return };
+        if s.is_null() {
+            report::bad_arg(118, "null info string");
+            return;
+        }
+        // SAFETY: the game's info buffer, NUL-terminated; the edit stays within it (the terminator included).
+        let buf = unsafe {
+            let n = std::ffi::CStr::from_ptr(s).to_bytes().len();
+            std::slice::from_raw_parts_mut(s.cast::<u8>(), n + 1)
+        };
+        let removed = info_remove_key(buf, k.as_bytes());
+        if report::logging() {
+            report::fact("r.removed", removed.to_string());
+        }
+    })
+}
+
 /// `pfnGetInfoKeyBuffer` (`sv_game.c:3857-3874`): `localinfo` for an invalid edict, `serverinfo` for the world, the
 /// client's `userinfo` for a client, "" otherwise.
 unsafe extern "C" fn GetInfoKeyBuffer(e: *mut Edict) -> *mut c_char {
@@ -1288,8 +1436,15 @@ unsafe extern "C" fn InfoKeyValue(infobuffer: *const c_char, key: *const c_char)
             } else if let Some(b) = a.client_info.iter().find(|b| b.ptr() == p) {
                 b
             } else {
-                report::bad_arg(107, "an info buffer the engine did not give out");
-                return c"".as_ptr();
+                // Any other string: C's `Info_ValueForKey` reads whatever it is given. ReGameDLL passes its own
+                // buffers (a map-cycle line's rules, `multiplay_gamerules.cpp:4577-4590`).
+                // SAFETY: a NUL-terminated string of the game's (null: answered "").
+                let Some(t) = (unsafe { text(107, infobuffer) }) else { return c"".as_ptr() };
+                let value = adapter::info_get(&t, &key);
+                a.info_values_next = (a.info_values_next + 1) % a.info_values.len();
+                let slot = &mut a.info_values[a.info_values_next];
+                *slot = CText::new(&value);
+                return slot.as_ptr();
             };
             let value = adapter::info_get(&buf.text(), &key);
             a.info_values_next = (a.info_values_next + 1) % a.info_values.len();
@@ -2560,7 +2715,7 @@ pub(crate) fn build() -> (CBox<EngineFuncs>, [bool; SLOTS]) {
 
 table! {
     0 pfnPrecacheModel = PrecacheModel, 1 pfnPrecacheSound = PrecacheSound, 2 pfnSetModel = SetModel,
-    3 pfnModelIndex = ModelIndex, 4 pfnModelFrames = ModelFrames, 5 pfnSetSize = SetSize, 6 pfnChangeLevel, 7 pfnGetSpawnParms,
+    3 pfnModelIndex = ModelIndex, 4 pfnModelFrames = ModelFrames, 5 pfnSetSize = SetSize, 6 pfnChangeLevel = ChangeLevel, 7 pfnGetSpawnParms,
     8 pfnSaveSpawnParms, 9 pfnVecToYaw = VecToYaw, 10 pfnVecToAngles = VecToAngles, 11 pfnMoveToOrigin, 12 pfnChangeYaw, 13 pfnChangePitch,
     14 pfnFindEntityByString = FindEntityByString, 15 pfnGetEntityIllum, 16 pfnFindEntityInSphere = FindEntityInSphere, 17 pfnFindClientInPVS = FindClientInPVS,
     18 pfnEntitiesInPVS, 19 pfnMakeVectors = MakeVectors, 20 pfnAngleVectors = AngleVectors,
@@ -2590,15 +2745,15 @@ table! {
     97 pfnEndSection, 98 pfnCompareFileTime, 99 pfnGetGameDir = GetGameDir, 100 pfnCvar_RegisterVariable,
     101 pfnFadeClientVolume, 102 pfnSetClientMaxspeed = SetClientMaxspeed, 103 pfnCreateFakeClient, 104 pfnRunPlayerMove,
     105 pfnNumberOfEntities, 106 pfnGetInfoKeyBuffer = GetInfoKeyBuffer, 107 pfnInfoKeyValue = InfoKeyValue,
-    108 pfnSetKeyValue = SetKeyValue, 109 pfnSetClientKeyValue = SetClientKeyValue, 110 pfnIsMapValid, 111 pfnStaticDecal = StaticDecal,
+    108 pfnSetKeyValue = SetKeyValue, 109 pfnSetClientKeyValue = SetClientKeyValue, 110 pfnIsMapValid = IsMapValid, 111 pfnStaticDecal = StaticDecal,
     112 pfnPrecacheGeneric = PrecacheGeneric, 113 pfnGetPlayerUserId = GetPlayerUserId, 114 pfnBuildSoundMsg,
     115 pfnIsDedicatedServer = IsDedicatedServer, 116 pfnCVarGetPointer = CVarGetPointer, 117 pfnGetPlayerWONId = GetPlayerWONId,
-    118 pfnInfo_RemoveKey, 119 pfnGetPhysicsKeyValue = GetPhysicsKeyValue, 120 pfnSetPhysicsKeyValue = SetPhysicsKeyValue,
+    118 pfnInfo_RemoveKey = Info_RemoveKey, 119 pfnGetPhysicsKeyValue = GetPhysicsKeyValue, 120 pfnSetPhysicsKeyValue = SetPhysicsKeyValue,
     121 pfnGetPhysicsInfoString = GetPhysicsInfoString,
     122 pfnPrecacheEvent = PrecacheEvent, 123 pfnPlaybackEvent = PlaybackEvent, 124 pfnSetFatPVS = SetFatPVS, 125 pfnSetFatPAS = SetFatPAS,
     126 pfnCheckVisibility = CheckVisibility, 127 pfnDeltaSetField, 128 pfnDeltaUnsetField, 129 pfnDeltaAddEncoder = DeltaAddEncoder,
     130 pfnGetCurrentPlayer = GetCurrentPlayer, 131 pfnCanSkipPlayer = CanSkipPlayer, 132 pfnDeltaFindField, 133 pfnDeltaSetFieldByIndex,
-    134 pfnDeltaUnsetFieldByIndex, 135 pfnSetGroupMask, 136 pfnCreateInstancedBaseline, 137 pfnCvar_DirectSet,
+    134 pfnDeltaUnsetFieldByIndex, 135 pfnSetGroupMask, 136 pfnCreateInstancedBaseline, 137 pfnCvar_DirectSet = Cvar_DirectSet,
     138 pfnForceUnmodified = ForceUnmodified, 139 pfnGetPlayerStats = GetPlayerStats, 140 pfnAddServerCommand = AddServerCommand,
     141 pfnVoice_GetClientListening = Voice_GetClientListening, 142 pfnVoice_SetClientListening = Voice_SetClientListening, 143 pfnGetPlayerAuthId = GetPlayerAuthId, 144 pfnSequenceGet,
     145 pfnSequencePickSentence, 146 pfnGetFileSize, 147 pfnGetApproxWavePlayLen, 148 pfnIsCareerMatch = IsCareerMatch,
@@ -2623,6 +2778,26 @@ pub(crate) fn implemented() -> [bool; SLOTS] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Info_RemoveKey` as `common/infostring.c:230-284` behaves (S4 6e: the map cycle's rules).
+    #[test]
+    fn info_remove_key_cuts_the_first_pair_whose_key_begins_with_the_name() {
+        let run = |s: &str, k: &str| {
+            let mut b = s.as_bytes().to_vec();
+            b.push(0);
+            b.extend_from_slice(b"tail");
+            let r = info_remove_key(&mut b, k.as_bytes());
+            let n = b.iter().position(|&c| c == 0).unwrap();
+            (r, String::from_utf8(b[..n].to_vec()).unwrap())
+        };
+        assert_eq!(run("\\a\\1\\minplayers\\4\\b\\2", "minplayers"), (true, "\\a\\1\\b\\2".into()));
+        assert_eq!(run("\\a\\1\\b\\2", "b"), (true, "\\a\\1".into()));
+        assert_eq!(run("\\minplayers\\4\\x\\y", "min"), (true, "\\x\\y".into()), "C compares strlen(key) bytes");
+        assert_eq!(run("\\a\\1", "abc"), (false, "\\a\\1".into()));
+        assert_eq!(run("\\a\\1", "a\\b"), (false, "\\a\\1".into()), "a key with a backslash is refused");
+        assert_eq!(run("a\\1\\b\\2", "a"), (true, "\\b\\2".into()), "no leading backslash");
+        assert_eq!(run("", "a"), (false, "".into()));
+    }
 
     #[test]
     fn the_table_follows_the_census_order() {

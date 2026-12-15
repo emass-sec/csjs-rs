@@ -986,3 +986,22 @@ No web sources were used.
     maps' entity lumps (no `!` values, no `locked_sentence`).
   - R2 through `cf` 1.1.0 (`r2 objects list`, `get`, `put`, `--dry-run`), bucket of session 6; the asset host's
     responses read with curl.
+- S4 task 6e, parts 2 (2026-12-15, session 31), read this session:
+  - Level changes in the C engine: `engine/server/sv_game.c:707-768` (`SV_QueueChangeLevel`), `:826-866`
+    (`SV_ReadEntityScript`), `:893-944` (`SV_MapIsValid`), `:1354-1384` (`pfnChangeLevel`), `:3720-3727`
+    (`pfnIsMapValid`); `sv_frame.c:817-833`, `:905-960` (`SV_SkipUpdates`, `SV_InactivateClients`);
+    `sv_main.c:71-72`, `:120-140`, `:944-950`, `:991`, `:1046`, `:1104-1142`; `sv_save.c:2036-2104`; `sv_init.c:630-640`,
+    `:952`; `sv_client.c:1300-1412` (`SV_PutClientInServer`, the CD track); `sv_phys.c:1813`;
+    `common/host_state.c:109-230`; `common/host.c:1440-1453` (`server.cfg` after the command line);
+    `common/net_chan.c:385-436` (`Netchan_Clear`); `common/cvar.c:697-727` (`Cvar_DirectSet`);
+    `common/infostring.c:186-284`; `public/crtlib.h:202-207`; `engine/client/cl_main.c` `CL_SendDisconnectMessage`.
+  - ReGameDLL: `dlls/multiplay_gamerules.cpp:455-520`, `:2395-2450`, `:2620-2700`, `:4520-4620`, `:4910-5060`;
+    `dlls/util.cpp:1013-1029`; `dlls/basemonster.cpp:14-27`, `:286-291`; `dlls/effects.cpp:1439`; `dlls/sound.cpp:1412`;
+    `dlls/world.cpp:342`, `:463`; `dlls/triggers.cpp:1375`; `CMakeLists.txt:380` (`REGAMEDLL_FIXES`); every
+    `CVAR_GET_STRING/FLOAT/POINTER` name in `dlls/` and `game_shared/` against `dlls/game.cpp`.
+  - The CSJS server image: `server/defaults/cstrike/server.cfg`, `mapcycle.txt`; `server/Dockerfile:95`; the image's
+    working directory `/csjs` (`docker inspect`).
+  - Hostage file system (part 3): ReGameDLL `public/FileSystem.cpp:25-60`, `public/FileSystem.h:30-207`,
+    `public/interface.h:34-40`, `public/interface.cpp` (`Sys_LoadModule`), `dlls/h_export.cpp:15`,
+    `dlls/hostage/hostage.cpp:285-305`, `:1364-1387`, `:1570-1595`, `dlls/hostage/hostage_localnav.cpp:429`,
+    `dlls/bot/cs_bot_chatter.cpp:630`; Xash `engine/filesystem/VFileSystem009.cpp:30-60`, `:160-180`, `:500-532`.

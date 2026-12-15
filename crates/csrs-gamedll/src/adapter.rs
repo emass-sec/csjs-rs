@@ -413,8 +413,10 @@ impl Adapter {
     }
 }
 
-/// `Info_SetValueForKey` on a buffer (`common/info.c`, reduced: a key or value holding `\` or `"` is refused, an
-/// empty value removes the key, a pair that does not fit is refused and the buffer left as it was).
+/// `Info_SetValueForKey` on a buffer, reduced: a key or value holding `\` or `"` is refused, an empty value removes the
+/// key, a pair that does not fit is refused and the buffer left as it was. C (`Info_SetValueForStarKey`, `common/infostring.c`) removes the old pair with `Info_RemoveKey` (the first
+/// key that begins with `key`, case counting), refuses `..` and over-long keys or values, and on overflow drops the new
+/// pair but answers true. Here every pair whose key equals `key` ignoring case goes, and an overflow changes nothing.
 pub(crate) fn info_set(buf: &mut [c_char], key: &str, value: &str) -> bool {
     if key.is_empty() || key.contains(['\\', '"']) || value.contains(['\\', '"']) {
         return false;
@@ -441,15 +443,36 @@ pub(crate) fn info_set(buf: &mut [c_char], key: &str, value: &str) -> bool {
     true
 }
 
-/// `Info_ValueForKey` on an info string.
+/// `Info_ValueForKey` (`common/infostring.c:186-226`) on an info string: the leading backslash optional, keys
+/// compared exactly (`Q_strcmp`, case counts), keys and values read at most 127 bytes at a time (a longer one goes on
+/// in the next read, as in C), "" when the key is missing or the string ends inside a key.
 pub(crate) fn info_get(text: &str, key: &str) -> String {
-    let mut it = text.split('\\').skip(1);
-    while let (Some(k), Some(v)) = (it.next(), it.next()) {
-        if k.eq_ignore_ascii_case(key) {
-            return v.to_owned();
+    const MAX_KV: usize = 128;
+    let s = text.as_bytes();
+    let at = |i: usize| s.get(i).copied().unwrap_or(0);
+    let mut i = usize::from(at(0) == b'\\');
+    loop {
+        let start = i;
+        while i - start < MAX_KV - 1 && at(i) != b'\\' {
+            if at(i) == 0 {
+                return String::new();
+            }
+            i += 1;
         }
+        let pkey = &s[start..i];
+        i += 1;
+        let vstart = i.min(s.len());
+        while i - vstart < MAX_KV - 1 && at(i) != 0 && at(i) != b'\\' {
+            i += 1;
+        }
+        if pkey == key.as_bytes() {
+            return String::from_utf8_lossy(&s[vstart..i.min(s.len())]).into_owned();
+        }
+        if at(i) == 0 {
+            return String::new();
+        }
+        i += 1;
     }
-    String::new()
 }
 
 /// A library with no exports, for unit tests that need an installed adapter.
@@ -515,6 +538,12 @@ pub(crate) fn copy_trace_to_globals(c: &csrs_game::TraceResult, hit: *mut Edict)
     });
 }
 
+/// `globals->cdAudioTrack`, read and set to 0 (`SV_PutClientInServer`, `sv_client.c:1366-1371`).
+pub(crate) fn take_cd_audio_track() -> c_int {
+    // SAFETY: the adapter's own globals, between C calls.
+    with(|a| unsafe { core::mem::take(&mut (*a.globals()).cdAudioTrack) }).unwrap_or(0)
+}
+
 /// `globals->trace_flags` as the game left it (`FTRACE_SIMPLEBOX` is the only bit the engine reads).
 pub(crate) fn trace_flags() -> c_int {
     // SAFETY: the adapter's own globals, read between C calls.
@@ -533,11 +562,24 @@ mod tests {
         assert!(b.set("a", "b"));
         assert!(b.set("PMOVE", "2"));
         assert_eq!(b.text(), "\\a\\b\\PMOVE\\2");
-        assert_eq!(info_get(&b.text(), "pmove"), "2");
+        assert_eq!(info_get(&b.text(), "PMOVE"), "2");
+        assert_eq!(info_get(&b.text(), "pmove"), "", "C compares keys exactly");
         assert!(!b.set("x", "a\\b"));
         assert!(!b.set("long", &"v".repeat(40)), "does not fit");
         assert!(b.set("a", ""));
         assert_eq!(b.text(), "\\PMOVE\\2");
+    }
+
+    /// `Info_ValueForKey` as `common/infostring.c:186-226` reads (S4 6e: the map cycle's rules).
+    #[test]
+    fn info_get_reads_as_c_does() {
+        assert_eq!(info_get("\\a\\1\\minplayers\\4", "minplayers"), "4");
+        assert_eq!(info_get("a\\1\\b\\2", "b"), "2", "the leading backslash is optional");
+        assert_eq!(info_get("\\Name\\x", "name"), "", "keys are compared exactly");
+        assert_eq!(info_get("\\a\\1", "b"), "");
+        assert_eq!(info_get("\\a", "a"), "", "the string ends inside a key");
+        assert_eq!(info_get("\\a\\", "a"), "");
+        assert_eq!(info_get("", "a"), "");
     }
 
     #[test]
