@@ -56,6 +56,11 @@ impl Scan {
     }
 }
 
+/// Size and SHA-256 of bytes already read.
+pub fn sha256_bytes(data: &[u8]) -> (u64, String) {
+    (data.len() as u64, hex(&Sha256::digest(data)))
+}
+
 /// SHA-256 of a file as 64 lowercase hex digits, read in 1 MiB chunks.
 pub fn sha256_file(path: &Path) -> io::Result<(u64, String)> {
     let mut file = File::open(path)?;
@@ -112,6 +117,24 @@ pub fn index(root: &Path) -> Result<Index, ScanError> {
         if meta.file_type().is_symlink() {
             return Err(ScanError::SymlinkedGameDir(dir));
         }
+        walk(&mut result, game, dir)?;
+    }
+    Ok(result)
+}
+
+/// Walks one game folder given directly (a profile overlay laid over `game`, S4 task 9: `private/s9/game-zbot`
+/// stands for `cstrike/`) with the same rules.
+pub fn index_game_dir(dir: &Path, game: &str) -> Result<Index, ScanError> {
+    let mut result = Index::default();
+    if fs::symlink_metadata(dir).map_err(|e| ScanError::Io(dir.to_path_buf(), e))?.file_type().is_symlink() {
+        return Err(ScanError::SymlinkedGameDir(dir.to_path_buf()));
+    }
+    walk(&mut result, game, dir.to_path_buf())?;
+    Ok(result)
+}
+
+fn walk(result: &mut Index, game: &str, dir: PathBuf) -> Result<(), ScanError> {
+    {
         let mut stack = vec![(dir, Vec::<String>::new())];
         while let Some((dir, prefix)) = stack.pop() {
             let entries = fs::read_dir(&dir).map_err(|e| ScanError::Io(dir.clone(), e))?;
@@ -150,7 +173,7 @@ pub fn index(root: &Path) -> Result<Index, ScanError> {
             }
         }
     }
-    Ok(result)
+    Ok(())
 }
 
 /// Scans `root` with the packer's rules and hashes every shippable file.

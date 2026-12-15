@@ -8,8 +8,8 @@
 //! disconnect and connect again from `getchallenge`, as the CSJS client does, and must be playing on the next map.
 //!
 //! The map cycle is a small file served over the game data (the CSJS game data has none): `de_inferno` with rules
-//! (`minplayers`, `maxplayers`, removed by the game, and one command, which the game passes to `pfnServerCommand`,
-//! kept and not run: the engine has no command buffer), then `de_dust2`.
+//! (`minplayers`, `maxplayers`, removed by the game, and one command, `mp_friendlyfire 1`, which the game passes to
+//! `pfnServerCommand` and the engine's command buffer runs, S4 task 9), then `de_dust2`.
 //!
 //! The checks: one `ChangeLevel` reached the engine and the level changed once, to `de_inferno`; `mp_timeleft` was set
 //! through `Cvar_DirectSet`; each client read `reconnect`, then a second `svc_serverdata` naming `de_inferno`,

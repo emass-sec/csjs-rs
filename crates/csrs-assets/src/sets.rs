@@ -127,7 +127,7 @@ pub fn base_names(manifest: &Manifest, lists: &[(String, String)]) -> Result<BTr
 }
 
 /// `*` matches any run of characters other than `/`; everything else matches itself.
-fn glob(pattern: &str, name: &str) -> bool {
+pub(crate) fn glob(pattern: &str, name: &str) -> bool {
     match pattern.split_once('*') {
         None => pattern == name,
         Some((head, tail)) => {

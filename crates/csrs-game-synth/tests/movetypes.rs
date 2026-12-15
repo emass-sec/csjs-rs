@@ -215,3 +215,28 @@ fn pushstep_uses_the_step_physics_and_is_a_floor_for_others() {
     // The crate started on the plane and stays there; the monster stops 1/32 above the crate's top (36 + 36 + 36).
     assert_eq!(on, "on crate true z 108.03125 crate z 36", "{:?}", g.log);
 }
+
+#[test]
+fn the_find_services_never_answer_the_world() {
+    // S4 task 9: both C loops start after slot 0 when given no start edict (`sv_game.c:1475-1492`, `:1553-1560`).
+    // A sphere around a point near the origin (inside its radius of the world's box) and a search for the class
+    // `worldspawn` must go past the world to the first other match, or find nothing.
+    let mut e = engine(1);
+    let mut g = FnGame::new();
+    e.load_map(&mut g, "synth", &map(r#"{ "classname" "worldspawn" }"#)).unwrap();
+    let mut found = None;
+    g.on_frame = Some(Box::new(move |cx, log| {
+        if found.is_some() {
+            return;
+        }
+        let near = spawn_box(cx, "near", [40.0, 0.0, 0.0], MoveType::NONE, Solid::BBOX);
+        found = Some(near);
+        let world = cx.find_by_string(None, csrs_game::StrField::Classname, b"worldspawn");
+        let sphere = cx.find_in_sphere(None, [10.0, 10.0, 10.0], 500.0);
+        log.push(format!("worldspawn {world:?} sphere {sphere:?} near {near:?}"));
+        assert_eq!(world, None, "the world found by class");
+        assert_eq!(sphere, Some(near), "the sphere must skip the world and find the box");
+    }));
+    e.frame(&mut g);
+    assert!(g.log.iter().any(|l| l.starts_with("worldspawn None")), "{:?}", g.log);
+}

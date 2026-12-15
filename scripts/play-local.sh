@@ -32,6 +32,11 @@
 #   "status"), and at the end report.txt (scripts/play-report.py: the marks with the log around them, anomalies,
 #   performance). private/play-logs/latest points at the run.
 # For the browser's console, start it with scripts/play-browser.sh (its log goes to private/play-logs/ as well).
+# Bots (S4 task 9): PLAY_GAME_DIR (rust) names a profile folder for `--game-dir` (private/s9/game-zbot: game_init.cfg
+# with bot_enable 1, the bot data and the pinned meshes; configs/README.md), and ASSET_OBJECTS (local) a second staged
+# tree whose objects the asset server serves when STAGE lacks them: STAGE=csrs-a0-stage-zbot (the profile manifest,
+# with the chatter) and ASSET_OBJECTS=csrs-a0-stage. Add bots during the session with scripts/play-console.sh
+# "bot_join_after_player 0", then "bot_add_t" or "bot_add_ct".
 set -euo pipefail
 MODE="${1:?usage: scripts/play-local.sh <zip|local|r2> [map]}"; MAP="${2:-de_dust2}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -74,6 +79,8 @@ mkdir -p "$RUN_DIR"
   echo "mode $MODE, server $SERVER, map $MAP, started $(date -Iseconds)"
   if [ "$MODE" = local ]; then echo "staged manifest: $(tr -d '\n ' < "$STAGE/m/latest.json" 2>/dev/null || true)"; fi
   if [ "$SERVER" = rust ]; then echo "server binary built $(stat -c '%y' "$LIB_SERVER")"; fi
+  if [ -n "${PLAY_GAME_DIR:-}" ]; then echo "profile folder $(basename "$PLAY_GAME_DIR")"; fi
+  if [ -n "${ASSET_OBJECTS:-}" ]; then echo "shared objects from $(basename "$ASSET_OBJECTS")"; fi
 } > "$RUN_DIR/run.txt"
 ln -sfn "$RUN_DIR" "$ROOT/private/play-logs/latest"
 : > "$RUN_DIR/console.txt"
@@ -101,12 +108,17 @@ trap cleanup EXIT INT TERM
 if [ "$SERVER" = rust ]; then
   PLAY_ARGS="--root /data --map $MAP --maxplayers 4 --max-edicts 2048 --game library --library /lib/cs_server.so \
     --fs-stdio /lib/libcsrs_fs_stdio.so --cvar mp_logdetail=3 ${PLAY_CVARS:-}"
+  GAME_DIR_MOUNT=()
+  if [ -n "${PLAY_GAME_DIR:-}" ]; then
+    GAME_DIR_MOUNT=(--mount "type=bind,src=$(realpath "$PLAY_GAME_DIR"),dst=/game,readonly")
+    PLAY_ARGS="$PLAY_ARGS --game-dir /game"
+  fi
   docker rm -f csrs-play-server >/dev/null 2>&1 || true
   # shellcheck disable=SC2086 # PLAY_CVARS is a list of arguments
   docker run -d --init --name csrs-play-server -p 127.0.0.1:27016:27016 --memory 1g -u "$(id -u):$(id -g)" \
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$LIB_SERVER,dst=/csrs-server,readonly" \
     --mount "type=bind,src=$GAMELIB,dst=/lib/cs_server.so,readonly" --mount "type=bind,src=$FS_STDIO,dst=/lib/libcsrs_fs_stdio.so,readonly" \
-    -v "$RUN_DIR:/run-out" --entrypoint /csrs-server csrs-rust-i686 \
+    "${GAME_DIR_MOUNT[@]}" -v "$RUN_DIR:/run-out" --entrypoint /csrs-server csrs-rust-i686 \
     $PLAY_ARGS --listen 0.0.0.0:27016 \
     --record /run-out/session.rec --metrics /run-out/metrics.jsonl --console /run-out/console.txt >/dev/null
   # The arguments that define the session, for scripts/play-replay.sh (it replays with the same ones).
@@ -125,7 +137,9 @@ LOGGER=$!
 
 if [ "$MODE" = local ]; then
   [ -f "$STAGE/m/latest.json" ] || { echo "no staged tree in $STAGE (csrs-assets stage)" >&2; exit 1; }
-  "$ROOT/target/release/csrs-assets" serve "$STAGE" --listen 127.0.0.1:8081 --log "$RUN_DIR/assets.log" &
+  OBJECTS_ARG=()
+  if [ -n "${ASSET_OBJECTS:-}" ]; then OBJECTS_ARG=(--objects "$ASSET_OBJECTS"); fi
+  "$ROOT/target/release/csrs-assets" serve "$STAGE" --listen 127.0.0.1:8081 --log "$RUN_DIR/assets.log" "${OBJECTS_ARG[@]}" &
   PIDS+=($!)
   echo "assets: $ASSETS (request log: ${RUN_DIR#"$ROOT"/}/assets.log)"
 fi

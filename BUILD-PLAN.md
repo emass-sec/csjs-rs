@@ -677,6 +677,13 @@ Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 censu
      to R2 before your review.
    - *Done when:* no fail-stop on the bot paths, the call log's shape is C's, and a manual session with bots passes the
      PT phase 2 report. It does not change S4's other exit criteria.
+   - *Status (D33, 2026-12-15): implemented, at its review checkpoint* (`docs/s4-results.md` 9; the exit report
+     `docs/s4-exit-report.md`). Condition Zero is not installed, so the pinned archives supply the files (all 610 match
+     the pins). The meshes were generated on the reference and pinned. Four C sessions (zBot on `de_dust2` for 30 s and
+     120 s, the improved hostages alone, bots with improved hostages on `cs_office`) match the Rust-hosted game call for
+     call, with every fact equal. Optional delivery uses a local profile manifest. Nothing goes to R2. Headless players
+     against bots over the network replay with 0 differing steps. Open: the browser session with bots, which the host
+     memory guard refused three times, and the owner's manual session with bots (the PT phase 2 report).
 
 **Exit criteria**
 - The Rust engine (32-bit build) loads the unmodified `cs_server.so`; map CRC accepted by the client.

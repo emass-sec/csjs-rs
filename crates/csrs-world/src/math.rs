@@ -130,15 +130,17 @@ pub fn matrix_concat(in1: &Matrix4, in2: &Matrix4) -> Matrix4 {
     out
 }
 
-/// `Matrix4x4_ConvertToEntity` (`public/matrixlib.c:379-400`): angles in degrees and the origin. The C takes
-/// `sqrt` and `atan2` in double and `RAD2DEG` in double, then stores floats.
+/// `Matrix4x4_ConvertToEntity` (`public/matrixlib.c:379-400`): angles in degrees and the origin. `matrixlib.c`
+/// includes `xash3d_mathlib.h`, which includes `<tgmath.h>` (`:21`): `sqrt` and `atan2` of floats are `sqrtf` and
+/// `atan2f` (S4 task 9); `RAD2DEG` is in double, then the angles are stored as floats. `f32::atan2` is the platform's
+/// `atan2f` (glibc on the reference; not yet one of `csrs-math`'s, D16).
 pub fn matrix_to_entity(m: &Matrix4) -> (Vec3, Vec3) {
-    let xy = (f64::from(m[0][0] * m[0][0] + m[1][0] * m[1][0])).sqrt() as f32;
-    let deg = |r: f64| (r * (180.0 / std::f64::consts::PI)) as f32;
+    let xy = (m[0][0] * m[0][0] + m[1][0] * m[1][0]).sqrt();
+    let deg = |r: f32| (f64::from(r) * (180.0 / std::f64::consts::PI)) as f32;
     let angles = if xy > 0.001 {
-        [deg(f64::from(-m[2][0]).atan2(f64::from(xy))), deg(f64::from(m[1][0]).atan2(f64::from(m[0][0]))), deg(f64::from(m[2][1]).atan2(f64::from(m[2][2])))]
+        [deg((-m[2][0]).atan2(xy)), deg(m[1][0].atan2(m[0][0])), deg(m[2][1].atan2(m[2][2]))]
     } else {
-        [deg(f64::from(-m[2][0]).atan2(f64::from(xy))), deg(f64::from(-m[0][1]).atan2(f64::from(m[1][1]))), 0.0]
+        [deg((-m[2][0]).atan2(xy)), deg((-m[0][1]).atan2(m[1][1])), 0.0]
     };
     (angles, [m[0][3], m[1][3], m[2][3]])
 }

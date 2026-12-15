@@ -15,7 +15,7 @@
 //! Player movement, the client events and the network events go through C in task 6c; until then `player_move`
 //! reports itself and the client and network events keep the native defaults.
 
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 use core::ffi::{c_char, c_int};
 use core::ptr;
 use std::rc::Rc;
@@ -74,8 +74,6 @@ pub struct CGame {
     shut_down: Cell<bool>,
     hulls: [Option<(Vec3, Vec3)>; 4],
     max_clients: u8,
-    /// The Rust movement port, for [`Config::compare_movement`] (made on first use).
-    mover: Option<csrs_pmove_world::PlayerMover>,
 }
 
 impl core::fmt::Debug for CGame {
@@ -172,8 +170,8 @@ impl CGame {
         if let Some(get) = lib.blending_interface() {
             crate::blend::init(get);
         }
-        let legacy = Rc::new(CLegacy { set_abs_box: dll.pfnSetAbsBox, on_free: new_dll.pfnOnFreeEntPrivateData, live: Cell::new(true), attached: Cell::new(false) });
-        Ok(CGame { lib, dll, new_dll, heap, legacy, process_global, shut_down: Cell::new(false), hulls: [None; 4], max_clients: 0, mover: None })
+        let legacy = Rc::new(CLegacy { set_abs_box: dll.pfnSetAbsBox, on_free: new_dll.pfnOnFreeEntPrivateData, live: Cell::new(true), attached: Cell::new(false), dll, mover: RefCell::new(None) });
+        Ok(CGame { lib, dll, new_dll, heap, legacy, process_global, shut_down: Cell::new(false), hulls: [None; 4], max_clients: 0 })
     }
 
     /// **Compatibility only** (section 20): the game library's `OnFreeEntPrivateData` and `SetAbsBox`, which the engine
@@ -208,7 +206,7 @@ impl CGame {
         adapter::with(|a| a.heap.mem.studio_usage()).unwrap_or((0, 0))
     }
 
-    /// The texts the game gave `ServerCommand` (the engine has no command buffer yet).
+    /// The texts the game gave `ServerCommand` (also queued in the engine's command buffer, S4 task 9).
     pub fn server_commands(&self) -> Vec<String> {
         adapter::with(|a| a.server_commands.clone()).unwrap_or_default()
     }
@@ -280,14 +278,24 @@ fn tag(e: EntityId) -> Option<(u16, u32)> {
 /// brought in step with the engine (in C they are the engine's own variables). The engine is asked outside the
 /// adapter's borrow, as its borrow rule requires (review L5).
 fn prepare<C: Query<Store = CEdictStore> + ?Sized>(cx: &C) {
-    let (time, frametime, generation) = (cx.time() as f32, cx.frame_time() as f32, cx.cvar_generation());
-    let names = adapter::with(|a| {
+    let (time, frametime) = (cx.time() as f32, cx.frame_time() as f32);
+    adapter::with(|a| {
         let g = a.globals();
         // SAFETY: the adapter's own globals, from its raw allocation; C does not run.
         unsafe {
             (*g).time = time;
             (*g).frametime = frametime;
         }
+    });
+    sync_cvars(cx);
+}
+
+/// The game's `cvar_t`s brought in step with the engine's variables (in C they are the engine's own). Also run when
+/// an engine service the game called may have set variables before C reads them again (S4 task 9: an `exec` inside
+/// `ServerExecute` sets `bot_enable`, which the game reads as soon as the call returns).
+pub(crate) fn sync_cvars<C: Query<Store = CEdictStore> + ?Sized>(cx: &C) {
+    let generation = cx.cvar_generation();
+    let names = adapter::with(|a| {
         // No variable changed and none was linked since the last copy: the mirrors already match (`sync_cvar` would
         // write nothing). Measured at 40% of a frame's work when copied before every call (S4 6c, client_net).
         let key = (generation, a.cvars.len());
@@ -321,15 +329,7 @@ impl CGame {
     /// [`CGame::call`] with the main argument in the log.
     fn call_arg<C: Context<Store = CEdictStore>, R>(&self, cx: &mut C, name: &str, ent: Option<(u16, u32)>, arg: Option<&str>, f: impl FnOnce() -> R) -> R {
         self.check();
-        prepare(cx);
-        report::enter(name, ent, arg);
-        if report::logging() {
-            report::fact("t", report::num(cx.time() as f32));
-        }
-        let r = active::with_active(cx, f);
-        report::exit();
-        report::reraise_if_poisoned();
-        r
+        call_in(cx, name, ent, arg, f)
     }
 
     /// An unlogged call into the game with the context lent (a class function).
@@ -590,11 +590,8 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
     /// then `pfnTouch`. C always passes an edict as `trace_ent`, the hit slot's even if it was freed since; so does this
     /// (review L6), rather than null.
     fn touch(&mut self, cx: &mut C, e: EntityId, other: EntityId, contact: &TraceResult) {
-        let r = region::current();
-        let hit = contact.hit.map_or(r.ptr(0), |h| r.ptr(usize::from(h.index())));
-        // `SV_Impact` copies the contact with `SV_CopyTraceToGlobal`, which also clears `trace_flags`.
-        adapter::copy_trace_to_globals(contact, hit);
-        self.pair(cx, "dll.Touch", e, other, self.dll.pfnTouch);
+        self.check();
+        ev_touch(&self.dll, cx, e, other, contact);
     }
 
     fn blocked(&mut self, cx: &mut C, e: EntityId, other: EntityId) {
@@ -670,19 +667,8 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
     /// `pfnClientUserInfoChanged(cl->edict, cl->userinfo)` (`sv_client.c:1853`): the adapter's copy of the client's
     /// userinfo is replaced first, so the buffer the game gets (and later finds with `GetInfoKeyBuffer`) is current.
     fn userinfo_changed(&mut self, cx: &mut C, c: ClientId, info: &str) {
-        let Some(buf) = adapter::with(|a| a.client_info.get(usize::from(c.0)).map(|b| {
-            b.replace(info);
-            b.ptr()
-        }))
-        .flatten() else {
-            return;
-        };
-        let (Some(f), Some(e)) = (self.dll.pfnClientUserInfoChanged, cx.client_entity(c)) else { return };
-        let p = ed(e);
-        if !p.is_null() {
-            // SAFETY: the game's function on a live record and the adapter's userinfo buffer for this client.
-            self.call(cx, "dll.ClientUserInfoChanged", tag(e), || unsafe { f(p, buf) });
-        }
+        self.check();
+        ev_userinfo_changed(&self.dll, cx, c, info);
     }
 
     /// `SV_ExecuteClientCommand` for a command the engine does not handle: `Cmd_TokenizeString` (the game reads the
@@ -704,14 +690,8 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
 
     /// `pfnCmdStart(cl->edict, ucmd, random_seed)` (`sv_pmove.c:926`).
     fn cmd_start(&mut self, cx: &mut C, c: ClientId, cmd: &csrs_game::UserCmd, seed: u32) {
-        let (Some(f), Some(e)) = (self.dll.pfnCmdStart, cx.client_entity(c)) else { return };
-        let p = ed(e);
-        if p.is_null() {
-            return;
-        }
-        let ucmd = csrs_pmove_world::c_usercmd(cmd);
-        // SAFETY: the game's function on a live record and a `usercmd_t` on the stack for the call.
-        self.call(cx, "dll.CmdStart", tag(e), || unsafe { f(p, &ucmd, seed) });
+        self.check();
+        ev_cmd_start(&self.dll, cx, c, cmd, seed);
     }
 
     fn pre_think(&mut self, cx: &mut C, c: ClientId) {
@@ -727,86 +707,26 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
     }
 
     fn cmd_end(&mut self, cx: &mut C, c: ClientId) {
-        let (Some(f), Some(e)) = (self.dll.pfnCmdEnd, cx.client_entity(c)) else { return };
-        let p = ed(e);
-        if !p.is_null() {
-            // SAFETY: the game's function on a live record.
-            self.call(cx, "dll.CmdEnd", tag(e), || unsafe { f(p) });
-        }
+        self.check();
+        ev_cmd_end(&self.dll, cx, c);
     }
 
-    /// `PM_Move` (`SV_RunCmd`, `sv_pmove.c:956`): the command's state into the adapter's `playermove_t` and the
-    /// engine's `movevars_t` (as `SV_SetupPMove` fills `svgame.pmove`), the game's own movement code with its callbacks
-    /// answered by the engine's movement world ([`crate::pmove`]), then the state back. A query the world could not
-    /// answer, or a callback fault, is reported and the state left as it came in (as a native game's refused move).
-    fn player_move(&mut self, cx: &mut C, c: ClientId, mv: &mut PlayerMoveState) {
-        let Some(f) = self.dll.pfnPM_Move else { return };
+    /// `AllowLagCompensation`: [`ev_allow_lag_compensation`].
+    fn allow_lag_compensation(&mut self, cx: &mut C) -> bool {
         self.check();
-        prepare(cx);
-        let Some((pm, mvars)) = adapter::with(|a| (a.pmove.as_ptr(), a.pm_movevars.as_ptr())) else { return };
-        // SAFETY: the adapter's own structs, from their raw allocations; C does not run. The `&mut` ends here.
-        let written = unsafe {
-            *mvars = csrs_pmove_world::c_movevars(&mv.movevars);
-            (*pm).movevars = mvars;
-            csrs_pmove_world::write_state(&mut *pm, mv)
-        };
-        if let Err(e) = written {
-            report::note(format!("PM_Move for client {}: the state does not fit playermove_t ({e:?}); not run", c.0));
-            return;
-        }
-        report::enter("dll.PM_Move", cx.client_entity(c).and_then(tag), None);
-        if report::logging() {
-            report::fact("t", report::num(cx.time() as f32));
-        }
-        let compare = adapter::with(|a| a.config.compare_movement).unwrap_or(false);
-        let world = cx.move_world();
-        let base_sounds = world.sounds.len();
-        // The port first, on copies: the state, the generator and a sound list of its own.
-        let port = compare.then(|| {
-            let mut rng = world.rng.clone();
-            let mut sounds = Vec::new();
-            let mut st = mv.clone();
-            let w = csrs_game::MoveWorld {
-                map: world.map,
-                studio: world.studio,
-                bones: world.bones,
-                features: world.features,
-                rng: &mut rng,
-                real_time: world.real_time,
-                sounds: &mut sounds,
-                materials: world.materials,
-            };
-            let r = self.mover.get_or_insert_with(Default::default).run(&mut st, w);
-            (r, st, rng, sounds)
-        });
-        // SAFETY (the closure's `&*pm`): a shared borrow to read the entity lists, ended before C runs.
-        let r = csrs_pmove_world::with_world(
-            || unsafe { &*pm },
-            mv,
-            world,
-            // SAFETY: the game's movement function on the adapter's `playermove_t` (it keeps the pointer from
-            // `PM_Init`); `server` is 1. The context is borrowed by the world, so nothing is lent: the movement code's
-            // one engine call reads only the edict block (module comment of `crate::pmove`).
-            |w| crate::pmove::with_world(w, || active::nothing_lent(|| unsafe { f(pm, 1) })),
-        );
-        report::exit();
-        report::reraise_if_poisoned();
-        match r {
-            Ok(((), None)) => {
-                // SAFETY: the adapter's own struct; C has returned. The borrow ends here.
-                if let Err(e) = csrs_pmove_world::read_state(unsafe { &*pm }, mv) {
-                    report::note(format!("PM_Move for client {}: the result does not fit the engine's state ({e:?})", c.0));
-                    return;
-                }
-                let diffs = port.map(|(r, st, rng, sounds)| {
-                    let w = cx.move_world();
-                    movement_differences(c, r.err().map(|e| format!("{e:?}")), &st, mv, &rng, w.rng, &sounds, &w.sounds[base_sounds.min(w.sounds.len())..])
-                });
-                report::movement(diffs);
-            }
-            Ok(((), Some(fault))) => report::note(format!("PM_Move for client {}: {fault}; the move is not applied", c.0)),
-            Err(e) => report::note(format!("PM_Move for client {}: the movement world refused a query ({e:?}); the move is not applied", c.0)),
-        }
+        ev_allow_lag_compensation(&self.dll, cx)
+    }
+
+    /// A console line: one of the game's registered commands, called with the line tokenized (S4 task 9).
+    fn server_command(&mut self, cx: &mut C, line: &str) -> bool {
+        self.check();
+        ev_server_command(cx, line)
+    }
+
+    /// `PM_Move`: [`ev_player_move`].
+    fn player_move(&mut self, cx: &mut C, c: ClientId, mv: &mut PlayerMoveState) {
+        self.check();
+        ev_player_move(self.dll.pfnPM_Move, cx, c, mv, &self.legacy.mover);
     }
 
     // ---- the network frame: the library's own functions, with the query lent (`game-interface.md` 18.8) ----
@@ -928,6 +848,244 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
         Some(Box::new(core::array::from_fn(|i| crate::netstate::weapon_data(&w[i]))))
     }
 }
+
+// ---- the event calls shared by `CGame` and the legacy hooks' nested events (S4 task 9) ----
+
+/// The context the adapter's event calls take: any lifetime, so a top-level call and a nested one both fit.
+pub(crate) type AnyCx<'a> = dyn Context<Store = CEdictStore> + 'a;
+
+/// A logged call into the game with `cx` lent (rule 4): the C engine's preparation, the log entry under `name`, and
+/// a panic a trampoline caught re-raised once C has returned (rule 5). The top-level checks are the caller's.
+pub(crate) fn call_in<R>(cx: &mut AnyCx<'_>, name: &str, ent: Option<(u16, u32)>, arg: Option<&str>, f: impl FnOnce() -> R) -> R {
+    prepare(&*cx);
+    report::enter(name, ent, arg);
+    if report::logging() {
+        report::fact("t", report::num(cx.time() as f32));
+    }
+    let r = active::with_active(cx, f);
+    report::exit();
+    report::reraise_if_poisoned();
+    r
+}
+
+/// A game function on one live record.
+pub(crate) fn ev_edict(cx: &mut AnyCx<'_>, name: &str, e: EntityId, f: Option<unsafe extern "C" fn(*mut csrs_abi::types::Edict)>) {
+    let p = ed(e);
+    if let (Some(f), false) = (f, p.is_null()) {
+        // SAFETY: the game's function on a live record of the block.
+        call_in(cx, name, tag(e), None, || unsafe { f(p) });
+    }
+}
+
+/// A game function on a client's player record.
+pub(crate) fn ev_client(cx: &mut AnyCx<'_>, name: &str, c: ClientId, f: Option<unsafe extern "C" fn(*mut csrs_abi::types::Edict)>) {
+    if let Some(e) = cx.client_entity(c) {
+        ev_edict(cx, name, e, f);
+    }
+}
+
+/// `SV_Impact`: the contact copied to the trace globals (`SV_CopyTraceToGlobal`; no entity reads as the world),
+/// then `pfnTouch`. C always passes an edict as `trace_ent`, the hit slot's even if it was freed since; so does this
+/// (review L6), rather than null.
+pub(crate) fn ev_touch(dll: &DllFunctions, cx: &mut AnyCx<'_>, e: EntityId, other: EntityId, contact: &TraceResult) {
+    let r = region::current();
+    let hit = contact.hit.map_or(r.ptr(0), |h| r.ptr(usize::from(h.index())));
+    // `SV_Impact` copies the contact with `SV_CopyTraceToGlobal`, which also clears `trace_flags`.
+    adapter::copy_trace_to_globals(contact, hit);
+    let (p, q) = (ed(e), ed(other));
+    if let (Some(f), false, false) = (dll.pfnTouch, p.is_null(), q.is_null()) {
+        // The other edict as the spy writes it, before the call (the touch may free it).
+        let o = report::logging().then(|| crate::engfuncs::edict_text(&*cx, q));
+        // SAFETY: the game's function on two live records of the block.
+        call_in(cx, "dll.Touch", tag(e), None, || unsafe { f(p, q) });
+        if let Some(o) = o {
+            report::set_fact(report::last_exited(), "a.o", o);
+        }
+    }
+}
+
+/// `pfnCmdStart(cl->edict, ucmd, random_seed)` (`sv_pmove.c:926`).
+pub(crate) fn ev_cmd_start(dll: &DllFunctions, cx: &mut AnyCx<'_>, c: ClientId, cmd: &csrs_game::UserCmd, seed: u32) {
+    let (Some(f), Some(e)) = (dll.pfnCmdStart, cx.client_entity(c)) else { return };
+    let p = ed(e);
+    if p.is_null() {
+        return;
+    }
+    let ucmd = csrs_pmove_world::c_usercmd(cmd);
+    // SAFETY: the game's function on a live record and a `usercmd_t` on the stack for the call.
+    call_in(cx, "dll.CmdStart", tag(e), None, || unsafe { f(p, &ucmd, seed) });
+    if report::logging() {
+        // The spy's record: the seed, and the command's 52 bytes as hex (S4 task 9, the bots' commands).
+        let at = report::last_exited();
+        report::set_fact(at, "a.seed", seed.to_string());
+        report::set_fact(at, "a.cmd", usercmd_bytes(&ucmd).iter().map(|b| format!("{b:02x}")).collect());
+    }
+}
+
+/// `usercmd_t`'s 52 bytes in the i386 layout (`csrs_abi::pm::UserCmd`), padding zero, as C's designated initializer
+/// leaves it (`pfnRunPlayerMove`, `sv_game.c:3812-3821`) and the spy records it. Written from the fields: Rust gives
+/// padding no value to read.
+fn usercmd_bytes(c: &csrs_abi::pm::UserCmd) -> [u8; 52] {
+    let mut b = [0u8; 52];
+    b[0..2].copy_from_slice(&c.lerp_msec.to_le_bytes());
+    b[2] = c.msec;
+    for (k, v) in c.viewangles.iter().enumerate() {
+        b[4 + 4 * k..8 + 4 * k].copy_from_slice(&v.to_le_bytes());
+    }
+    b[16..20].copy_from_slice(&c.forwardmove.to_le_bytes());
+    b[20..24].copy_from_slice(&c.sidemove.to_le_bytes());
+    b[24..28].copy_from_slice(&c.upmove.to_le_bytes());
+    b[28] = c.lightlevel;
+    b[30..32].copy_from_slice(&c.buttons.to_le_bytes());
+    b[32] = c.impulse;
+    b[33] = c.weaponselect;
+    b[36..40].copy_from_slice(&c.impact_index.to_le_bytes());
+    for (k, v) in c.impact_position.iter().enumerate() {
+        b[40 + 4 * k..44 + 4 * k].copy_from_slice(&v.to_le_bytes());
+    }
+    b
+}
+
+/// `pfnAllowLagCompensation()` (`sv_pmove.c:143`), its answer recorded as the reference log records it. A library
+/// without the function answers no (C would call through null: ReGameDLL has it).
+pub(crate) fn ev_allow_lag_compensation(dll: &DllFunctions, cx: &mut AnyCx<'_>) -> bool {
+    let Some(f) = dll.pfnAllowLagCompensation else { return false };
+    // SAFETY: the game's function, no arguments.
+    let r = call_in(cx, "dll.AllowLagCompensation", None, None, || unsafe { f() });
+    report::set_fact(report::last_exited(), "r.r", r.to_string());
+    r != 0
+}
+
+/// `pfnCmdEnd(cl->edict)`.
+pub(crate) fn ev_cmd_end(dll: &DllFunctions, cx: &mut AnyCx<'_>, c: ClientId) {
+    let (Some(f), Some(e)) = (dll.pfnCmdEnd, cx.client_entity(c)) else { return };
+    let p = ed(e);
+    if !p.is_null() {
+        // SAFETY: the game's function on a live record.
+        call_in(cx, "dll.CmdEnd", tag(e), None, || unsafe { f(p) });
+    }
+}
+
+/// `pfnClientUserInfoChanged(cl->edict, cl->userinfo)` (`sv_client.c:1853`): the adapter's copy of the client's
+/// userinfo is replaced first, so the buffer the game gets (and later finds with `GetInfoKeyBuffer`) is current.
+pub(crate) fn ev_userinfo_changed(dll: &DllFunctions, cx: &mut AnyCx<'_>, c: ClientId, info: &str) {
+    let Some(buf) = adapter::with(|a| a.client_info.get(usize::from(c.0)).map(|b| {
+        b.replace(info);
+        b.ptr()
+    }))
+    .flatten() else {
+        return;
+    };
+    let (Some(f), Some(e)) = (dll.pfnClientUserInfoChanged, cx.client_entity(c)) else { return };
+    let p = ed(e);
+    if !p.is_null() {
+        // SAFETY: the game's function on a live record and the adapter's userinfo buffer for this client.
+        call_in(cx, "dll.ClientUserInfoChanged", tag(e), None, || unsafe { f(p, buf) });
+        if report::logging() {
+            report::set_fact(report::last_exited(), "a.info", info.to_owned());
+        }
+    }
+}
+
+/// A console line for the game (S4 task 9): the command the game registered under the line's first token (names
+/// compared without case, as `BaseCmd_FindAll` does), called with the line tokenized for `Cmd_Argc`/`Cmd_Argv`/
+/// `Cmd_Args` (`Cmd_TokenizeString`); `false` when the game has no such command, or registered it without a
+/// function (C then tries the cvars).
+pub(crate) fn ev_server_command(cx: &mut AnyCx<'_>, line: &str) -> bool {
+    let (argv, args) = csrs_signon::cmd::tokenize_with_args(line.as_bytes());
+    let Some(first) = argv.first() else { return false };
+    let name = String::from_utf8_lossy(first).into_owned();
+    let found = adapter::with(|a| a.commands.iter().find(|(k, _)| k.eq_ignore_ascii_case(&name)).and_then(|(_, f)| *f)).flatten();
+    let Some(f) = found else { return false };
+    adapter::with(|a| {
+        a.cmd_argv = argv.iter().map(|t| CText::from_bytes(t)).collect();
+        a.cmd_args = args.map(|i| CText::from_bytes(&line.as_bytes()[i..])).or_else(|| Some(CText::new("")));
+    });
+    // Unlogged: the C engine calls the function directly, which the reference log (the spy, between the engine and
+    // the game's tables) cannot see; what the command calls is logged at the depth the reference shows it.
+    report::trace(&format!("console: {}", line.trim_end()));
+    prepare(&*cx);
+    // SAFETY: the game's own command function, registered with `AddServerCommand`; it reads its arguments back.
+    active::with_active(cx, || unsafe { f() });
+    report::reraise_if_poisoned();
+    true
+}
+
+/// `PM_Move` (`SV_RunCmd`, `sv_pmove.c:956`): the command's state into the adapter's `playermove_t` and the
+/// engine's `movevars_t` (as `SV_SetupPMove` fills `svgame.pmove`), the game's own movement code with its callbacks
+/// answered by the engine's movement world ([`crate::pmove`]), then the state back. A query the world could not
+/// answer, or a callback fault, is reported and the state left as it came in (as a native game's refused move).
+pub(crate) fn ev_player_move(f: Option<unsafe extern "C" fn(*mut csrs_abi::pm::PlayerMove, c_int)>, cx: &mut AnyCx<'_>, c: ClientId, mv: &mut PlayerMoveState, mover: &RefCell<Option<csrs_pmove_world::PlayerMover>>) {
+    let Some(f) = f else { return };
+    prepare(&*cx);
+    let Some((pm, mvars)) = adapter::with(|a| (a.pmove.as_ptr(), a.pm_movevars.as_ptr())) else { return };
+    // SAFETY: the adapter's own structs, from their raw allocations; C does not run. The `&mut` ends here.
+    let written = unsafe {
+        *mvars = csrs_pmove_world::c_movevars(&mv.movevars);
+        (*pm).movevars = mvars;
+        csrs_pmove_world::write_state(&mut *pm, mv)
+    };
+    if let Err(e) = written {
+        report::note(format!("PM_Move for client {}: the state does not fit playermove_t ({e:?}); not run", c.0));
+        return;
+    }
+    report::enter("dll.PM_Move", cx.client_entity(c).and_then(tag), None);
+    if report::logging() {
+        report::fact("t", report::num(cx.time() as f32));
+        report::fact("a.server", "1".to_owned());
+        report::fact("a.player", mv.player_index.to_string());
+    }
+    let compare = adapter::with(|a| a.config.compare_movement).unwrap_or(false);
+    let world = cx.move_world();
+    let base_sounds = world.sounds.len();
+    // The port first, on copies: the state, the generator and a sound list of its own.
+    let port = compare.then(|| {
+        let mut rng = world.rng.clone();
+        let mut sounds = Vec::new();
+        let mut st = mv.clone();
+        let w = csrs_game::MoveWorld {
+            map: world.map,
+            studio: world.studio,
+            bones: world.bones,
+            features: world.features,
+            rng: &mut rng,
+            real_time: world.real_time,
+            sounds: &mut sounds,
+            materials: world.materials,
+        };
+        let r = mover.borrow_mut().get_or_insert_with(Default::default).run(&mut st, w);
+        (r, st, rng, sounds)
+    });
+    // SAFETY (the closure's `&*pm`): a shared borrow to read the entity lists, ended before C runs.
+    let r = csrs_pmove_world::with_world(
+        || unsafe { &*pm },
+        mv,
+        world,
+        // SAFETY: the game's movement function on the adapter's `playermove_t` (it keeps the pointer from
+        // `PM_Init`); `server` is 1. The context is borrowed by the world, so nothing is lent: the movement code's
+        // one engine call reads only the edict block (module comment of `crate::pmove`).
+        |w| crate::pmove::with_world(w, || active::nothing_lent(|| unsafe { f(pm, 1) })),
+    );
+    report::exit();
+    report::reraise_if_poisoned();
+    match r {
+        Ok(((), None)) => {
+            // SAFETY: the adapter's own struct; C has returned. The borrow ends here.
+            if let Err(e) = csrs_pmove_world::read_state(unsafe { &*pm }, mv) {
+                report::note(format!("PM_Move for client {}: the result does not fit the engine's state ({e:?})", c.0));
+                return;
+            }
+            let diffs = port.map(|(r, st, rng, sounds)| {
+                let w = cx.move_world();
+                movement_differences(c, r.err().map(|e| format!("{e:?}")), &st, mv, &rng, w.rng, &sounds, &w.sounds[base_sounds.min(w.sounds.len())..])
+            });
+            report::movement(diffs);
+        }
+        Ok(((), Some(fault))) => report::note(format!("PM_Move for client {}: {fault}; the move is not applied", c.0)),
+        Err(e) => report::note(format!("PM_Move for client {}: the movement world refused a query ({e:?}); the move is not applied", c.0)),
+    }
+}
+
 
 /// Where the Rust port's movement differs from the game library's for one command: a refused port run, the state
 /// field by field (by their `Debug` text, so `-0.0` and `0.0` differ, as the bits do), the generator afterwards (the

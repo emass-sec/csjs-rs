@@ -70,6 +70,7 @@ const ENGINE_CVARS: &[(&str, &str, i32)] = &[
     ("sv_failuretime", "0.5", 0),
     ("sv_timeout", "65", 0),
     ("sv_connect_timeout", "60", 0),
+    ("sv_unlag", "1", 0),
     ("sv_unlagsamples", "1", 0),
     ("sv_instancedbaseline", "1", 0),
     ("mp_consistency", "1", FCVAR_SERVER),
@@ -102,6 +103,11 @@ const ENGINE_CVARS: &[(&str, &str, i32)] = &[
     ("mapcyclefile", "mapcycle.txt", 0),
     ("motdfile", "motd.txt", 0),
     ("lservercfgfile", "listenserver.cfg", 0),
+    // The configuration files the engine itself runs (S4 task 9): at host start after the command line
+    // (`host.c:1450-1453`, `sv_main.c:949`), at each map spawn and at each deactivation (`sv_main.c:81-82`).
+    ("servercfgfile", "server.cfg", 0),
+    ("mapchangecfgfile", "", 0),
+    ("disconcfgfile", "", 0),
     ("suitvolume", "0.25", FCVAR_ARCHIVE),
     ("violence_hblood", "1", 0),
     ("violence_ablood", "1", 0),
@@ -189,6 +195,11 @@ impl Cvars {
     /// The change counter: equal readings mean no variable changed in between.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Every variable, in registration order.
+    pub fn vars(&self) -> &[Cvar] {
+        &self.vars
     }
 
     pub fn find(&self, name: &str) -> Option<&Cvar> {

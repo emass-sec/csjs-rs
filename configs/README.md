@@ -31,5 +31,9 @@ it works from either file. It is put in `game_init.cfg` so both profiles work th
   mounted over `/csjs/cstrike/`. The extra game files come from a private overlay (`PROFILE_DATA`, section 6 of the
   audit), never from the repo.
 - Rust server: `hostage-ai` through `--cvar hostage_ai_enable=1`. `--cvar` is applied after the game's init and before
-  the map loads (`crates/csrs-host/src/server.rs`), which is early enough for this variable. `zbot` is not supported yet: the
-  engine runs no `game_init.cfg`, and slots 103, 104 and 146 are fail-stop. This is task 9 of S4 (`BUILD-PLAN.md`).
+  the map loads (`crates/csrs-host/src/server.rs`), which is early enough for this variable. Both profiles run through `--game-dir`
+  (S4 task 9): the engine runs the game's `exec game_init.cfg` from the game folder, then `server.cfg`, as C does
+  (`docs/s4-results.md` 9-4). The private profile folders (`private/s9/game-zbot`, `game-hostage-ai`,
+  `game-zbot-hostages`) hold the archive files (checked against `refs/upstream/regamedll-extra-members.tsv`) and the
+  pinned meshes (`refs/upstream/nav-meshes.tsv`). Browser delivery is optional, through a profile manifest
+  (`csrs-assets profile`, `crates/csrs-assets/rules/profile-*.txt`).

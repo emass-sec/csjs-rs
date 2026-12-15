@@ -31,6 +31,36 @@ pub struct UserCmd {
     pub impact_position: Vec3,
 }
 
+/// What `pfnRunPlayerMove` takes besides the client (S4 task 9): the parts of a `usercmd_t` a bot sets. The rest
+/// (light level, lerp, weapon selection, impact) stay zero, as C's designated initialiser leaves them
+/// (`sv_game.c:3809-3818`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BotMove {
+    pub viewangles: Vec3,
+    pub forwardmove: f32,
+    pub sidemove: f32,
+    pub upmove: f32,
+    pub buttons: u16,
+    pub impulse: u8,
+    pub msec: u8,
+}
+
+impl BotMove {
+    /// The command the engine runs.
+    pub fn usercmd(&self) -> UserCmd {
+        UserCmd {
+            viewangles: self.viewangles,
+            forwardmove: self.forwardmove,
+            sidemove: self.sidemove,
+            upmove: self.upmove,
+            buttons: self.buttons,
+            impulse: self.impulse,
+            msec: self.msec,
+            ..UserCmd::default()
+        }
+    }
+}
+
 /// `movevars_t`'s movement fields (the engine fills them from its settings, `SV_UpdateMovevars`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MoveVars {

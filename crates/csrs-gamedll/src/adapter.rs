@@ -299,7 +299,7 @@ pub(crate) struct Adapter {
     pub commands: Vec<(String, Option<unsafe extern "C" fn()>)>,
     /// `DeltaAddEncoder`: name and the game's encoder.
     pub encoders: Vec<(String, Option<unsafe extern "C" fn()>)>,
-    /// `ServerCommand` texts, kept for the report (the engine has no command buffer).
+    /// `ServerCommand` texts, kept for the report (the engine's command buffer runs them).
     pub server_commands: Vec<String>,
     /// `sv.name`: a fixed block (readable for strings) that `globalvars_t::mapname` is a `MAKE_STRING` of.
     pub map_name: *mut u8,

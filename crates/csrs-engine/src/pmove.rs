@@ -80,8 +80,10 @@ fn bounds_intersect(a0: [f32; 3], a1: [f32; 3], b0: [f32; 3], b1: [f32; 3]) -> b
     csrs_world::math::bounds_intersect(a0, a1, b0, b1)
 }
 
-/// `SV_AddLinksToPmove`.
-fn add_links<S: EntityStore>(e: &Engine<S>, st: &mut PlayerMoveState, pl: usize, node: usize, lo: [f32; 3], hi: [f32; 3]) {
+/// `SV_AddLinksToPmove`. `unlag` counts the game's `AllowLagCompensation` questions C asks on the way
+/// ([`should_unlag`]): one for each client edict copied into either list (`SV_CopyEdictToPhysEnt` → `SV_GetTrueOrigin`,
+/// `sv_pmove.c:53-56`), and one for each network client checked against the move's box (`SV_GetTrueMinMax`, `:238-245`).
+fn add_links<S: EntityStore>(e: &Engine<S>, st: &mut PlayerMoveState, pl: usize, node: usize, lo: [f32; 3], hi: [f32; 3], unlag: &mut usize) {
     let Some(w) = e.world.as_ref() else { return };
     let n = &w.area.nodes[node];
     let pl_group = e.rec(pl).groupinfo();
@@ -98,9 +100,11 @@ fn add_links<S: EntityStore>(e: &Engine<S>, st: &mut PlayerMoveState, pl: usize,
         if owner_is_player || r.solid() == Solid::TRIGGER {
             continue;
         }
+        let client = r.flags().contains(EntFlags::CLIENT);
         if st.visents.len() < MAX_PHYSENTS {
             if let Some(pe) = physent(e, c) {
                 st.visents.push(pe);
+                *unlag += usize::from(client);
             }
         }
         if r.solid() == Solid::NOT && (r.skin() == contents::NONE || r.modelindex().0 == 0) {
@@ -118,12 +122,15 @@ fn add_links<S: EntityStore>(e: &Engine<S>, st: &mut PlayerMoveState, pl: usize,
         if is_null(r.size()) {
             continue;
         }
+        // `sv.current_client` is always set here: the moving client.
+        *unlag += usize::from(client && !r.flags().contains(EntFlags::FAKECLIENT));
         if !bounds_intersect(lo, hi, r.absmin(), r.absmax()) {
             continue;
         }
         if st.physents.len() < MAX_PHYSENTS {
             if let Some(pe) = physent(e, c) {
                 st.physents.push(pe);
+                *unlag += usize::from(client);
             }
         }
     }
@@ -132,10 +139,10 @@ fn add_links<S: EntityStore>(e: &Engine<S>, st: &mut PlayerMoveState, pl: usize,
     }
     let (a, dist, ch) = (n.axis as usize, n.dist, n.children);
     if hi[a] > dist {
-        add_links(e, st, pl, ch[0], lo, hi);
+        add_links(e, st, pl, ch[0], lo, hi, unlag);
     }
     if lo[a] < dist {
-        add_links(e, st, pl, ch[1], lo, hi);
+        add_links(e, st, pl, ch[1], lo, hi, unlag);
     }
 }
 
@@ -219,7 +226,8 @@ pub fn setup_from_record<R: Record + ?Sized>(r: &R, st: &mut PlayerMoveState, mu
     st.vuser = r.vuser();
 }
 
-fn setup<S: EntityStore>(e: &Engine<S>, c: ClientId, cmd: &UserCmd) -> PlayerMoveState {
+/// `SV_SetupPMove`, with the number of `AllowLagCompensation` questions C asks while building the lists.
+fn setup<S: EntityStore>(e: &Engine<S>, c: ClientId, cmd: &UserCmd) -> (PlayerMoveState, usize) {
     let i = c.entity_index() as usize;
     let cl = &e.clients[usize::from(c.0)];
     let r = e.rec(i);
@@ -244,9 +252,32 @@ fn setup<S: EntityStore>(e: &Engine<S>, c: ClientId, cmd: &UserCmd) -> PlayerMov
         st.physents.push(world.clone());
         st.visents.push(world);
     }
-    add_links(e, &mut st, i, 0, lo, hi);
+    let mut unlag = 0;
+    add_links(e, &mut st, i, 0, lo, hi, &mut unlag);
     add_ladders(e, &mut st, 0, lo, hi);
-    st
+    (st, unlag)
+}
+
+/// `SV_ShouldUnlagForPlayer` (`sv_pmove.c:136-154`) for the moving client `c`: never in single player; otherwise the
+/// game is asked (`AllowLagCompensation`), then `sv_unlag`, the client's `cl_lc` and its state decide. C then rewinds
+/// the other players to where this client saw them; this engine has no lag compensation yet, so it reports that,
+/// once, and moves on (a known difference, `docs/s4-results.md` 5c). Bots never ask for it (no `cl_lc`).
+fn should_unlag<S, G>(e: &mut Engine<S>, game: &mut G, c: ClientId) -> bool
+where
+    S: EntityStore,
+    G: for<'a> Game<Cx<'a, S>>,
+{
+    if e.settings.max_clients <= 1 {
+        return false;
+    }
+    let allow = e.event(game, "dll.AllowLagCompensation", None, |g, cx| g.allow_lag_compensation(cx));
+    let cl = &e.clients[usize::from(c.0)];
+    let unlag = allow && e.cvars.float("sv_unlag") != 0.0 && cl.net.lag_compensation && cl.spawned();
+    if unlag && !e.unlag_reported {
+        e.unlag_reported = true;
+        e.messages.push(format!("lag compensation: C would rewind the other players for {} (cl_lc 1); this engine does not (not implemented)", cl.name));
+    }
+    unlag
 }
 
 /// `SV_FinishPMove`'s writes to the player's edict, except the ground entity's handle and the hull size (which need
@@ -329,6 +360,8 @@ where
         run_cmd(e, game, c, &second, seed);
         return;
     }
+    // `SV_SetupMoveInterpolant` for a network client (`sv_pmove.c:923-924`).
+    let unlag = !e.clients[usize::from(c.0)].fake && should_unlag(e, game, c);
     e.event(game, "dll.CmdStart", Some(i), |g, cx| g.cmd_start(cx, c, cmd, seed));
     if !e.in_use(i) {
         return;
@@ -366,7 +399,10 @@ where
     if !is_null(r.basevelocity()) {
         r.set_clbasevelocity(r.basevelocity());
     }
-    let mut st = setup(e, c, cmd);
+    let (mut st, questions) = setup(e, c, cmd);
+    for _ in 0..questions {
+        should_unlag(e, game, c);
+    }
     e.event(game, "dll.PM_Move", Some(i), |g, cx| g.player_move(cx, c, &mut st));
     if !e.in_use(i) {
         return;
@@ -407,5 +443,9 @@ where
     e.event(game, "dll.PlayerPostThink", Some(i), |g, cx| g.post_think(cx, c));
     if e.in_use(i) {
         e.event(game, "dll.CmdEnd", Some(i), |g, cx| g.cmd_end(cx, c));
+    }
+    // `SV_RestoreMoveInterpolant` (`sv_pmove.c:999-1002`, `:836-850`): asks again only after a setup that rewound.
+    if unlag {
+        should_unlag(e, game, c);
     }
 }

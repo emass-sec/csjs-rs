@@ -11,13 +11,15 @@
 //! - `Sent`: the end of each step that did anything (a closed peer or a frame): the count and a 64-bit FNV-1a digest
 //!   of every datagram the step sent (peer id, length and bytes of each, in order), zero and the empty digest if
 //!   none. The bytes themselves are not kept: a capture (`csrs-capture`) keeps those;
-//! - `Mark`: an operator's marker (`mark <note>` on the console) with its time; replays skip it.
+//! - `Mark`: an operator's marker (`mark <note>` on the console) with its time; replays skip it;
+//! - `Command` (version 2, S4 task 9): a console line the engine ran between frames (`bot_add_t`, `kick ...`), which
+//!   changes the simulation; replays run it at the same point.
 //!
-//! Layout (little-endian): the magic `CSRSREC\0`, a `u32` version (1), a `u32` length and that many bytes of UTF-8
+//! Layout (little-endian): the magic `CSRSREC\0`, a `u32` version (2; 1 is read too), a `u32` length and that many bytes of UTF-8
 //! header (the server's arguments, one per line), then events, each a tag byte:
 //! `1` Frame (`f64 realtime, f64 frametime`), `2` Recv (`u64 peer, [u8; 4] addr, u16 port, u32 len, bytes`),
 //! `3` Closed (`u64 peer, [u8; 4] addr, u16 port`), `4` Sent (`u32 count, u64 digest`), `5` Mark (`f64 time,
-//! u32 len, UTF-8`).
+//! u32 len, UTF-8`), `6` Command (`u32 len, UTF-8`).
 //!
 //! What replays cannot reproduce: anything an operator did to the simulation outside the inputs (`csrs-server`
 //! refuses `--record` with `--duel` or `--nudge`).
@@ -28,7 +30,7 @@ use csrs_engine::net::{Peer, Transport};
 use csrs_engine::time::HostFrame;
 
 const MAGIC: &[u8; 8] = b"CSRSREC\0";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// One recorded event.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,6 +40,7 @@ pub enum Event {
     Closed(Peer),
     Sent { count: u32, digest: u64 },
     Mark { time: f64, note: String },
+    Command(String),
 }
 
 /// The digest of the datagrams sent since the last `Sent` (FNV-1a, 64 bits, over each one's peer id, length and
@@ -139,6 +142,13 @@ impl Recorder {
         self.out.write_all(note.as_bytes())
     }
 
+    /// A console line the engine ran between frames.
+    pub fn command(&mut self, line: &str) -> io::Result<()> {
+        self.out.write_all(&[6])?;
+        self.out.write_all(&(line.len() as u32).to_le_bytes())?;
+        self.out.write_all(line.as_bytes())
+    }
+
     pub fn flush(&mut self) -> io::Result<()> {
         self.out.flush()
     }
@@ -197,8 +207,8 @@ pub fn read(mut r: impl Read) -> io::Result<(Session, bool)> {
         return Err(bad("not a csrs-server recording"));
     }
     let u32_at = |b: &[u8], at: usize| b.get(at..at + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap()));
-    if u32_at(&b, 8) != Some(VERSION) {
-        return Err(bad("recording version is not 1"));
+    if !matches!(u32_at(&b, 8), Some(1 | VERSION)) {
+        return Err(bad("recording version is not 1 or 2"));
     }
     let hl = u32_at(&b, 12).unwrap() as usize;
     let header = String::from_utf8(b.get(16..16 + hl).ok_or_else(|| bad("header cut short"))?.to_vec()).map_err(|_| bad("header not UTF-8"))?;
@@ -223,6 +233,10 @@ pub fn read(mut r: impl Read) -> io::Result<(Session, bool)> {
                 let n = u32_at(&b, at + 9)? as usize;
                 let note = String::from_utf8_lossy(b.get(at + 13..at + 13 + n)?).into_owned();
                 Some((Event::Mark { time, note }, at + 13 + n))
+            }),
+            6 => u32_at(&b, at + 1).and_then(|n| {
+                let n = n as usize;
+                Some((Event::Command(String::from_utf8_lossy(b.get(at + 5..at + 5 + n)?).into_owned()), at + 5 + n))
             }),
             _ => return Err(bad(&format!("unknown event tag {tag} at byte {at}"))),
         };
@@ -256,6 +270,7 @@ mod tests {
         r.end_step().unwrap();
         r.end_step().unwrap(); // the step did nothing: no event
         r.mark(2.0, "rubber-banding").unwrap();
+        r.command("bot_add_t").unwrap();
         r.flush().unwrap();
         drop(r);
         let bytes = std::fs::read(&path).unwrap();
@@ -273,11 +288,12 @@ mod tests {
                 Event::Recv(p, b"\xff\xff\xff\xffgetchallenge".to_vec()),
                 Event::Sent { count: 2, digest: d.hash },
                 Event::Mark { time: 2.0, note: "rubber-banding".into() },
+                Event::Command("bot_add_t".into()),
             ]
         );
         let (s, cut) = read(&bytes[..bytes.len() - 3]).unwrap();
         assert!(cut);
-        assert_eq!(s.events.len(), 4);
+        assert_eq!(s.events.len(), 5);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

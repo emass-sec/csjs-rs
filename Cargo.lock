@@ -155,6 +155,7 @@ dependencies = [
  "csrs-game-synth",
  "csrs-gamedll",
  "csrs-host",
+ "csrs-math",
  "csrs-msg",
  "csrs-pmove",
  "csrs-pmove-world",

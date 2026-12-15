@@ -67,7 +67,9 @@ def main():
     print("## Anomalies")
     stops = [l for l in log if "stopping" in l]
     panics = [l for l in log if "panicked" in l]
-    errors = [l for l in log if l.startswith("engine:") and ("rror" in l or "refus" in l)]
+    # "rror" also matches the team name TERRORIST in the game's log lines (S4 task 9, a bot session's two
+    # Terrorists_Win lines): an error is the word, case kept as the engine writes it ("Error", "error").
+    errors = [l for l in log if l.startswith("engine:") and (re.search(r"\b[Ee]rror\b", l) or "refus" in l)]
     unknown = [l for l in log if l.startswith("console: unknown command")]
     print(f"- fail-stops: {len(stops)}" + "".join(f"\n    {l[:200]}" for l in stops[:5]))
     print(f"- panics: {len(panics)}" + "".join(f"\n    {l[:200]}" for l in panics[:5]))

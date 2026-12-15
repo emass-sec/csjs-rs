@@ -1,10 +1,29 @@
 # STATUS (resume point)
 
-Updated: 2026-12-15, session 31 (**S4's technical exit criteria provisionally accepted (D32); S4 stays open until
-the independent completion review is finished; S5 not begun**).
+Updated: 2026-12-15, session 32 (**S4 task 9 done (D33); the updated exit-criteria report, `docs/s4-exit-report.md`,
+is ready for the independent review; S4 open; S5 not begun**).
 **S4 open (D20, D21, D23, D26-D32): waiting for the independent completion review and the final PT phase 2 session.**
 Work on branch `s4/task-6e` (from `stage/s4` at `8e498f8`; **not integrated into `stage/s4`, by D32**). Nothing pushed;
 nothing of the Rust server deployed.
+
+Session 32, after D33 (`docs/s4-results.md`, task 9; `docs/s4-exit-report.md`):
+- **Resources** (9-1): Condition Zero is not installed in either Steam library. The files come from the pinned upstream
+  archives, and all 610 match the pinned hashes. They are kept in private profile folders and are not in Git.
+  Navigation meshes were generated on the reference server and pinned (`refs/upstream/nav-meshes.tsv`). The upstream
+  loader fix is pinned in `regamedll-extra.lock`; its patch is kept privately.
+- **zBot and the improved hostages against C** (9-2, 9-3): four C sessions (`dust2-1`, `dust2-2`, `office-hostages-1`,
+  `office-bots-1`). Each is replayed call for call, with every fact both logs record compared, and all four are equal.
+  The sessions include navigation, purchases, combat, radio, bomb plants and defusals, and hostages rescued by bots.
+  Fixed on the way: the usercmd's padding bytes; dropping fake clients at deactivation; the find services starting at
+  slot 1, with the sphere search requiring spawned clients; `server.cfg` and the per-map configuration files run from
+  the engine's command buffer (9-4).
+- **Players against bots over the network** (9-7): headless players and two bots on the Rust server. The bots killed,
+  planted and won rounds. The replay has 0 differing steps. **The browser session was refused twice by the host
+  memory guard; the guard was not overridden.** The command is in the exit report.
+- **The profile manifest** (9-6): built, staged with shared objects, and served locally. **Nothing uploaded.**
+- **Waiting on you:** the independent review of `docs/s4-exit-report.md`; approval of any R2 upload of the bot and
+  hostage files; the browser session with bots when the host has the memory; the manual PT phase 2 session (now
+  possible with bots: the exit report, section 6).
 
 Session 31, after D32 (`docs/s4-results.md` 6e-13 to 6e-15):
 - **Radio-fix manifest on R2** (6e-13): `m/20261215T052114Z.json` and the pointer uploaded (no new objects: all 4,887
