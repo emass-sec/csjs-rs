@@ -19,7 +19,8 @@ learning as they go, part-time, in focused working days.
 This is stage A0 and it does not depend on any Rust server work.
 
 **Non-goals.**
-- No bots. No `.amxx` plugin compatibility unless stage 7 decides otherwise. No native Steam client support (UDP is optional).
+- No bots *(superseded by D32, 2026-12-15: ReGameDLL's own bots become S4 task 9; native Rust bots, navigation,
+  chatter and the Condition Zero hostage AI join S5; `docs/zbot-audit.md`)*. No `.amxx` plugin compatibility unless stage 7 decides otherwise. No native Steam client support (UDP is optional).
 - No changes to the browser client's engine or protocol: the **unmodified client is the oracle** for every server stage.
 - **No Rust client rewrite (D17, 2026-12-08).** The original browser client (Xash3D FWGS + cs16-client, built with Emscripten) is the
   compatibility target. Client-side Rust work is limited to test tooling (for example replaying the client's own movement code).
@@ -662,6 +663,20 @@ Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 censu
      the controls detected, no other correction.)*
 8. Coverage table, results doc, closing replay. *(Coverage table: `docs/s4-coverage.md`, generated, 6e-8. Results:
    `docs/s4-results.md`. Closing replay: `scripts/s4-replay.sh`, all steps passed, 6e-12.)*
+9. *(Added by D32, 2026-12-15.)* **ReGameDLL bot compatibility** (`docs/zbot-audit.md` section 9). `BUILD_BOTS=OFF`
+   turns off YaPB only. The reference `cs_server.so` contains zBot, and bots are allowed once a `game_init.cfg` sets
+   `bot_enable 1` (`configs/zbot/`, checked on the reference). Steps:
+   - Data: your decision on the source of the Condition Zero files (audit section 7). Then the private intake against
+     the pins (`refs/upstream/`), and navigation meshes generated on the C reference and pinned.
+   - The C reference's call log with bots.
+   - The engine: `game_init.cfg` run at the game's `exec`; slots 103 `CreateFakeClient`, 104 `RunPlayerMove` (nested in
+     `StartFrame`) and 146 `GetFileSize`.
+   - Tests: bots in process, world queries and random draws bit for bit against C, and the improved hostages on
+     `cs_office` (`configs/hostage-ai/`).
+   - A browser session with bots and their chatter, through a local profile manifest (audit section 8.3). Nothing goes
+     to R2 before your review.
+   - *Done when:* no fail-stop on the bot paths, the call log's shape is C's, and a manual session with bots passes the
+     PT phase 2 report. It does not change S4's other exit criteria.
 
 **Exit criteria**
 - The Rust engine (32-bit build) loads the unmodified `cs_server.so`; map CRC accepted by the client.
@@ -738,7 +753,8 @@ and one recorded session replays to the same server output.
 *Progress (2026-12-14, `docs/s4-results.md` 6e-9):* the tooling exists (`csrs-server --record/--replay/--metrics/--console`,
 `scripts/play-console.sh`, `play-mark.sh` into the server's console, `play-replay.sh`, `play-report.py`); a session with two
 probes (full rounds) produced the report and replayed to the same output (`e2e/s4/replay.sh`). Left: the round with you
-playing.
+playing. *(2026-12-15, D32: the session is prepared, `docs/playtest-pt2.md`: radio, blood, a full round with you and
+`scripts/play-probe.sh` as the second player, the recording replayed; 6e-15.)*
 
 **Afterwards (S5, S6).** Each ported feature is played this way before its stage closes; recordings that show a bug
 become regression tests; S6 adds the wasm-hosted server to the same workflow. S4-CF (branch `exp/s4-cf`, decision
@@ -893,6 +909,15 @@ with one trivial entity (a pure-Rust `info_target`-class entity) before porting 
 **Feature order [proposal, dependency order]:** player and team handling, spawns -> money and the buy menu -> weapon data, damage and spread
 -> round timer and win conditions -> bomb plant/defuse -> hostages -> map entities (doors, buttons, triggers) -> extras.
 
+*Added by D32 (2026-12-15), after S4 task 9 (`docs/zbot-audit.md` section 9):* **native Rust bot AI** (the `CCSBot`
+state machine, profiles, difficulty, buying, combat); **navigation** (the mesh, with upstream's hardened loader
+`2b31a76` and a fuzz target; path finding; mesh generation compared file for file with the reference's); **bot
+chatter** (the phrase database, places, radio events; the voice set delivered as audit section 8.3 decides); and the
+**Condition Zero hostage AI** (`CHostageImprov`, its states and local navigation). Each goes through the per-feature
+loop below, against ReGameDLL running the `configs/zbot` and `configs/hostage-ai` profiles. About 39,600 lines of C++ (`wc -l`
+of `dlls/bot`, `game_shared/bot`, `dlls/hostage`). The chatter's shuffle draws from libc `rand()`, so it is compared
+by behaviour unless the draw order is reproduced.
+
 **Per-feature loop**
 1. A scripted two-client scenario for the feature, run on pure ReGameDLL with the S0.5 spy: golden message stream.
 2. Port the feature to Rust behind the trait; run the same scenario; compare streams.
@@ -1029,3 +1054,4 @@ Update it at every stop. A session that crashes must be resumable from this file
 | D29 | The re-encode explanation, events and room types (**decided 2026-12-13, owner**) | (1) The frame re-encoding explanation and the demonstrated semantic parity are accepted; the raw frame diagnostics and discrepancy tools are kept. (2) The two unexplained client-command cases are a nonblocking investigation (the client's raw wasm view angles if practical); gameplay work does not wait on redundant fields that decode identically. (3) `pfnPlaybackEvent` and `svc_roomtype` are implemented as the C engine behaves, with event precaching, parameters, flags, recipients, transmission and browser-side effects checked against C. (4) Integration reruns cover round expiry and normal completion, restarts and respawns, consecutive rounds, events and room acoustics, and prediction and snapshot consistency across round transitions. (5) The long-session headless browser degradation is measured (process memory, container limits, OOM events, wasm memory, frame rate, server tick timing) and compared with C before any attribution. (6) The 8 GB host safeguard and all verification assertions stay. Local commits only; stop at the M2 review. | 6c part 5 (`docs/s4-results.md` 6c-17) |
 | D30 | M2 complete; M3 begins (**decided 2026-12-13, owner**) | (1) M2 is complete at `5a50f66`. (2) The `kill` client command stays. (3) The event, round lifecycle, prediction, networking and safety results of 6c part 5 are accepted; the diagnostic tools and the harness safeguards stay. (4) The Chromium memory investigation is deferred: the findings stay documented, routine short headless sessions use 4000 MB, 8000 MB stays an optional experimental setting; reopened if normal hardware-accelerated browser play degrades the same way or the issue prevents meaningful testing. (5) The spawn command encoding case and the small Valgrind retained-allocation variation stay documented as nonblocking. (6) Task 6c is integrated into `stage/s4` (fast-forward, `5a50f66`). (7) M3 next: `pfnTraceTexture`, weapon firing, combat, damage, hit registration, weapon prediction and multiplayer play, with strict C-reference parity, native Rust architecture, the FFI safety invariants and fail-stop on unsupported engine functions; prepare for interactive manual playtesting with live diagnostics once combat works. Local commits only; stop at the M3 review checkpoint. | M3 (`docs/s4-results.md` 6d) |
 | D31 | M3 complete; the remaining S4 work (**decided 2026-12-14, owner**) | (1) M3 is complete at `8e498f8` after the third manual playtest: over 20 minutes and five round transitions with no stop, no disconnection, responsive movement and no noticeable prediction corrections; the restored buy-menu art and menu sounds, knife swings at empty space, HE, flashbang and smoke grenades, the bomb's plant and explosion, and positional audio confirmed. The crates' restoration and defusing with and without a kit were not tested by hand. (2) Radio voices cut short: investigated against the C server (channel, encoding, interruptions, duplicates, assets); nonblocking for M3, an outstanding S4 compatibility issue. (3) Uploading the updated asset manifest and its required assets to the existing private R2 bucket is approved, with integrity and completeness verified and the previous manifest kept for rollback; this does not extend to deploying the Rust server or making the repository public. (4) The M3 work is integrated into `stage/s4`, ancestry verified and commits preserved. (5) The remaining S4 requirements of this plan follow; same model; stop at the S4 completion review before S5. | M3, S4 (`docs/s4-results.md` 6e) |
+| D32 | S4 provisionally accepted; bots; the final playtest (**decided 2026-12-15, owner**) | (1) The reported S4 technical exit criteria are provisionally accepted. S4 is not formally closed, and S5 does not begin, until the independent completion review is finished. (2) Uploading the radio-fix manifest `m/20261215T052114Z.json` and its required authorized assets to the existing private R2 bucket is approved, with checksums, availability and rollback verified, and the previous manifest and pointer kept (done, `docs/s4-results.md` 6e-13). (3) The final PT phase 2 manual playtest is prepared, including radio playback, blood effects and session recording (`docs/playtest-pt2.md`). (4) `s4/task-6e` is not integrated into `stage/s4` yet. (5) An audit of the bundled ReGameDLL's zBot, navigation, bot chatter and Condition Zero hostage AI against upstream, and of upstream's `bot_profiles.zip` and `host_improv.zip` against the private assets, with an integration plan that separates server-only from browser resources and uses optional staged delivery (`docs/zbot-audit.md`). The original CSJS reference configuration is preserved, with separate configurations for testing zBot and the improved hostage AI (`configs/`). ReGameDLL bot compatibility joins the remaining S4 work (task 9). Native Rust bot AI, navigation, chatter and the improved hostage AI join the S5 roadmap. Upstream versions and archive checksums are pinned (`refs/upstream/`). No additional resources go to R2 until reviewed and approved. (6) The current commits, reference captures, verification tools and test results are preserved; no pushes, no server deployments. | S4, S5, PT, A0 |
