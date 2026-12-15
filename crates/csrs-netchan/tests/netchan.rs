@@ -469,3 +469,25 @@ fn split_datagrams_reassemble_in_any_order_and_restart_on_a_new_sequence() {
     bad[8..10].copy_from_slice(&[3, 3]);
     assert_eq!(r.push(&bad, 1400), Err(SplitError::Malformed { number: 3, count: 3 }));
 }
+
+/// `Netchan_Clear` at a level change: the reliable message in flight and the fragment queues are dropped, the
+/// sequences kept, and the channel goes on carrying new reliable data (S4 6e, map changes with clients).
+#[test]
+fn clear_drops_what_is_in_flight_and_keeps_the_sequences() {
+    let (mut s, mut c) = pair(Some(COOKIE));
+    s.message().write_string(b"lost at the change");
+    let _ = s.transmit(&[], 0, SIZES).unwrap(); // in flight, never acknowledged
+    let mut big = BitWriter::new(2000);
+    big.write_bytes(&[7u8; 1000]);
+    s.create_fragments(&big, 200);
+    assert!(s.reliable_pending());
+    let seq = s.outgoing_sequence;
+    s.clear();
+    assert!(!s.reliable_pending(), "nothing reliable left");
+    assert_eq!(s.outgoing_sequence, seq, "sequences kept");
+    s.message().write_string(b"after");
+    let d = s.transmit(&[], 0, SIZES).unwrap();
+    let h = packet::parse_header(&d, Layout { cookie: true, qport: false });
+    assert!(h.reliable() && !h.has_fragments());
+    assert_eq!(message_bytes(&c.process(&d).unwrap()), b"after\0");
+}

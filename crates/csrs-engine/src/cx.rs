@@ -731,6 +731,15 @@ impl<S: EntityStore> Context for Cx<'_, S> {
     fn load_file(&mut self, path: &str) -> Option<Vec<u8>> {
         self.e.resources.load(path)
     }
+
+    fn change_level(&mut self, level: &str, landmark: &str) {
+        self.e.game_change_level(level, landmark);
+    }
+
+    fn is_map_valid(&mut self, name: &str) -> bool {
+        // `pfnIsMapValid` (`sv_game.c:3720-3727`): `MAP_IS_EXIST` alone.
+        self.e.map_flags(name).exists
+    }
 }
 
 /// `SV_SetMinMaxSize` (`sv_game.c:165-184`): backwards bounds are refused (and the entity only relinked).

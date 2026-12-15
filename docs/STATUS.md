@@ -1,7 +1,8 @@
 # STATUS (resume point)
 
 Updated: 2026-12-14, session 31 (**M3 complete at `8e498f8` (D31), integrated into `stage/s4`; the staged manifest
-is on R2; the radio investigated; the remaining S4 work in progress on `s4/task-6e`**).
+is on R2; the radio investigated; defusing and level changes covered; the remaining S4 work in progress on
+`s4/task-6e`**).
 **S4 in progress (D20, D21, D23, D26-D31).** Work on branch `s4/task-6e` (from `stage/s4` at `8e498f8`). Nothing
 pushed; nothing of the Rust server deployed.
 
@@ -15,6 +16,13 @@ Session 31 (your M3 acceptance, D31; `docs/s4-results.md` 6e):
   same sounds and channels). Measured in a headless browser's audio output: delivered radio clips play whole on both
   servers; 36 of the 42 radio files were not in the delivered sets, so most calls were silent on both. Fixed by a rule
   (`cstrike/sound/radio/*.wav`); staged locally as `m/20261215T052114Z.json`. A cut-short voice was not reproduced.
+- **Defusing** (6e-4): `tests/objectives.rs` has a fourth round, a defusal without a kit (10 s) after one with a kit
+  (5 s); both fills pass.
+- **Level changes with players** (6e-5): `ChangeLevel`, `IsMapValid`, `Info_RemoveKey`, `Cvar_DirectSet`; the queued
+  change, the `reconnect` twice, `Netchan_Clear`. In process (`tests/map_change.rs`: the time limit, a map cycle, both
+  clients on the next map) and over the network against C (`stufftext.sh mapchange`: the same cycle, the same
+  stufftexts and sign-on messages). Found on the way: eight engine variables the game reads by name were unregistered
+  (`mapcyclefile`, `motdfile`, `violence_*` among them: hits drew no blood), and the map's `cd loop` was never sent.
 
 Session 30 (your second playtest report; `docs/s4-results.md` 6d-21 to 6d-27):
 - **The stop** (6d-21): all three sessions ended at `pfnTraceHull`, exit 134, 10 to 20 s after spawning (session 3

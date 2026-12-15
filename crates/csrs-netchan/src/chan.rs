@@ -207,6 +207,32 @@ impl Netchan {
         &mut self.message
     }
 
+    /// `Netchan_Clear` (`net_chan.c:385-436`), which the server runs on every connected client at a level change
+    /// (`SV_ActivateServer`, `sv_init.c:630-640`): the reliable message in flight is forgotten, every fragment queue
+    /// (waiting, outgoing and incoming) emptied and each stream's fragment state reset. The sequence numbers and the
+    /// unsent reliable buffer ([`Netchan::message`]) are kept, as in C. `cleartime` and the flow statistics live with
+    /// the caller here.
+    pub fn clear(&mut self) {
+        for i in 0..MAX_STREAMS {
+            self.waitlist[i].clear();
+            self.fragbufs[i].clear();
+            self.incoming[i].clear();
+            self.reliable_fragid[i] = 0;
+            self.reliable_fragment[i] = false;
+            self.fragbufcount[i] = 0;
+            self.frag_startpos[i] = 0;
+            self.frag_length[i] = 0;
+            self.incoming_ready[i] = false;
+        }
+        self.reliable_length = 0;
+    }
+
+    /// Whether anything reliable is queued or in flight (unsent bits, a reliable message awaiting its ack, or
+    /// fragments).
+    pub fn reliable_pending(&self) -> bool {
+        self.message.pos() > 0 || self.reliable_length > 0 || (0..MAX_STREAMS).any(|i| !self.waitlist[i].is_empty() || !self.fragbufs[i].is_empty())
+    }
+
     fn layout_in(&self) -> Layout {
         Layout { cookie: self.config.use_cookie, qport: self.config.sock == Sock::Server }
     }

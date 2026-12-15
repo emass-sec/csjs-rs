@@ -59,6 +59,12 @@ pub trait Game<C: Context> {
         Ok(())
     }
     fn client_put_in_server(&mut self, _cx: &mut C, _c: ClientId) {}
+    /// `globals->cdAudioTrack`, read and cleared at each client's `SV_PutClientInServer` (`sv_client.c:1366-1371`): the
+    /// track the map's `worldspawn` names (its `sounds` key, ReGameDLL `world.cpp:463`), sent to the first client that
+    /// spawns after the map loads as `cd loop`. 0: none.
+    fn take_cd_audio_track(&mut self) -> i32 {
+        0
+    }
     /// `InconsistentFile`: a client's copy of a forced file differs. `Some(message)` drops the client (the message,
     /// when not empty, is printed to it first); `None` lets it stay. The default is the HLSDK game's: drop, naming
     /// the file (recalled from the HLSDK `client.cpp`, which also checks `mp_consistency` first).

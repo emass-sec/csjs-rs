@@ -25,7 +25,9 @@
 #      leaves the buy zone and dies, and the game's `slot10` commands reach it (tests/playtest.rs, S4 M3), the same;
 #   9. the bomb planted, exploding and defused, and the three grenades (tests/objectives.rs, S4 M3), the same;
 #  10. the second manual playtest's stop: knife swings at the air (pfnTraceHull), a knife hit, swings after a plant,
-#      and the explosion breaking the site's crates, restored the next round (tests/melee.rs, S4 M3), the same.
+#      and the explosion breaking the site's crates, restored the next round (tests/melee.rs, S4 M3), the same;
+#  11. a level change the game asks for with two clients playing: the time limit, the map cycle, the reconnect, both
+#      clients playing on the next map (tests/map_change.rs, S4 6e), the same.
 # Writes target/gamedll-m1/ (the logs, the coverage, field and fact tables).
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -76,5 +78,7 @@ for p in 255 1; do
   RUN_LIB="$SSE2" run "$p" --test objectives
   echo "== knife swings at the air and after a plant; the bomb breaks and the round restores crates (S4 M3), MALLOC_PERTURB_=$p"
   RUN_LIB="$SSE2" run "$p" --test melee
+  echo "== the game ends the map by time; both clients reconnect to the next map (S4 6e), MALLOC_PERTURB_=$p"
+  RUN_LIB="$SSE2" run "$p" --test map_change
 done
 echo "gamedll-m1: all passed"

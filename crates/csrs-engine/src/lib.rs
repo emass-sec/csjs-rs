@@ -261,6 +261,12 @@ pub struct Engine<S: EntityStore> {
     pub(crate) challenge_salt: [i32; 16],
     /// `svs.spawncount`, incremented at each map load.
     pub(crate) spawncount: i32,
+    /// `pfnChangeLevel`'s `static uint last_spawncount` (`sv_game.c:1356-1366`): one level change asked by the game per
+    /// map load.
+    pub(crate) last_change_spawncount: i32,
+    /// The level change queued for the next host frame (`COM_ChangeLevel` → `STATE_CHANGELEVEL`,
+    /// `common/host_state.c:109-133`, run by `COM_Frame` before that frame, `:196-199`).
+    pub(crate) pending_level: Option<String>,
     /// The map's CRC as clients check it (`csrs_signon::map_crc`).
     pub(crate) map_crc: u32,
     /// `SV_CheckCmdTimes`'s `static double lastreset`.
@@ -362,6 +368,26 @@ impl<S: EntityStore> core::fmt::Debug for Engine<S> {
 /// `host.player_mins`/`player_maxs` before the game's `GetHullBounds`: [`csrs_game::DEFAULT_PLAYER_HULLS`].
 const DEFAULT_HULLS: PlayerHulls = PlayerHulls { mins: csrs_game::DEFAULT_PLAYER_HULLS.0, maxs: csrs_game::DEFAULT_PLAYER_HULLS.1 };
 
+/// What `SV_MapIsValid` reports for a map name ([`Engine::map_flags`]): `MAP_IS_EXIST`, `MAP_INVALID_VERSION`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MapFlags {
+    pub exists: bool,
+    pub invalid_version: bool,
+}
+
+/// The part of `Mod_TestBmodelLumps` (`mod_bmodel.c`) that needs only the header: version 29 or 30 (`Q1BSP_VERSION`,
+/// `HLBSP_VERSION`) and the fifteen lumps inside the file.
+fn bsp_header_ok(bsp: &[u8]) -> bool {
+    let word = |k: usize| bsp.get(k..k + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    if !matches!(word(0), Some(29 | 30)) {
+        return false;
+    }
+    (0..15).all(|l| match (word(4 + l * 8), word(8 + l * 8)) {
+        (Some(ofs), Some(len)) => (ofs as usize).checked_add(len as usize).is_some_and(|end| end <= bsp.len()),
+        _ => false,
+    })
+}
+
 /// Why a map could not be loaded.
 #[derive(Debug)]
 pub enum LoadError {
@@ -413,6 +439,8 @@ impl<S: EntityStore> Engine<S> {
             realtime: 0.0,
             challenge_salt: [0; 16],
             spawncount: 0,
+            last_change_spawncount: 0,
+            pending_level: None,
             map_crc: 0,
             cmd_times_reset: 0.0,
             paused: false,
@@ -1074,6 +1102,108 @@ impl<S: EntityStore> Engine<S> {
         self.load(game, name, bsp, true)
     }
 
+    /// `SV_MapIsValid` (`sv_game.c:893-944`) without a landmark, through `SV_ReadEntityScript` (`:826-858`): whether
+    /// `maps/<name>.bsp` opens, and whether its header fails the engine's lump test (`Mod_TestBmodelLumps`).
+    /// The lump test is reduced to the version and the lumps lying inside the file [inferred to agree on the
+    /// game's maps; a damaged lump that passes this test fails at the load].
+    pub fn map_flags(&self, name: &str) -> MapFlags {
+        let Some(bsp) = self.resources.load(&format!("maps/{name}.bsp")) else { return MapFlags::default() };
+        MapFlags { exists: true, invalid_version: !bsp_header_ok(&bsp) }
+    }
+
+    /// `pfnChangeLevel` (`sv_game.c:1354-1384`): nothing for an empty name or an inactive server, and only one level
+    /// change per map load (`last_spawncount`); then [`Engine::queue_change_level`]. The landmark is kept only for
+    /// that call's checks: multiplayer never does a smooth transition.
+    pub fn game_change_level(&mut self, level: &str, landmark: &str) {
+        if level.is_empty() || self.state != State::Active {
+            return;
+        }
+        if self.spawncount == self.last_change_spawncount {
+            return;
+        }
+        self.last_change_spawncount = self.spawncount;
+        self.queue_change_level(level, landmark);
+    }
+
+    /// `SV_QueueChangeLevel` (`sv_game.c:707-768`), also the `changelevel` console command's (`sv_cmds.c:532-542`):
+    /// the extension stripped; an invalid or missing map refused with C's console message; a landmark only in single
+    /// player (a smooth transition: not supported here, refused with a message); `sv_validate_changelevel` is 0 (its
+    /// default), so no frame-count check; then `SV_SkipUpdates` and the change queued for the next host frame,
+    /// unless one is queued already (`COM_ChangeLevel`).
+    pub fn queue_change_level(&mut self, level: &str, landmark: &str) {
+        let name = level.rsplit_once('.').filter(|(_, ext)| !ext.contains('/')).map_or(level, |(stem, _)| stem).to_owned();
+        let flags = self.map_flags(&name);
+        if flags.invalid_version {
+            self.messages.push(format!("Error: changelevel: {name} is invalid or not supported"));
+            return;
+        }
+        if !flags.exists {
+            self.messages.push(format!("Error: changelevel: map {name} doesn't exist"));
+            return;
+        }
+        if !landmark.is_empty() && self.settings.max_clients <= 1 {
+            self.messages.push(format!("changelevel: a smooth transition to {name} (landmark {landmark}) is not supported"));
+            return;
+        }
+        // `SV_SkipUpdates`: the spawned, real clients get no message this frame.
+        for cl in &mut self.clients {
+            if cl.net.state == msg::NetState::Spawned && !cl.fake {
+                cl.net.skip_message = true;
+            }
+        }
+        if self.pending_level.is_none() {
+            self.pending_level = Some(name);
+        }
+    }
+
+    /// The queued level change, taken by the host loop at the start of the next host frame.
+    pub fn take_pending_level(&mut self) -> Option<String> {
+        self.pending_level.take()
+    }
+
+    /// The level change the host loop took: `SV_ChangeLevel` (`sv_save.c:2036-2104`) for multiplayer.
+    /// [`Engine::inactivate_clients`] first (the transport sends the reconnect message after it, `SV_FinalMessage`),
+    /// then the new map from the game data through [`Engine::change_level`].
+    pub fn run_level_change<G>(&mut self, game: &mut G, name: &str) -> Result<(), LoadError>
+    where
+        G: for<'a> Game<Cx<'a, S>>,
+    {
+        let Some(bsp) = self.resources.load(&format!("maps/{name}.bsp")) else {
+            self.messages.push(format!("Error: changelevel: map {name} doesn't exist"));
+            return Err(LoadError::NotRunning);
+        };
+        self.change_level(game, name, &bsp)
+    }
+
+    /// `SV_InactivateClients` (`sv_frame.c:929-960`): fake clients dropped; every other client from spawning up back
+    /// to connected with its connect timer bumped, its customizations and physics info cleared, and (multiplayer
+    /// level changes never carry messages over, `globals->changelevel` false) its reliable and unreliable buffers
+    /// emptied. The transport resets its own slots the same way.
+    pub fn inactivate_clients(&mut self) {
+        if self.state == State::Dead {
+            return;
+        }
+        let realtime = self.realtime;
+        for ci in 0..self.clients.len() {
+            let cl = &mut self.clients[ci];
+            if cl.fake && cl.active {
+                // C drops a bot here (`SV_DropClient`); dropping a fake client is not written yet (`bot.rs`).
+                self.messages.push(format!("Error: inactivate: fake client {} not dropped (unsupported)", cl.name));
+                continue;
+            }
+            if matches!(cl.net.state, msg::NetState::Free | msg::NetState::Zombie) {
+                continue;
+            }
+            if cl.net.state == msg::NetState::Spawned {
+                cl.net.state = msg::NetState::Connected;
+                cl.net.connection_started = realtime;
+            }
+            cl.physinfo.clear();
+            cl.net.reliable.clear();
+            cl.net.datagram.clear();
+        }
+    }
+
     fn load<G>(&mut self, game: &mut G, name: &str, bsp: &[u8], level_change: bool) -> Result<(), LoadError>
     where
         G: for<'a> Game<Cx<'a, S>>,
@@ -1493,13 +1623,14 @@ impl<S: EntityStore> Engine<S> {
     }
 
     /// `SV_PutClientInServer` (`sv_client.c:1340-1385`), at `spawn`: the edict cleared again, the client's clocks
-    /// reset, then `ClientPutInServer`.
-    pub fn put_in_server<G>(&mut self, game: &mut G, c: ClientId)
+    /// reset, then `ClientPutInServer`. Answers the game's `cdAudioTrack`, which this clears (0: none; the transport
+    /// sends it, [`Engine::net_spawn`]).
+    pub fn put_in_server<G>(&mut self, game: &mut G, c: ClientId) -> i32
     where
         G: for<'a> Game<Cx<'a, S>>,
     {
         let i = c.entity_index() as usize;
-        let Some(cl) = self.clients.get_mut(usize::from(c.0)) else { return };
+        let Some(cl) = self.clients.get_mut(usize::from(c.0)) else { return 0 };
         cl.active = true;
         cl.timebase = self.time;
         cl.cmd_clock = client::CmdClock { connecttime: self.realtime, ..client::CmdClock::default() };
@@ -1513,12 +1644,14 @@ impl<S: EntityStore> Engine<S> {
         r.set_colormap(i as i32);
         self.globals_time = self.time;
         self.event(game, "dll.ClientPutInServer", Some(i), |g, cx| g.client_put_in_server(cx, c));
+        let track = game.take_cd_audio_track();
         // `pViewEntity = NULL`, then the userinfo and the movevars go out again at the next frame (they may have
         // changed while the client connected).
         let n = &mut self.clients[usize::from(c.0)].net;
         n.view_entity = None;
         n.resend_userinfo = true;
         n.resend_movevars = true;
+        track
     }
 
     /// `SV_Begin_f` (`sv_client.c:2175-2193`): the command clock starts at host time, and this fork runs

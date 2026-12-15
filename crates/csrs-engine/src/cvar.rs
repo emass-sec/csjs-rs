@@ -94,6 +94,19 @@ const ENGINE_CVARS: &[(&str, &str, i32)] = &[
     ("sv_userinfo_penalty_time", "0.3", FCVAR_ARCHIVE),
     ("sv_userinfo_penalty_multiplier", "2", FCVAR_ARCHIVE),
     ("sv_userinfo_penalty_attempts", "4", FCVAR_ARCHIVE),
+    // Read by name by a hosted game library (ReGameDLL; S4 task 6e found them unregistered, so they read as 0 or
+    // ""): the map cycle and message-of-the-day files (`sv_main.c:71-72`; `multiplay_gamerules.cpp:4936`, `:5055`),
+    // the listen-server config (`sv_main.c:950`; `:501`), the suit volume (`sv_main.c:944`; `sound.cpp:1412`), and
+    // whether blood and gibs show (`sv_main.c:120-123`; `UTIL_ShouldShowBlood`, `util.cpp:1013-1029`;
+    // `basemonster.cpp:14-27`, `:286-291`; `effects.cpp:1439`).
+    ("mapcyclefile", "mapcycle.txt", 0),
+    ("motdfile", "motd.txt", 0),
+    ("lservercfgfile", "listenserver.cfg", 0),
+    ("suitvolume", "0.25", FCVAR_ARCHIVE),
+    ("violence_hblood", "1", 0),
+    ("violence_ablood", "1", 0),
+    ("violence_hgibs", "1", 0),
+    ("violence_agibs", "1", 0),
 ];
 
 /// The registry.

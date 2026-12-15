@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! S4 M3 coverage beyond the duel: the bomb and the grenades, with ReGameDLL hosted by the Rust engine and two of S3's
-//! headless clients, a terrorist ("bomber") and a counter-terrorist ("defuser"), on de_dust2. Three rounds:
+//! headless clients, a terrorist ("bomber") and a counter-terrorist ("defuser"), on de_dust2. Four rounds:
 //! 1. the terrorist, placed in a bomb site (an operator's `setpos`, [`Engine::place_entity`]) with the C4 the game
 //!    gave it, plants it (`CC4::PrimaryAttack`, three seconds of attack) and the bomb explodes (`#Target_Bombed`);
 //! 2. it plants again, and the counter-terrorist, with the defuse kit it bought, is placed beside the bomb and
 //!    defuses it (`+use` at the bomb: `CGrenade::DefuseBombStart`, five seconds with a kit; `#Bomb_Defused`);
 //! 3. the counter-terrorist throws a high-explosive grenade, a flashbang and a smoke grenade at the terrorist, placed
 //!    in front of it: the explosion damages it (the game logs the hit `with "grenade"`), the flash blinds it
-//!    (`ScreenFade`), the smoke grenade bursts (`events/createsmoke.sc`).
+//!    (`ScreenFade`), the smoke grenade bursts (`events/createsmoke.sc`);
+//! 4. the counter-terrorist dies (`kill`, which drops its kit), and in the next round defuses a third bomb without a
+//!    kit (ten seconds; `mp_c4timer` raised to 25 for it; `Begin_Bomb_Defuse_Without_Kit`). Added after the third
+//!    manual playtest, which did not try defusing (`docs/s4-results.md` 6e-4).
 //!
 //! The checks: each step's game log line and round end; the adapter refused and lacked nothing (no unsupported
 //! engine slot: a fail-stop would end the session as in the first manual playtest); no failed world query. Its first
@@ -69,10 +72,13 @@ enum Step {
     Plant(u8),
     /// Round 1: until the bomb explodes and the next round respawns both.
     Explode,
-    /// Round 2: the defuser placed beside the bomb, `+use` held until it is defused and the next round respawns both.
-    Defuse,
+    /// Round 2 (with the kit) and 4 (without): the defuser placed beside the bomb, `+use` held until it is defused
+    /// and the next round respawns both.
+    Defuse(bool),
     /// Round 3: the grenades, one at a time.
     Grenades,
+    /// The end of round 3: the counter-terrorist dies, losing its kit, and the next round respawns both.
+    KitLoss,
     Done,
 }
 
@@ -152,7 +158,7 @@ fn the_bomb_is_planted_explodes_and_is_defused_and_the_grenades_go_off() {
     let (mut ct_seen, mut icons) = (0usize, Vec::<(u32, String)>::new());
     // The frames the terrorist read a ScreenFade in.
     let (mut t_seen, mut fade_frames) = (0usize, Vec::<u32>::new());
-    for frame in 0..30_000u32 {
+    for frame in 0..45_000u32 {
         for (k, p) in probes.iter_mut().enumerate() {
             if p.active() && !joined[k] {
                 p.queue_command(if k == 0 { "jointeam 1" } else { "jointeam 2" });
@@ -190,7 +196,7 @@ fn the_bomb_is_planted_explodes_and_is_defused_and_the_grenades_go_off() {
                 }
                 if logged(&log, mark, "Planted_The_Bomb") {
                     reached.push((step, frame));
-                    step = if n == 1 { Step::Explode } else { Step::Defuse };
+                    step = match n { 1 => Step::Explode, 2 => Step::Defuse(true), _ => Step::Defuse(false) };
                     mark = frame;
                 } else if t > 1200 {
                     break;
@@ -208,13 +214,13 @@ fn the_bomb_is_planted_explodes_and_is_defused_and_the_grenades_go_off() {
                     break;
                 }
             }
-            Step::Defuse => {
+            Step::Defuse(kit) => {
                 let t = frame - mark;
                 if t == 20 {
                     let b = bomb(&e).expect("the planted bomb");
                     assert!(e.place_entity(defuser, [b[0] + 40.0, b[1], b[2] + 37.0]));
                 }
-                if t > 60 && !logged(&log, mark, "Defused_The_Bomb") {
+                if t > 60 && !logged(&log, mark, "Defused_The_Bomb") && !logged(&log, mark, "Target_Bombed") {
                     if let Some(b) = bomb(&e) {
                         cmds[1] = Command { msec: 10, viewangles: aim(eye(&e, defuser), b), buttons: IN_USE, ..Command::default() };
                     }
@@ -222,10 +228,10 @@ fn the_bomb_is_planted_explodes_and_is_defused_and_the_grenades_go_off() {
                 let next = log.iter().position(|(f, m)| *f >= mark && m.contains("Bomb_Defused"))
                     .is_some_and(|k| log[k..].iter().any(|(_, m)| m.contains("Round_Start")));
                 if next && both && frame > mark + 200 {
-                    reached.push((Step::Defuse, frame));
-                    step = Step::Grenades;
+                    reached.push((step, frame));
+                    step = if kit { Step::Grenades } else { Step::Done };
                     mark = frame;
-                } else if t > 3000 {
+                } else if t > 3000 || logged(&log, mark, "Target_Bombed") {
                     break;
                 }
             }
@@ -284,7 +290,25 @@ fn the_bomb_is_planted_explodes_and_is_defused_and_the_grenades_go_off() {
                 }
                 if t > 1800 {
                     reached.push((Step::Grenades, frame));
-                    step = Step::Done;
+                    step = Step::KitLoss;
+                    mark = frame;
+                }
+            }
+            Step::KitLoss => {
+                let t = frame - mark;
+                if t == 20 {
+                    // Read at the next round's start (`ReadMultiplayCvars`): room for the ten-second defusal.
+                    e.set_cvar("mp_c4timer", "25");
+                    probes[1].queue_command("kill");
+                }
+                let next = log.iter().position(|(f, m)| *f >= mark && m.contains("Terrorists_Win"))
+                    .is_some_and(|k| log[k..].iter().any(|(_, m)| m.contains("Round_Start")));
+                if next && both && frame > mark + 200 {
+                    reached.push((Step::KitLoss, frame));
+                    step = Step::Plant(3);
+                    mark = frame;
+                } else if t > 3000 {
+                    break;
                 }
             }
             Step::Done => break,
@@ -351,9 +375,18 @@ fn the_bomb_is_planted_explodes_and_is_defused_and_the_grenades_go_off() {
     assert!(e.world_errors().is_empty(), "world errors {:?}", e.world_errors());
     assert_eq!(step, Step::Done, "stopped at {step:?}: reached {reached:?}");
     let texts: Vec<&str> = log.iter().map(|(_, m)| m.as_str()).collect();
-    for s in ["Planted_The_Bomb", "Target_Bombed", "Begin_Bomb_Defuse_With_Kit", "Defused_The_Bomb", "Bomb_Defused"] {
+    for s in ["Planted_The_Bomb", "Target_Bombed", "Begin_Bomb_Defuse_With_Kit", "Begin_Bomb_Defuse_Without_Kit", "Defused_The_Bomb", "Bomb_Defused"] {
         assert!(texts.iter().any(|m| m.contains(s)), "no {s} in the game log");
     }
+    assert_eq!(texts.iter().filter(|m| m.contains("Planted_The_Bomb")).count(), 3, "three plants");
+    assert_eq!(texts.iter().filter(|m| m.contains("Defused_The_Bomb")).count(), 2, "two defusals, with and without the kit");
+    // The defusal without the kit took the game's ten seconds, the one with it five (`CGrenade::Use`).
+    let begin = |s: &str| log.iter().find(|(_, m)| m.contains(s)).map(|(f, _)| *f);
+    let ends: Vec<u32> = log.iter().filter(|(_, m)| m.contains("Defused_The_Bomb")).map(|(f, _)| *f).collect();
+    let (with, without) = (begin("Begin_Bomb_Defuse_With_Kit").unwrap(), begin("Begin_Bomb_Defuse_Without_Kit").unwrap());
+    eprintln!("objectives: defusals took {} and {} frames (kit, none)", ends[0] - with, ends[1] - without);
+    assert!((480..=560).contains(&(ends[0] - with)), "the kit's defusal took {} frames", ends[0] - with);
+    assert!((980..=1060).contains(&(ends[1] - without)), "the defusal without a kit took {} frames", ends[1] - without);
     assert!(texts.iter().any(|m| m.contains("attacked \"bomber") && m.contains("with \"grenade\"")), "the grenade hit nobody");
     assert!(target_health.len() >= 2, "the terrorist took no damage in round 3: {target_health:?}");
     assert!(fades > 0, "the flashbang blinded nobody (no ScreenFade)");

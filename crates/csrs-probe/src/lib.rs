@@ -242,7 +242,22 @@ impl Probe {
                 Out::ClearNetchan => self.chan = None,
                 Out::StringCmd(s) => self.reliable.push(s),
                 Out::Spawn { servercount, .. } => self.spawn_pending = Some(servercount),
-                Out::Disconnect => self.reliable.push("disconnect".into()),
+                // `CL_SendDisconnectMessage` (`cl_main.c`): `disconnect` at once, three times as unreliable netchan
+                // data, then the channel is no more (a handshake datagram may follow in the same list: the reconnect).
+                Out::Disconnect => {
+                    if let Some(ch) = self.chan.as_mut() {
+                        let mut w = BitWriter::new(64);
+                        clc::write(&mut w, &self.tables, &clc::Clc::StringCmd(Text::new(b"disconnect")));
+                        let sizes = BlockSizes { frag: 1400, split: 0, unreliable: 1400 };
+                        for _ in 0..3 {
+                            now.extend(ch.transmit(w.data(), w.pos(), sizes));
+                        }
+                        self.sent_commands.push("disconnect".into());
+                    }
+                    self.chan = None;
+                    self.reliable.clear();
+                    self.spawn_pending = None;
+                }
             }
         }
         now

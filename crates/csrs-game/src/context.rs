@@ -326,6 +326,12 @@ pub trait Context: Query {
     /// fake client gets nothing; a line must end in a newline or `;` (`SV_IsValidCmd`), else it is refused with a
     /// console message, as is an entity that is not a client's.
     fn client_command(&mut self, e: Option<EntityId>, text: &[u8]);
+    /// `ChangeLevel`: the game asks for the next map (the end of a map by time, rounds or wins, a map vote, a
+    /// `trigger_changelevel`). The engine queues it for its next frame, once per map load, after checking the map
+    /// exists; clients are told to reconnect. `landmark` is empty in multiplayer.
+    fn change_level(&mut self, level: &str, landmark: &str);
+    /// `IsMapValid`: whether `maps/<name>.bsp` exists in the game data (C answers true for any file that opens).
+    fn is_map_valid(&mut self, name: &str) -> bool;
 
     // ---- time and randomness ----
     /// `RandomLong`: the engine's generator (decision G7).

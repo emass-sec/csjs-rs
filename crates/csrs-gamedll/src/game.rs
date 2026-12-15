@@ -447,6 +447,10 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
         self.simple(cx, "dll.RegisterEncoders", self.dll.pfnRegisterEncoders);
     }
 
+    fn take_cd_audio_track(&mut self) -> i32 {
+        adapter::take_cd_audio_track()
+    }
+
     fn hull_bounds(&self, hull: usize) -> Option<(Vec3, Vec3)> {
         self.hulls.get(hull).copied().flatten()
     }
