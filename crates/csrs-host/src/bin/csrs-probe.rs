@@ -4,7 +4,7 @@
 //!
 //! Usage: `csrs-probe --connect host:port --delta <delta.lst> [--seconds 20] [--out run.jsonl] [--name probe]
 //! [--walk] [--root <game-data root>] [--cmd <text>]... [--cmd-at <s>:<text>]... [--attack <s0>:<s1>]...
-//! [--aim body|head[:<s0>]...]`
+//! [--aim body|head[:<s0>]...] [--face <degrees>[:<s0>]...]`
 //!
 //! Writes one JSON line per server message (`seq`, `frag`, `name`, `debug`), then a summary line. With `--walk`
 //! the probe walks once it is in the game: forward, then turning, then backward, then standing, in 2-second steps.
@@ -17,6 +17,8 @@
 //! `--aim body` (S4 M3; instead of `--walk`) stands still and aims from its eye (client data `origin + view_ofs`) at
 //! the nearest other player in its packet entities: at its origin, or with `head` 24 units above it (the head bone
 //! is 20 units up on a standing player). `--aim head:120` switches to that target height from that second on.
+//! `--face 90:20` (S4 6e; instead of `--walk` and `--aim`) stands level and faces the nearest other player turned by
+//! that many degrees (counter-clockwise seen from above; 0 faces it, 180 turns its back) from that second on.
 //! Without `--walk` or `--aim` the probe stands and keeps the view the server last set (`svc_setangle`), firing
 //! during the `--attack` windows.
 
@@ -44,6 +46,7 @@ fn main() {
     let mut times: Vec<f64> = Vec::new();
     // (from second, height above the target's origin), in order.
     let mut aim: Vec<(f64, f32)> = Vec::new();
+    let mut face: Vec<(f64, f32)> = Vec::new();
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| die(&format!("{a} needs a value")));
         match a.as_str() {
@@ -63,6 +66,11 @@ fn main() {
                     _ => die("--aim wants body or head"),
                 };
                 aim.push((from, dz));
+            }
+            "--face" => {
+                let v = val();
+                let (deg, from) = v.split_once(':').map_or((v.as_str(), "0"), |(d, t)| (d, t));
+                face.push((from.parse().unwrap_or_else(|_| die("bad --face time")), deg.parse().unwrap_or_else(|_| die("bad --face degrees"))));
             }
             "--cmd" => cmds.push(val()),
             "--cmd-at" => {
@@ -219,6 +227,11 @@ fn main() {
                 let firing = attack.iter().any(|&(a, b)| (a..b).contains(&(now - t0)));
                 let buttons = if firing { buttons | IN_ATTACK } else { buttons };
                 p.set_command(Command { msec: (dt * 1000.0).round().clamp(1.0, 255.0) as u8, viewangles: [0.0, yaw, 0.0], forwardmove: fwd, buttons, ..Command::default() });
+            } else if let (false, Some(t0)) = (face.is_empty(), active_at) {
+                let firing = attack.iter().any(|&(a, b)| (a..b).contains(&(now - t0)));
+                let turn = face.iter().rev().find(|(from, _)| now - t0 >= *from).map_or(face[0].1, |f| f.1);
+                let viewangles = aim_at(&p, 0.0).map_or([0.0; 3], |a| [0.0, a[1] + turn, 0.0]);
+                p.set_command(Command { msec: (dt * 1000.0).round().clamp(1.0, 255.0) as u8, viewangles, buttons: if firing { IN_ATTACK } else { 0 }, ..Command::default() });
             } else if let (false, Some(t0)) = (aim.is_empty(), active_at) {
                 let firing = attack.iter().any(|&(a, b)| (a..b).contains(&(now - t0)));
                 let dz = aim.iter().rev().find(|(from, _)| now - t0 >= *from).map_or(aim[0].1, |a| a.1);

@@ -1014,3 +1014,12 @@ No web sources were used.
     (`:1555-1680`), `common/soundlib/snd_utils.c:20-120`, `common/soundlib/soundlib.h:84-106`. The entity lumps of
     the 25 stock `.bsp` files and `models/hostage.mdl`'s header in the local game data (read only, by local scripts;
     nothing copied).
+  - Head aim and coverage (parts 4): Xash `engine/server/sv_world.c:76-98`, `:290-350`; `common/mod_studio.c:371-402`;
+    `engine/server/sv_client.c:2560-2880` (`ent_fire`), `:3073-3130`; `engine/server/sv_main.c:25`, `:131-132`.
+    ReGameDLL `dlls/client.cpp:270-290`, `:773-791`, `:2690-2810`, `:3336-3445`, `:4768-4791`, `:4953-5100`,
+    `:5335-5355`; `dlls/player.cpp:8055-8066`, `:8135-8213`; `dlls/util.cpp:108-135`, `:176-181`, `:905-912`,
+    `:985-991`; `dlls/animating.cpp:140-150`; `dlls/tutor.cpp:55-66`; `dlls/tutor_cs_tutor.cpp:437`, `:995`;
+    `dlls/tutor_base_tutor.cpp:209`; `dlls/saverestore.cpp:429`; `game_shared/bot/bot.h:42-57`,
+    `game_shared/bot/bot.cpp:298`; `dlls/util.cpp:1676-1692`; `dlls/bot/cs_bot_manager.cpp:258-278`;
+    `dlls/bot/cs_bot_init.cpp:335-355`; every macro of `dlls/enginecallback.h` against `dlls/`, `game_shared/`,
+    `pm_shared/` (a local scan script, nothing copied).

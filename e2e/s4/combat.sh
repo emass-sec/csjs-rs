@@ -15,6 +15,8 @@
 # the server set, and fire in both windows (the shooter buys at BUY, the victim a round later).
 # Every message each probe decodes is in probe-<name>.jsonl with its time.
 #
+# VICTIM_ARGS (S4 6e): more csrs-probe arguments for the victim (`--face`, a purchase); SHOOTER_ARGS: the shooter's aim
+# and attack arguments in place of the two windows above (e2e/s4/head-aim.sh sets both).
 # Usage: GAME_DATA=<game-data root> [SERVER=rust|c] [SECONDS_RUN=110] [BUY=8] [FIRE1=12] [FIRE2=80] e2e/s4/combat.sh <run>
 # Output (gitignored): private/s6d/<run>/: capture.cap, probe-*.jsonl, server.log, proxy.log, verify-*.txt,
 # reference.txt, stats.txt.
@@ -100,8 +102,10 @@ if [ "${DUEL:-0}" = 1 ]; then
   probe victim "$SECONDS_RUN" --cmd "jointeam 2" --cmd "joinclass 1" --cmd-at "$((FIRE2 - 8)):m4a1" $ATT
   probe shooter "$SECONDS_RUN" --cmd "jointeam 2" --cmd "joinclass 1" --cmd-at "$BUY:m4a1" $ATT
 else
-  probe victim "$SECONDS_RUN" --cmd "jointeam 2" --cmd "joinclass 1"
-  probe shooter "$SECONDS_RUN" --cmd "jointeam 2" --cmd "joinclass 1" --cmd-at "$BUY:m4a1" --aim body --aim "head:$((FIRE2 - 5))" $ATT
+  # shellcheck disable=SC2086 # VICTIM_ARGS and SHOOTER_ARGS are lists of arguments
+  probe victim "$SECONDS_RUN" --cmd "jointeam 2" --cmd "joinclass 1" ${VICTIM_ARGS:-}
+  # shellcheck disable=SC2086
+  probe shooter "$SECONDS_RUN" --cmd "jointeam 2" --cmd "joinclass 1" --cmd-at "$BUY:m4a1" ${SHOOTER_ARGS:---aim body --aim head:$((FIRE2 - 5)) $ATT}
 fi
 for n in shooter victim t; do timeout $((SECONDS_RUN + 60)) docker wait "csrs-6d-$n" > "$OUT/exit-$n.txt" 2>&1 || { echo "probe $n did not end: stopping it" >&2; stop_containers "csrs-6d-$n"; }; done
 guard_stop_samplers

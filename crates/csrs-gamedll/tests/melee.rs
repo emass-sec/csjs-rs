@@ -76,6 +76,8 @@ enum Step {
 
 #[test]
 fn knife_swings_at_the_air_and_after_a_plant_and_the_bomb_breaks_the_crates() {
+    // The slot table for the coverage document (S4 task 8), written at the end even if the test fails.
+    let _coverage = csrs_gamedll::report::CoverageOnDrop("melee");
     let required = std::env::var_os("CSRS_REQUIRE_INPUTS").is_some();
     let (Some(lib), Some(data)) = (env_path("CSRS_GAMEDLL"), env_path("GAME_DATA")) else {
         assert!(!required, "CSRS_GAMEDLL and GAME_DATA are required (CSRS_REQUIRE_INPUTS is set)");
