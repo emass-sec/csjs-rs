@@ -255,6 +255,10 @@ if (playable) {
       await cdp.detach().catch(() => undefined);
     }
     else if (verb === "pred") out({ kind: "prediction", label: arg, ...(await predictionReport()) });
+    else if (verb === "audio") out({ kind: "audio", label: arg, ...(await page.evaluate(() => {
+      const a = globalThis.__csrs.audio; if (!a) return { error: "page without audio=1" };
+      const blocks = a.blocks.splice(0); return { rate: a.rate, nodes: a.nodes, blocks };
+    }).catch(e => ({ error: String(e) }))) });
     else if (verb === "mouse") { await page.mouse.down(); await sleep(Number(arg)); await page.mouse.up(); }
     else if (verb === "cmd" || verb === "con") {
       // CSJS_ConsoleEdit does nothing while the console is closed (engine/client/console.c), so

@@ -1,11 +1,20 @@
 # STATUS (resume point)
 
-Updated: 2026-12-13, session 30 (**after the second manual playtest: the server stopped at `pfnTraceHull` (a knife
-swing into the air), now implemented as C with a regression test; the buy-menu art and menu sounds were missing
-from the staged download sets, now listed from the client's source; diagnostics kept per run. Still at the M3 review
-checkpoint, waiting on your third playtest**).
-**S4 in progress (D20, D21, D23, D26-D30).** Work on branch `s4/task-6d` (from `stage/s4` at `5a50f66`, D30 at
-`4495d9f`). `stage/s4` is at `5a50f66` (task 6c integrated by fast-forward). Nothing pushed, nothing deployed.
+Updated: 2026-12-14, session 31 (**M3 complete at `8e498f8` (D31), integrated into `stage/s4`; the staged manifest
+is on R2; the radio investigated; the remaining S4 work in progress on `s4/task-6e`**).
+**S4 in progress (D20, D21, D23, D26-D31).** Work on branch `s4/task-6e` (from `stage/s4` at `8e498f8`). Nothing
+pushed; nothing of the Rust server deployed.
+
+Session 31 (your M3 acceptance, D31; `docs/s4-results.md` 6e):
+- **M3 accepted and integrated** (6e-1): `stage/s4` fast-forwarded from `5a50f66` to `8e498f8` (ancestry checked, the 12
+  commits unchanged).
+- **R2** (6e-2): the bucket already held all 4,887 objects of `m/20261214T015458Z.json` (sizes and ETag MD5s equal to
+  the staged objects, whose SHA-256s equal the manifest); manifest uploaded, then the pointer; the base and `de_dust2`
+  sets (239 objects) checked through the asset host by SHA-256. The previous pointer is kept for rollback.
+- **Radio** (6e-3): the Rust server's radio traffic equals C's (one `SendAudio` per call, no stop, no duplicate, the
+  same sounds and channels). Measured in a headless browser's audio output: delivered radio clips play whole on both
+  servers; 36 of the 42 radio files were not in the delivered sets, so most calls were silent on both. Fixed by a rule
+  (`cstrike/sound/radio/*.wav`); staged locally as `m/20261215T052114Z.json`. A cut-short voice was not reproduced.
 
 Session 30 (your second playtest report; `docs/s4-results.md` 6d-21 to 6d-27):
 - **The stop** (6d-21): all three sessions ended at `pfnTraceHull`, exit 134, 10 to 20 s after spawning (session 3

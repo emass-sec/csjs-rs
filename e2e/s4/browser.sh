@@ -24,6 +24,7 @@
 # metrics, when client.jsonl stops growing for PROGRESS_S seconds (60). The VM and host memory floors and the 8000 MB
 # host start check stay (guard.sh), and a stale host sample now stops the browser instead of being trusted.
 # METRICS=1: the page's own metrics in client.jsonl every 5 s (e2e/a0/drive.mjs; PAGE_METRICS=0 turns them off).
+# QUERY_EXTRA: more page parameters (e2e/a0/page.html), such as audio=1 for the audio-output levels.
 # BROWSER_MEM: the browser container's memory limit (4000m; 8000m approved for controlled tests).
 # Ablation knobs (S4 6c part 5): CONSOLE_MUTE=1 (the page's console methods do nothing once it is playable, so no
 # console traffic reaches the DevTools protocol; drive.mjs counts the calls either way), PROXY=0 (the browser connects
@@ -138,7 +139,7 @@ ACTIONS="${ACTIONS:-wait:4 shot:joined ${JOIN}con:+forward wait:3 con:-forward s
 # may never fire.
 docker run --rm --name csrs-s4-client --network "$NET" -u "$(id -u):$(id -g)" -e HOME=/tmp \
   --memory "$BROWSER_MEM" --memory-swap "$BROWSER_MEM" --shm-size 1g \
-  -e VISIT=client -e QUERY="ws=ws://$WS_HOST:27016/ws&assets=http://csrs-s4-assets:8081/&name=rustclient" \
+  -e VISIT=client -e QUERY="ws=ws://$WS_HOST:27016/ws&assets=http://csrs-s4-assets:8081/&name=rustclient${QUERY_EXTRA:+&$QUERY_EXTRA}" \
   -e ACTIONS="$ACTIONS" -e STAY="$STAY" -e CONSOLE_ALL="${CONSOLE_ALL:-0}" -e PREDICTION="${PREDICTION:-0}" -e METRICS="$PAGE_METRICS" \
   -e CONSOLE_MUTE="${CONSOLE_MUTE:-0}" -e DEBUG="${PW_DEBUG:-}" -e VIEWPORT="${VIEWPORT:-}" -e CHROME_ARGS="${CHROME_ARGS:-}" -e IGNORE_DEFAULT_ARGS="${IGNORE_DEFAULT_ARGS:-}" -e DEADLINE="$DEADLINE" -e PROFILE=/out/profile \
   -v "$A0:/harness:ro" -v "$A0/work:/work:ro" -v "$VALVE_ZIP:/zip/valve.zip:ro" -v "$OUT/client:/out" \

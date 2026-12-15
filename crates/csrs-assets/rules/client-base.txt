@@ -48,3 +48,12 @@ cstrike/sound/plats/vehicle*.wav
 # the train HUD, drawn on a map with a train the player drives (cl_dll/train.cpp:47-49; the client's
 # resolution is always 640, hud.cpp:475).
 valve/sprites/640_train.spr
+
+# Radio voices (S4, third playtest). The game sends every radio call as SendAudio with an MRAD_ sentence
+# name (ReGameDLL dlls/player.cpp:468 for CBasePlayer::Radio, dlls/multiplay_gamerules.cpp:188 for the
+# round-end broadcast; the round start at :2787-2850); the client plays it as a sentence on the local
+# player (cl_dll/hud/radio.cpp:47-53, engine/client/dll_int/cl_game.c:3093-3098), whose words
+# cstrike/sound/sentences.txt maps to sound/radio/<name>.wav. Sentence words are in no server resource
+# list, and the A0.7 traces held only the round-start and round-draw ones. One directory only: the
+# bots' chatter under radio/bot/ needs bots.
+cstrike/sound/radio/*.wav
