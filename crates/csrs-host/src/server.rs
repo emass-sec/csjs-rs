@@ -100,6 +100,11 @@ where
         for (k, v) in &cfg.cvars {
             engine.set_cvar(k, v);
         }
+        // `host.c:1450-1453`: the server configuration after the command line (so the command line could rename it),
+        // read from the game folder (`--game-dir`, where the CSJS image keeps the reference `server.cfg`). C's `map`
+        // only sets the next state (`host_state.c:69-87`), so the map spawns after this file has run.
+        let server_cfg = engine.cvars().string("servercfgfile");
+        engine.console_command(&mut game, &format!("exec {server_cfg}"));
         engine.load_map(&mut game, &cfg.map, &bsp).map_err(|e| format!("map {}: {e:?}", cfg.map))?;
         let net = NetServer::new(tables, cfg.max_clients);
         Ok(Server { engine, game, net, timer: HostTimer::new(now, cfg.ticrate), recorder: None, meter: Meter::default(), frame_costs: Vec::new(), record_error: None })
@@ -142,6 +147,17 @@ where
         ran
     }
 
+    /// A console line for the engine, between frames (`Host_GetCommands`; S4 task 9): run at once, and kept in the
+    /// recording so a replay runs it at the same point.
+    pub fn console_command(&mut self, line: &str) {
+        if let Some(r) = self.recorder.as_mut() {
+            if let Err(e) = r.command(line) {
+                self.record_error.get_or_insert(e);
+            }
+        }
+        self.engine.console_command(&mut self.game, line);
+    }
+
     /// The frame costs since the last call.
     pub fn take_frame_costs(&mut self) -> Vec<f64> {
         std::mem::take(&mut self.frame_costs)
@@ -181,6 +197,7 @@ where
                     }
                 }
                 Event::Mark { time, note } => out.marks.push((*time, note.clone())),
+                Event::Command(line) => self.engine.console_command(&mut self.game, line),
                 // A datagram outside a frame: a recording cut inside one.
                 Event::Recv(..) => {}
             }

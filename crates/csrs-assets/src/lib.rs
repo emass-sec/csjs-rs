@@ -6,6 +6,7 @@ pub mod bsp;
 pub mod deps;
 pub mod manifest;
 pub mod paths;
+pub mod profile;
 pub mod scan;
 pub mod serve;
 pub mod sets;

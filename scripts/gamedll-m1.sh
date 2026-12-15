@@ -7,6 +7,10 @@
 #   GAME_DATA     the game data root, with cstrike/ and valve/ (required; never committed)
 #   CSRS_CALLLOG  the C reference call log (default e2e/s05/out/calllog-dust2-v3/calllog.jsonl)
 #   CSRS_LEVELS_LOG  the C level-change reference (default e2e/s05/out/calllog-levels-v1/calllog.jsonl)
+#   BOT_DATA      the zBot profile folder (default private/s9/game-zbot: configs/README.md; never committed)
+#   HOSTAGE_DATA  the improved-hostage profile folder (default private/s9/game-hostage-ai)
+#   BOTHOST_DATA  bots and improved hostages together (default private/s9/game-zbot-hostages)
+#   ZBOT_REFS     the C zBot and hostage reference sessions (default private/s9/zbot-ref: e2e/s4/zbot-ref.sh)
 # Each reference log needs its session's random seed in seed.txt beside it (task 6c: crates/csrs-spy/examples/
 # rng_oracle.rs recovers it; C seeds from the clock).
 # Runs, each in a fresh process:
@@ -30,8 +34,14 @@
 #      clients playing on the next map (tests/map_change.rs, S4 6e), the same;
 #  12. hostages on cs_office: used, following, rescued, killed (tests/hostages.rs, S4 6e), with the game's file system
 #      (csrs-fs-stdio, built first), the same;
-#  13. where a head aim lands by the target's facing and weapon (tests/head_aim.rs, S4 6e), the same.
-# Every real-library test writes its slot table to target/coverage/m1 (CSRS_COVERAGE_DIR; scripts/coverage.py).
+#  13. where a head aim lands by the target's facing and weapon (tests/head_aim.rs, S4 6e), the same;
+#  14. S4 task 9: zBot hosted (tests/bots.rs: two bots per team play a round), the improved hostages followed, rescued
+#      and killed (tests/hostages.rs with CSRS_HOSTAGE_AI and their profile), and the C reference sessions with bots
+#      and improved hostages compared call for call (tests/zbot_ref.rs: each session under ZBOT_REFS), under the same
+#      two fills, with the x87 library of the references.
+# Every real-library test writes its slot table to target/coverage/m1 (CSRS_COVERAGE_DIR; scripts/coverage.py), named
+# after the test plus CSRS_COVERAGE_TAG, so a test run on several inputs (the improved hostages, each zBot session)
+# keeps one table per input.
 # Writes target/gamedll-m1/ (the logs, the coverage, field and fact tables).
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -45,6 +55,17 @@ fail() { echo "gamedll-m1: $*" >&2; exit 1; }
 [ -f "$SSE2" ] || fail "no SSE2 game library at $SSE2 (CSRS_GAMEDLL_SSE2; scripts/build-ref.sh builds it)"
 [ -f "$LOG" ] || fail "no reference call log at $LOG (CSRS_CALLLOG)"
 [ -f "$LEVELS" ] || fail "no level-change reference at $LEVELS (CSRS_LEVELS_LOG)"
+BOTS_DIR="${BOT_DATA:-$ROOT/private/s9/game-zbot}"
+HOST_DIR="${HOSTAGE_DATA:-$ROOT/private/s9/game-hostage-ai}"
+BOTHOST_DIR="${BOTHOST_DATA:-$ROOT/private/s9/game-zbot-hostages}"
+ZREFS="${ZBOT_REFS:-$ROOT/private/s9/zbot-ref}"
+# The zBot reference sessions and the profile each ran with (reference.txt names it).
+SESSIONS="dust2-1 dust2-2 office-hostages-1 office-bots-1"
+for d in "$BOTS_DIR" "$HOST_DIR" "$BOTHOST_DIR"; do [ -f "$d/game_init.cfg" ] || fail "no profile at $d (configs/README.md)"; done
+for z in $SESSIONS; do
+  [ -f "$ZREFS/$z/spy/calllog.jsonl" ] && [ -f "$ZREFS/$z/spy/seed.txt" ] || fail "no zBot reference session $z under $ZREFS (e2e/s4/zbot-ref.sh, rng_oracle)"
+done
+case "$ROOT$BOTS_DIR$HOST_DIR$BOTHOST_DIR$ZREFS" in *[[:space:]]*) fail "the bot inputs' paths must not hold spaces";; esac
 for l in "$LOG" "$LEVELS"; do [ -f "$(dirname "$l")/seed.txt" ] || fail "no seed.txt beside $l (rng_oracle recovers it)"; done
 [ -n "$DATA" ] && [ -d "$DATA/cstrike/maps" ] || fail "GAME_DATA must name the game data root (with cstrike/maps)"
 run() { perturb=$1; shift
@@ -54,7 +75,9 @@ run() { perturb=$1; shift
     -e CSRS_GAMEDLL=/in/cs_server.so -e CSRS_CALLLOG="/in/ref/$(basename "$LOG")" -e GAME_DATA=/data \
     -e CSRS_LEVELS_LOG="/in/levels/$(basename "$LEVELS")" \
     -e CSRS_FS_STDIO=/src/target/i686-unknown-linux-gnu/release/libcsrs_fs_stdio.so \
-    -e CSRS_COVERAGE_DIR=/src/target/coverage/m1 \
+    -e CSRS_COVERAGE_DIR=/src/target/coverage/m1 -e CSRS_COVERAGE_TAG="${COV_TAG:-}" -e CSRS_HOSTAGE_AI="${HOSTAGE_AI:-}" \
+    ${RUN_BOTS:+-e CSRS_BOT_DATA=/bots --mount type=bind,src=$RUN_BOTS,dst=/bots,readonly} \
+    ${RUN_ZREF:+-e CSRS_ZBOT_LOG=/zref/spy/calllog.jsonl --mount type=bind,src=$ZREFS/$RUN_ZREF,dst=/zref,readonly} \
     --mount "type=bind,src=${RUN_LIB:-$LIB},dst=/in/cs_server.so,readonly" --mount "type=bind,src=$(dirname "$LOG"),dst=/in/ref,readonly" \
     --mount "type=bind,src=$(dirname "$LEVELS"),dst=/in/levels,readonly" \
     --mount "type=bind,src=$DATA,dst=/data,readonly" -v "$ROOT:/src" -w /src csrs-rust-i686 \
@@ -93,6 +116,21 @@ for p in 255 1; do
   RUN_LIB="$SSE2" run "$p" --test hostages
   echo "== where a head aim lands by the target's facing and weapon (S4 6e, the 6d-6 question), MALLOC_PERTURB_=$p"
   RUN_LIB="$SSE2" run "$p" --test head_aim
+done
+for p in 255 1; do
+  echo "== zBot hosted: two bots per team play (S4 task 9), MALLOC_PERTURB_=$p"
+  RUN_BOTS="$BOTS_DIR" RUN_LIB="$SSE2" run "$p" --test bots
+  echo "== the improved hostages followed, rescued and killed (S4 task 9), MALLOC_PERTURB_=$p"
+  HOSTAGE_AI=1 COV_TAG=-improved RUN_BOTS="$HOST_DIR" RUN_LIB="$SSE2" run "$p" --test hostages
+  for z in $SESSIONS; do
+    prof=$(sed -n 's/^profile=//p' "$ZREFS/$z/reference.txt")
+    case $prof in
+      game-zbot) dir=$BOTS_DIR ;; game-hostage-ai) dir=$HOST_DIR ;; game-zbot-hostages) dir=$BOTHOST_DIR ;;
+      *) fail "session $z ran with an unknown profile '$prof'" ;;
+    esac
+    echo "== the C reference session $z ($prof) against the Rust-hosted game, call for call (S4 task 9), MALLOC_PERTURB_=$p"
+    COV_TAG="-$z" RUN_BOTS="$dir" RUN_ZREF="$z" run "$p" --test zbot_ref
+  done
 done
 # Each real-library test wrote its slot table (the last fill's); merged into docs/s4-coverage.md by scripts/coverage.py.
 echo "slot tables: target/coverage/m1 ($(ls "$ROOT/target/coverage/m1" | wc -l) tests)"

@@ -22,7 +22,9 @@
 #![forbid(unsafe_code)]
 
 pub mod bot;
+pub mod cmd;
 mod cx;
+mod nested;
 pub mod client;
 pub mod consistency;
 pub mod cvar;
@@ -293,6 +295,12 @@ pub struct Engine<S: EntityStore> {
     /// **Compatibility only**: the C game library's hooks ([`Engine::set_legacy_hooks`]); `None` for a native game.
     pub(crate) legacy: Option<std::rc::Rc<dyn csrs_game::LegacyHooks<S>>>,
     pub(crate) touch_semaphore: bool,
+    /// `cmd_text` (S4 task 9, [`cmd`]).
+    pub(crate) cbuf: cmd::CmdBuf,
+    /// Network clients a `kick` asked to drop, for the transport layer ([`Engine::take_pending_kicks`]).
+    pub(crate) pending_kicks: Vec<ClientId>,
+    /// Whether the missing lag compensation was reported (once per engine: C would rewind; [`Game::allow_lag_compensation`]).
+    pub(crate) unlag_reported: bool,
     pub(crate) clients: Vec<Client>,
     pub(crate) world_errors: Vec<String>,
     pub(crate) force_retouch: f32,
@@ -459,6 +467,9 @@ impl<S: EntityStore> Engine<S> {
             in_event: false,
             legacy: None,
             touch_semaphore: false,
+            cbuf: cmd::CmdBuf::default(),
+            pending_kicks: Vec::new(),
+            unlag_reported: false,
             clients,
             world_errors: Vec::new(),
             force_retouch: 0.0,
@@ -1057,6 +1068,12 @@ impl<S: EntityStore> Engine<S> {
         if i == 0 || !self.in_use(i) || self.touch_semaphore {
             return;
         }
+        // "ignore non-solid bodies" (`sv_world.c:664-665`): C returns before linking, so before the touches too (S4
+        // task 9: a bot's weapons, `FOLLOW` and `SOLID_NOT`, relinked each frame, touch nothing).
+        let r = self.rec(i);
+        if r.solid() == csrs_game::Solid::NOT && r.skin() >= csrs_world::consts::contents::EMPTY {
+            return;
+        }
         self.touch_semaphore = true;
         phys::touch_links(self, game, i, 0);
         self.touch_semaphore = false;
@@ -1179,18 +1196,22 @@ impl<S: EntityStore> Engine<S> {
     /// to connected with its connect timer bumped, its customizations and physics info cleared, and (multiplayer
     /// level changes never carry messages over, `globals->changelevel` false) its reliable and unreliable buffers
     /// emptied. The transport resets its own slots the same way.
-    pub fn inactivate_clients(&mut self) {
+    /// [`Engine::deactivate`] runs it first, as `SV_DeactivateServer` does (`sv_init.c:694`).
+    pub fn inactivate_clients<G>(&mut self, game: &mut G)
+    where
+        G: for<'a> Game<Cx<'a, S>>,
+    {
         if self.state == State::Dead {
             return;
         }
         let realtime = self.realtime;
         for ci in 0..self.clients.len() {
-            let cl = &mut self.clients[ci];
-            if cl.fake && cl.active {
-                // C drops a bot here (`SV_DropClient`); dropping a fake client is not written yet (`bot.rs`).
-                self.messages.push(format!("Error: inactivate: fake client {} not dropped (unsupported)", cl.name));
+            if self.clients[ci].fake && self.clients[ci].active {
+                // `SV_DropClient( cl, false )` (`sv_frame.c:946-950`; S4 task 9).
+                self.drop_fake(game, ClientId(ci as u8));
                 continue;
             }
+            let cl = &mut self.clients[ci];
             if matches!(cl.net.state, msg::NetState::Free | msg::NetState::Zombie) {
                 continue;
             }
@@ -1220,6 +1241,9 @@ impl<S: EntityStore> Engine<S> {
         for i in 0..self.challenge_salt.len() {
             self.challenge_salt[i] = self.rng.random_long(0, 0x7FFF_FFFE);
         }
+        // `sv_init.c:956-962`: the map-change file, if named, and `maps/<map>_load.cfg` queued; they run at the next
+        // `Cbuf_Execute` (a console line, the game's `ServerExecute`), as in C.
+        self.queue_map_configs(&format!("maps/{name}_load.cfg"), "mapchangecfgfile");
         self.map_crc = csrs_signon::map_crc::for_game(Some(bsp), self.settings.max_clients > 1).unwrap_or(0);
         let hulls = csrs_bsp::PlayerHulls { mins: self.hulls.mins, maxs: self.hulls.maxs };
         let loaded = csrs_bsp::load(bsp, &LoadOptions { world: true, hulls, entities: None }).map_err(LoadError::Bsp)?;
@@ -1356,9 +1380,17 @@ impl<S: EntityStore> Engine<S> {
     where
         G: for<'a> Game<Cx<'a, S>>,
     {
+        // `SV_DeactivateServer` (`sv_init.c:683-689`): the disconnect file, if named, and `maps/<map>_unload.cfg`
+        // queued, before the state is checked.
+        if !self.map_name.is_empty() {
+            let name = self.map_name.clone();
+            self.queue_map_configs(&format!("maps/{name}_unload.cfg"), "disconcfgfile");
+        }
         if self.state == State::Dead {
             return;
         }
+        // `SV_DeactivateServer` (`sv_init.c:681-720`): the clients first (bots dropped, the rest back to connected).
+        self.inactivate_clients(game);
         self.globals_time = self.time;
         self.event(game, "dll.ServerDeactivate", None, |g, cx| g.deactivate(cx));
         self.state = State::Dead;

@@ -1,0 +1,7 @@
+# Server-only files (S4 task 9, D33; docs/zbot-audit.md section 8.2): the game library reads them on the server, and
+# no browser ever needs them. `csrs-assets profile` refuses a list naming one, and `stage` refuses a manifest holding
+# one. Compared ignoring case; `*` stands for a run of characters other than `/`.
+cstrike/botprofile.db
+cstrike/botchatter.db
+cstrike/maps/*.nav
+cstrike/*.cfg

@@ -16,12 +16,13 @@
 //! bot's commands are refused for the next 0.5 s of host time, one per frame. In the traced sessions both bots had
 //! run 880 ms of commands by the first check, so each lost 50 commands (at 100 frames a second).
 //!
-//! **Not here yet**: dropping a fake client (C's `SV_DropClient` path for one, then its zombie slot freed at the
-//! next timeout check), and the call from inside the game's `StartFrame`: the engine refuses to re-enter the game
-//! during an event today (`Engine::raw_event`); ReGameDLL's bot manager calls `pfnRunPlayerMove` from inside
-//! `StartFrame`, so task 6b's adapter has to allow that nesting (`docs/game-interface.md` section 19).
+//! **From inside the game (S4 task 9).** ReGameDLL's bot manager calls `pfnCreateFakeClient` and `pfnRunPlayerMove`
+//! from inside its own calls (`StartFrame`, a `bot_add` command); the context runs them through
+//! [`Engine::nested`](crate::nested), which hands the game events they reach to the legacy hooks. A fake client is
+//! dropped by a `kick` ([`Engine::drop_fake`]): `SV_DropClient`'s path for one, its slot a zombie until the next
+//! timeout check frees it.
 
-use csrs_game::{ClientId, EntFlags, EntityId, EntityStore, Game, Record, UserCmd, Vec3};
+use csrs_game::{ClientId, EntFlags, EntityId, EntityStore, Game, Record};
 
 use crate::cx::Cx;
 use crate::info;
@@ -29,33 +30,7 @@ use crate::msg::NetState;
 use crate::signon::ClientNet;
 use crate::Engine;
 
-/// What `pfnRunPlayerMove` takes besides the client: the parts of a `usercmd_t` a bot sets. The rest (light level,
-/// lerp, weapon selection, impact) stay zero, as C's designated initialiser leaves them.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct BotMove {
-    pub viewangles: Vec3,
-    pub forwardmove: f32,
-    pub sidemove: f32,
-    pub upmove: f32,
-    pub buttons: u16,
-    pub impulse: u8,
-    pub msec: u8,
-}
-
-impl BotMove {
-    fn usercmd(&self) -> UserCmd {
-        UserCmd {
-            viewangles: self.viewangles,
-            forwardmove: self.forwardmove,
-            sidemove: self.sidemove,
-            upmove: self.upmove,
-            buttons: self.buttons,
-            impulse: self.impulse,
-            msec: self.msec,
-            ..UserCmd::default()
-        }
-    }
-}
+pub use csrs_game::BotMove;
 
 /// Why `pfnRunPlayerMove` did nothing (C returns quietly in both cases, before drawing the seed).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,6 +131,39 @@ impl<S: EntityStore> Engine<S> {
         self.deliver_freed(game);
         self.clients[ci].lastcmd = cmd;
         Ok(())
+    }
+
+    /// `SV_DropClient` (`sv_client.c:641-712`) for a fake client: the game's `ClientDisconnect` (it is spawned), no
+    /// network part, the slot a zombie with its name and userinfo cleared, the other clients told
+    /// (`SV_FullClientUpdate` to `sv.reliable_datagram`). The zombie is freed at the next timeout check
+    /// (`SV_CheckTimeouts`, `sv_main.c:532-535`; [`Engine::free_fake_zombies`]).
+    pub fn drop_fake<G>(&mut self, game: &mut G, c: ClientId)
+    where
+        G: for<'a> Game<Cx<'a, S>>,
+    {
+        let ci = usize::from(c.0);
+        if !self.clients.get(ci).is_some_and(|cl| cl.fake && cl.active) {
+            return;
+        }
+        self.drop_client(game, c);
+        let cl = &mut self.clients[ci];
+        cl.name.clear();
+        cl.physinfo.clear();
+        let userid = cl.net.userid;
+        cl.net = ClientNet { state: NetState::Zombie, userid, ..ClientNet::default() };
+        let mut w = std::mem::replace(&mut self.reliable_datagram, csrs_bitio::BitWriter::new(0));
+        self.full_client_update(game, ci, &mut w);
+        self.reliable_datagram = w;
+    }
+
+    /// The timeout check's part for slots with no connection (`SV_CheckTimeouts`): a dropped fake client's zombie
+    /// becomes free. The transport layer calls it where it frees its own zombies.
+    pub fn free_fake_zombies(&mut self, connected: impl Fn(usize) -> bool) {
+        for (ci, cl) in self.clients.iter_mut().enumerate() {
+            if cl.net.state == NetState::Zombie && !cl.active && !connected(ci) {
+                cl.net.state = NetState::Free;
+            }
+        }
     }
 }
 

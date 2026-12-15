@@ -86,6 +86,9 @@ fn read(path: &str, names: &mut Vec<Vec<String>>, mut pm: Option<std::collection
     let text = std::fs::read_to_string(path).expect("call log");
     let mut out = Vec::new();
     let mut since: Vec<String> = Vec::new();
+    // The game's own bot command (zBot, S4 task 9): `eng.RunPlayerMove` is an untyped leaf, drawn on entry; the
+    // `CmdStart` that follows it, when the command ran, shows the value. Index of that draw while it is open.
+    let mut game_bot: Option<usize> = None;
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         if let (Some(k), Some(f)) = (v["k"].as_str(), v["fn"].as_str()) {
@@ -105,6 +108,25 @@ fn read(path: &str, names: &mut Vec<Vec<String>>, mut pm: Option<std::collection
                     since.push("dll.PM_Move".into());
                 }
             }
+        }
+        match v["fn"].as_str().unwrap_or("") {
+            "eng.RunPlayerMove" => {
+                since.pop();
+                names.push(std::mem::take(&mut since));
+                out.push(Logged { draw: Draw::Unknown { lo: 0, hi: 0x7fff_ffff }, between: names.len() - 1 });
+                game_bot = Some(out.len() - 1);
+                continue;
+            }
+            "dll.CmdStart" if game_bot.is_some() => {
+                if let (Some(i), Some(s)) = (game_bot.take(), a["seed"].as_i64()) {
+                    out[i].draw = Draw::Long { lo: 0, hi: 0x7fff_ffff, r: s as i32 };
+                }
+                since.pop();
+                continue;
+            }
+            "eng.RandomLong" | "eng.RandomFloat" | "dll.PM_Move" => {}
+            f if v["k"].as_str() == Some("call") && f.starts_with("dll.") => game_bot = None,
+            _ => {}
         }
         let draw = match v["fn"].as_str().unwrap_or("") {
             "spy.RunPlayerMove" if v["k"].as_str() == Some("call") => Some(Draw::Unknown { lo: 0, hi: 0x7fff_ffff }),

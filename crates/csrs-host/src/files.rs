@@ -174,6 +174,11 @@ impl Resources for DirResources {
     fn size(&self, path: &str) -> Option<u64> {
         std::fs::metadata(self.find(path)?).ok().map(|m| m.len())
     }
+    /// The game folder only (`FS_LoadDirectFile("cstrike/<path>")`, which opens the path as given).
+    fn load_config(&self, path: &str) -> Option<Vec<u8>> {
+        let dir = self.game_dir.as_ref()?;
+        std::fs::read(dir.join(game_path(path)?)).ok()
+    }
     fn describe(&self) -> String {
         if self.game_dir.is_some() { "game folder, then game data directory (cstrike, then valve)".into() } else { "game data directory (cstrike, then valve)".into() }
     }

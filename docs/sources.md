@@ -1051,3 +1051,28 @@ No web sources were used.
   without `configs/zbot/` (6e-14); its `/csjs/cstrike/` listing and the SHA-256 of its configuration files;
   `cf r2 objects list/get/put` against the existing bucket (6e-13); `curl` through the asset host for 719 objects and
   the manifests; `scripts/play-probe.sh` against an i686 `csrs-server`, and the recording replayed (6e-15).
+
+## Session 32: S4 task 9 (D33), read and run 2026-12-15
+
+- **Xash3D (the fork's engine, read-only):** `public/xash3d_mathlib.h:21` (`<tgmath.h>`); `engine/server/sv_pmove.c:53-56`,
+  `:136-154`, `:238-245` (`SV_ShouldUnlagForPlayer` and its callers); `engine/server/sv_world.c:664-665` (the
+  `SOLID_NOT` link), `:1105-1140` (`SV_ClipToLinks`' filters, the glass rule at `:1129-1131`);
+  `engine/server/sv_game.c:1229-1248` (`SV_ClientFromEdict`), `:1467-1515` (`SV_FindEntityByString`), `:1551-1590`
+  (`pfnFindEntityInSphere`), `:3812-3821` (`pfnRunPlayerMove`'s usercmd); `engine/server/sv_frame.c:929-961`
+  (`SV_InactivateClients`); `engine/server/sv_init.c:681-720` (`SV_DeactivateServer`), `:950-962` (`SV_SpawnServer`'s
+  configuration files); `engine/server/sv_main.c:81-82`, `:949-950` (the configuration cvars), `:1104-1145`
+  (`SV_FinalMessage`), `:1180-1215` (`SV_Shutdown`); `engine/common/host.c:1405-1453` (start-up, `exec server.cfg`
+  after the command line), `:1435`, `:1466` (`host.realtime`); `engine/common/host_state.c:60-100` (`COM_LoadLevel`);
+  `engine/common/cmd.c:1328-1384` (`Cmd_Exec_f`); `engine/server/sv_cmds.c:197-216` (`SV_Map_f`).
+- **ReGameDLL (bundled, read-only):** `dlls/player.cpp:4228-4365` (`CanSeeUseable`, `PlayerUse`'s improved-hostage
+  path); `dlls/hostage/hostage.cpp:881-960` (`CHostage::Use`), `:983` (`Touched_A_Hostage`).
+- **Upstream ReGameDLL_CS** (the local read-only clone in `target/zbot-audit/`, master `856e0d2`): `2b31a76` read with
+  `git log`, `git show --stat`, `git format-patch` (kept in `private/s9/upstream/`); `LICENSE-TRANSITION.md`; the
+  headers of `game_shared/bot/nav_area.h` and `nav_file.h` at that commit.
+- **Steam libraries on this machine, listed read-only:** both libraries' `steamapps/` (app manifests 10 and 80) and the
+  Counter-Strike folder's `cstrike/sound/radio`, `cstrike/sound/hostage`, `cstrike/models` and `cstrike/maps`. Nothing
+  copied.
+- **Ran:** `e2e/s4/zbot-ref.sh` four times (`dust2-1`, `dust2-2`, `office-hostages-1`, `office-bots-1`) on the reference
+  image with the reference engine and library through the spy; `rng_oracle` on each session; `zbot_ref.rs`,
+  `hostages.rs` (classic and improved), `bots.rs` and `scripts/gamedll-m1.sh` in the `csrs-rust-i686` image;
+  `csrs-assets profile`, `stage --overlay --shared` and `serve --objects` locally (no upload).

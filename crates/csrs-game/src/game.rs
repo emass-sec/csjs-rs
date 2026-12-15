@@ -76,6 +76,13 @@ pub trait Game<C: Context> {
     fn client_kill(&mut self, _cx: &mut C, _c: ClientId) {}
     /// `ClientCommand`: a client's string command that is not one of the engine's (`SV_ExecuteClientCommand`).
     fn client_command(&mut self, _cx: &mut C, _c: ClientId, _text: &str) {}
+    /// A console line from the engine's command buffer (S4 task 9; `Cmd_ExecuteString` finding a command the game
+    /// registered): `true` when the game has the line's command and ran it. The engine runs its own commands and
+    /// cvars for lines the game does not take. Called at the engine's command points (a console line between
+    /// frames), never nested.
+    fn server_command(&mut self, _cx: &mut C, _line: &str) -> bool {
+        false
+    }
     /// `ClientUserInfoChanged`, after the engine read the name, rate and update rate (`SV_UserinfoChanged`).
     fn userinfo_changed(&mut self, _cx: &mut C, _c: ClientId, _info: &str) {}
 
@@ -86,6 +93,13 @@ pub trait Game<C: Context> {
     fn player_move(&mut self, cx: &mut C, c: ClientId, mv: &mut PlayerMoveState);
     fn post_think(&mut self, _cx: &mut C, _c: ClientId) {}
     fn cmd_end(&mut self, _cx: &mut C, _c: ClientId) {}
+    /// `AllowLagCompensation` (`SV_ShouldUnlagForPlayer`, `sv_pmove.c:136-154`): whether the game allows the engine's
+    /// lag compensation. The engine asks where C asks, during a command (S4 task 9): for each client edict copied into
+    /// the movement lists, for a network client before its command, and again after it when C would rewind. This
+    /// engine does not rewind (no lag compensation yet); it reports where C would.
+    fn allow_lag_compensation(&mut self, _cx: &mut C) -> bool {
+        true
+    }
 
     // ---- the network frame (5c): queries only, the simulation cannot change (section 9) ----
     //

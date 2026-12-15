@@ -32,8 +32,6 @@
 98	No call site.
 100	No call site.
 101	No call site.
-103	Bots (`game_shared/bot/bot.h:53-57`): need `bot_enable`, a console command, a profile and navigation files the data lacks (6e-6). The engine has fake clients since 6a.
-104	Bots (`game_shared/bot/bot.cpp:298`), as 103.
 105	Respawning map-placed weapons (`dlls/multiplay_gamerules.cpp:4229`); on no stock map.
 114	`EMIT_SOUND_MSG`/`STOP_SOUND_MSG` (`dlls/util.h:182-187`), with no caller.
 127	No call site.
@@ -46,7 +44,6 @@
 139	No call site.
 144	No call site.
 145	No call site.
-146	Bots' navigation files (`game_shared/bot/nav_file.cpp:598`, `:763`, `:827`), as 103.
 149	The tutor (`dlls/tutor_cs_tutor.cpp:995`): off on a dedicated server (`tutor_enable` is not a server variable, `dlls/tutor.cpp:55-66`).
 150	The tutor (`dlls/tutor_base_tutor.cpp:209`), as 149.
 151	The tutor (`dlls/tutor_cs_tutor.cpp:437`), as 149.

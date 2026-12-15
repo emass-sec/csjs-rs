@@ -32,6 +32,13 @@
 # protocol log in client.err, for a census of the DevTools messages), VIEWPORT=WxH (800x600), CHROME_ARGS (extra
 # Chromium flags), IGNORE_DEFAULT_ARGS (Playwright default flags to leave out).
 #
+# S4 task 9 (GAME=library): GAME_DIR, a profile folder searched before the game data (`--game-dir`: game_init.cfg with
+# bot_enable 1, the bot data and meshes, configs/README.md); the game's file system (csrs-fs-stdio, built beside the
+# i686 server) is mounted; SERVER_CONSOLE, console lines separated by `;` appended to the server's console file once it
+# has started (`--console`: `bot_add_t;bot_add_ct`); RECORD=1 keeps the session's recording (`--record`, session.rec,
+# for e2e/s4/replay.sh); ASSET_OBJECTS, a second staged tree whose objects the asset server serves when STAGE lacks
+# them (a profile stage beside the reference stage: `csrs-assets serve --objects`).
+#
 # Usage: GAME_DATA=... STAGE=... VALVE_ZIP=... [GAME=synth|library] [GAMELIB=...] [ACTIONS=...] [CONSOLE_ALL=1]
 #        e2e/s4/browser.sh <run-name>
 # Needs: scripts/cargo.sh build --release -p csrs-host -p csrs-capture -p csrs-assets; e2e/a0/prepare.sh. GAME=library also
@@ -97,6 +104,22 @@ guard_watch_start csrs-s4-client
 
 DUMP_MOUNT=""; DUMP_ARG=""
 [ "$GAME" = library ] && [ "${FRAME_DUMP:-0}" = 1 ] && { DUMP_MOUNT="-v $OUT:/out"; DUMP_ARG="--frame-dump /out/frames.bin"; }
+# S4 task 9: the profile folder, the game's file system, the console file and the recording (library only).
+LIB_EXTRA=""; LIB_ARGS=""
+if [ "$GAME" = library ]; then
+  case "$OUT${GAME_DIR:-}" in *[[:space:]]*) echo "paths with spaces are not supported here" >&2; exit 1;; esac
+  DUMP_MOUNT="-v $OUT:/out"
+  FS="$ROOT/target/i686-unknown-linux-gnu/release/libcsrs_fs_stdio.so"
+  [ -f "$FS" ] && { LIB_EXTRA="--mount type=bind,src=$FS,dst=/lib/libcsrs_fs_stdio.so,readonly"; LIB_ARGS="--fs-stdio /lib/libcsrs_fs_stdio.so"; }
+  [ -n "${GAME_DIR:-}" ] && { LIB_EXTRA="$LIB_EXTRA --mount type=bind,src=$(realpath "$GAME_DIR"),dst=/game,readonly"; LIB_ARGS="$LIB_ARGS --game-dir /game"; }
+  : > "$OUT/console.in"; LIB_ARGS="$LIB_ARGS --console /out/console.in"
+  [ "${RECORD:-0}" = 1 ] && LIB_ARGS="$LIB_ARGS --record /out/session.rec"
+  printf 'game_dir=%s
+server_console=%s
+record=%s
+asset_objects=%s
+' "${GAME_DIR:-}" "${SERVER_CONSOLE:-}" "${RECORD:-0}" "${ASSET_OBJECTS:-}" >> "$OUT/run.txt"
+fi
 if [ "$GAME" = c ]; then
   # SERVER_ARGS are the C engine's own (+cvar value ...).
   docker run -d --name csrs-s4-server --network "$NET" --memory 1g -u "$(id -u):$(id -g)" \
@@ -109,9 +132,13 @@ if [ "$GAME" = c ]; then
 elif [ "$GAME" = library ]; then
   docker run -d --name csrs-s4-server $DUMP_MOUNT --network "$NET" --memory 1g -u "$(id -u):$(id -g)" \
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$LIB_SERVER,dst=/csrs-server,readonly" \
-    --mount "type=bind,src=$GAMELIB,dst=/lib/cs_server.so,readonly" --entrypoint /csrs-server csrs-rust-i686 \
+    --mount "type=bind,src=$GAMELIB,dst=/lib/cs_server.so,readonly" $LIB_EXTRA --entrypoint /csrs-server csrs-rust-i686 \
     --root /data --map de_dust2 --listen 0.0.0.0:27016 --maxplayers 4 --max-edicts 2048 --game library \
-    --library /lib/cs_server.so --cvar mp_freezetime=0 ${DUMP_ARG:-} $SERVER_ARGS >/dev/null
+    --library /lib/cs_server.so --cvar mp_freezetime=0 ${DUMP_ARG:-} $LIB_ARGS $SERVER_ARGS >/dev/null
+  if [ -n "${SERVER_CONSOLE:-}" ]; then
+    sleep 3
+    echo "$SERVER_CONSOLE" | tr ';' '\n' >> "$OUT/console.in"
+  fi
 else
   docker run -d --name csrs-s4-server --network "$NET" --memory 1g -u "$(id -u):$(id -g)" \
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$BIN/csrs-server,dst=/csrs-server,readonly" \
@@ -121,9 +148,11 @@ WS_HOST=csrs-s4-proxy; [ "$PROXY" = 0 ] && WS_HOST=csrs-s4-server
 [ "$PROXY" = 0 ] || docker run -d --rm --name csrs-s4-proxy --network "$NET" -u "$(id -u):$(id -g)" -v "$OUT:/out" \
   --mount "type=bind,src=$BIN/csrs-capture,dst=/csrs-capture,readonly" \
   rust:1-bookworm /csrs-capture proxy --listen 0.0.0.0:27016 --upstream csrs-s4-server:27016 -o /out/capture.cap >/dev/null
+OBJ_MOUNT=""; OBJ_ARG=""
+[ -n "${ASSET_OBJECTS:-}" ] && { OBJ_MOUNT="--mount type=bind,src=$(realpath "$ASSET_OBJECTS"),dst=/objects,readonly"; OBJ_ARG="--objects /objects"; }
 docker run -d --rm --name csrs-s4-assets --network "$NET" -u "$(id -u):$(id -g)" \
-  --mount "type=bind,src=$STAGE,dst=/stage,readonly" --mount "type=bind,src=$BIN/csrs-assets,dst=/csrs-assets,readonly" \
-  rust:1-bookworm /csrs-assets serve /stage --listen 0.0.0.0:8081 >/dev/null
+  --mount "type=bind,src=$STAGE,dst=/stage,readonly" $OBJ_MOUNT --mount "type=bind,src=$BIN/csrs-assets,dst=/csrs-assets,readonly" \
+  -v "$OUT:/out" rust:1-bookworm /csrs-assets serve /stage --listen 0.0.0.0:8081 $OBJ_ARG --log /out/assets.log >/dev/null
 sleep 2
 # The walk goes through console commands (+forward ... -forward): in this headless browser a key hold stretches and
 # only part of it reaches the game (docs/headless-browser-memory.md), while a console command holds until released.
@@ -159,6 +188,16 @@ timeout 60 docker logs csrs-s4-server > "$OUT/server.log" 2>&1 || true
 # The server container is kept (no --rm) so that a server which exited still has its log and exit code.
 echo "server: $(timeout 10 docker inspect -f '{{.State.Status}} exit {{.State.ExitCode}}' csrs-s4-server 2>/dev/null)" | tee -a "$OUT/run.txt"
 rm -rf "$OUT/client/profile"
+if [ "$GAME" = library ] && [ "${RECORD:-0}" = 1 ] && [ -f "$OUT/session.rec" ]; then
+  # The recording replayed offline by the same binary with the same arguments: every step must send the same bytes.
+  timeout 600 docker run --rm --network none -u "$(id -u):$(id -g)" -v "$OUT:/out" \
+    --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$LIB_SERVER,dst=/csrs-server,readonly" \
+    --mount "type=bind,src=$GAMELIB,dst=/lib/cs_server.so,readonly" $LIB_EXTRA --entrypoint /csrs-server csrs-rust-i686 \
+    --root /data --map de_dust2 --listen 0.0.0.0:27016 --maxplayers 4 --max-edicts 2048 --game library \
+    --library /lib/cs_server.so --cvar mp_freezetime=0 ${DUMP_ARG:-} $LIB_ARGS $SERVER_ARGS --replay /out/session.rec \
+    > "$OUT/replay.json" 2> "$OUT/replay.log" && R=0 || R=$?
+  echo "replay: exit $R $(cat "$OUT/replay.json")" | tee -a "$OUT/run.txt"
+fi
 if [ "$GAME" != synth ] && [ "$PROXY" != 0 ]; then
   # S3's verifiers, as e2e/s4/library-probe.sh runs them (scripts/cargo.sh's container: the repository at /src).
   for v in netchan msg signon; do

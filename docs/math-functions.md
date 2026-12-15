@@ -3,6 +3,11 @@
 Status: findings **verified** 2026-12-07 (built, run and measured in session 9, unless marked). The proposal at the end
 was **approved by you on 2026-12-08 (D16)** and is implemented: `crates/csrs-math`, used by `csrs-pmove`
 (`docs/s2-results.md`). `atan2f`, `acosf` and `powf` stay deferred until a stage needs them.
+*S4 task 9 (`docs/s4-results.md` 9-3):* the engine's `VecToAngles`, `VecToYaw` and `Matrix4x4_ConvertToEntity` call
+`atan2f` (Xash's `xash3d_mathlib.h:21` includes `<tgmath.h>`). The engine uses `f32::atan2`, which is glibc's `atan2f`
+in the i686 build (glibc 2.36-9+deb12u14 in the reference image and the Rust image, the same package). That makes it
+equal to C there, but not portable: a wasm build would need `atan2f` in `csrs-math`, as the movement code's `sinf`/`cosf`
+are. It is a candidate for S5.
 
 Experiments: `experiments/math-parity/` (the math functions, exhaustively) and `experiments/client-parity/` (the client's
 movement code in the replay harness). Reference recordings: C1-C4 made with the SSE2 library **and** the SSE2 engine

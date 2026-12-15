@@ -224,15 +224,21 @@ fn find<S: EntityStore>(e: &Engine<S>, after: Option<EntityId>, field: StrField,
     if value.is_empty() {
         return None;
     }
-    searchable(e, after).find(|&i| *e.store.string_bytes(field.get(e.rec(i))) == *value).map(|i| e.id_of(i))
+    let spawned_only = e.settings.max_clients != 1;
+    searchable(e, after, spawned_only).find(|&i| *e.store.string_bytes(field.get(e.rec(i))) == *value).map(|i| e.id_of(i))
 }
 
 /// The slots the find services walk: in use, after `after`'s slot, a client slot only while its client is spawned
-/// (`SV_ClientFromEdict(ent, true)`, which with one slot takes any).
-fn searchable<S: EntityStore>(e: &Engine<S>, after: Option<EntityId>) -> impl Iterator<Item = usize> + '_ {
-    let start = after.map_or(0, |a| usize::from(a.index()) + 1);
+/// when `spawned_only` (`SV_ClientFromEdict(ent, spawned_only)`, `sv_game.c:1229-1248`: the string search passes
+/// `svs.maxclients != 1`, `:1499`; the sphere search always `true`, `:1568-1569`), else any client slot in use.
+/// Without `after` the walk starts at slot 1: both C loops begin `e = 0; for( e++; ...)` (`sv_game.c:1475-1492`,
+/// `:1553-1560`), so the world is never an answer.
+/// (S4 task 9: from slot 0, a sphere around a point within its radius of the world's box at the origin answered the
+/// world, where C went on to the first player; found against the C bot session on `cs_office`.)
+fn searchable<S: EntityStore>(e: &Engine<S>, after: Option<EntityId>, spawned_only: bool) -> impl Iterator<Item = usize> + '_ {
+    let start = after.map_or(1, |a| usize::from(a.index()) + 1);
     let max_clients = usize::from(e.settings.max_clients);
-    let client_ok = move |i: usize| i == 0 || i > max_clients || max_clients == 1 || e.clients.get(i - 1).is_some_and(Client::spawned);
+    let client_ok = move |i: usize| i == 0 || i > max_clients || !spawned_only || e.clients.get(i - 1).is_some_and(Client::spawned);
     (start..e.num_entities).filter(move |&i| e.in_use(i) && client_ok(i))
 }
 
@@ -240,7 +246,7 @@ fn searchable<S: EntityStore>(e: &Engine<S>, after: Option<EntityId>) -> impl It
 /// while it is not over the radius squared, must be under it.
 fn find_in_sphere<S: EntityStore>(e: &Engine<S>, after: Option<EntityId>, org: Vec3, radius: f32) -> Option<EntityId> {
     let r2 = radius * radius;
-    searchable(e, after)
+    searchable(e, after, true)
         .find(|&i| {
             let (lo, hi) = (e.rec(i).absmin(), e.rec(i).absmax());
             let mut d = 0.0f32;
@@ -746,6 +752,32 @@ impl<S: EntityStore> Context for Cx<'_, S> {
 
     fn file_size(&mut self, path: &str) -> Option<u64> {
         self.e.resources.size(path)
+    }
+
+    fn engine_file_size(&mut self, path: &str) -> Option<u64> {
+        self.e.engine_file_size(path)
+    }
+
+    fn server_command(&mut self, text: &str) {
+        self.e.server_command_text(text);
+    }
+
+    fn server_execute(&mut self) {
+        self.e.nested("ServerExecute", |e, g| e.cbuf_execute(g));
+    }
+
+    fn create_fake_client(&mut self, name: &str) -> Option<EntityId> {
+        self.e.nested("CreateFakeClient", |e, g| e.fake_connect(g, name)).flatten()
+    }
+
+    fn run_player_move(&mut self, ent: EntityId, mv: &csrs_game::BotMove) -> bool {
+        // `SV_ClientFromEdict(pClient, true)`: a valid edict of a client slot whose client is spawned.
+        let i = usize::from(ent.index());
+        if self.e.resolve(ent).is_none() || i == 0 || i > self.e.clients.len() {
+            return false;
+        }
+        let c = ClientId((i - 1) as u8);
+        self.e.nested("RunPlayerMove", |e, g| e.run_player_move(g, c, mv).is_ok()).unwrap_or(false)
     }
 
     fn change_level(&mut self, level: &str, landmark: &str) {

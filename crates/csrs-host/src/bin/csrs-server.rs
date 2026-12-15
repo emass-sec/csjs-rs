@@ -21,7 +21,10 @@
 //! - `--console <file>` reads commands appended to that file (one per line, checked four times a second): `mark
 //!   <note>` (a timestamped marker in the status output, the metrics and the recording), `trace on|off` (the game
 //!   adapter's call trace to stderr), `trace filter <part>[,<part>...]|off` (only calls whose name contains a part),
-//!   `status` (a status line now). Each command is echoed as `console: ...`.
+//!   `status` (a status line now). Any other line goes to the engine's console between frames (S4 task 9): the
+//!   engine's `exec`, `kick`, `echo`, `wait`, a cvar read or write, or one of the game's commands (`bot_add_t`,
+//!   `bot_kick`, `bot_quota 2`); it changes the simulation, so it is kept in the recording (`--record`) and a replay
+//!   runs it at the same point. Each command is echoed as `console: ...`.
 //!
 //! `--nudge` (diagnostics, pairs in time order) moves player 1 up by `dz` units `t` seconds after start ([`csrs_engine::Engine::nudge_entity`]):
 //! the positive control of a prediction measurement, as S1's `ent_fire 1 moveup` was on the C server.
@@ -45,7 +48,8 @@
 //!
 //! The root is the folder holding `cstrike/` and `valve/`; it is checked before anything loads. `--game-dir` names a
 //! folder searched before the root's, as the C server searches its own writable `cstrike/` before `-rodir` (the CSJS
-//! image keeps `server.cfg` and `mapcycle.txt` there; the engine runs no `server.cfg`: set its cvars with `--cvar`). The engine's
+//! image keeps `server.cfg` and `mapcycle.txt` there; the server runs its `server.cfg` after the `--cvar` values, as C runs it after the command line, then the
+//! map's `maps/<map>_load.cfg`). The engine's
 //! messages go to stderr; one status line per second to stdout.
 
 use std::net::SocketAddr;
@@ -400,7 +404,9 @@ where
                         #[cfg(not(all(target_os = "linux", target_arch = "x86")))]
                         let _ = filter;
                     }
-                    _ => println!("console: unknown command (mark <note>, status, trace on|off, trace filter <part>[,<part>...]|off)"),
+                    // Anything else is a line for the engine's console (S4 task 9): its commands (`kick`, `exec`),
+                    // cvars, and the game's (`bot_add_t`, `bot_kick`), run now, between frames, and recorded.
+                    _ => s.console_command(&line),
                 }
             }
         }

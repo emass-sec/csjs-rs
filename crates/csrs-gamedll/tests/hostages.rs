@@ -14,7 +14,9 @@
 //! ends the test with the slot's name), no bad argument, no world error.
 //!
 //! Inputs: `CSRS_GAMEDLL`, `GAME_DATA` (as M1), and `CSRS_FS_STDIO` (the `csrs-fs-stdio` library, optional: the game's
-//! file system, which the classic hostages do not use). i686 Linux only; its own process.
+//! file system, which the classic hostages do not use). With `CSRS_HOSTAGE_AI=1` the game's improved hostages run instead
+//! (`hostage_ai_enable 1`), and with `CSRS_BOT_DATA` (S4 task 9: the private profile folder with their models, voices and
+//! the pinned `cs_office.nav`) the test also checks that they did. i686 Linux only; its own process.
 #![cfg(all(target_os = "linux", target_arch = "x86"))]
 
 use std::path::PathBuf;
@@ -82,11 +84,17 @@ fn hostages_follow_are_rescued_and_can_be_killed() {
         eprintln!("CSRS_GAMEDLL or GAME_DATA not set: skipped");
         return;
     };
-    let res = DirResources::open(&data).expect("game data");
+    // `CSRS_BOT_DATA` (S4 task 9): a private profile folder over the game data (`configs/README.md`): the improved
+    // hostages' models and voices and the pinned `cs_office.nav`, without which they walk the classic way.
+    let profile = env_path("CSRS_BOT_DATA");
+    let mut res = DirResources::open(&data).expect("game data");
+    if let Some(p) = &profile {
+        res = res.with_game_dir(p);
+    }
     let tables = Tables::from_delta_lst(&res.load("delta.lst").expect("delta.lst")).expect("delta.lst parses");
     let max_edicts = res.game_info().max_edicts;
     let mut store = CEdictStore::new(max_edicts, 1 << 16).unwrap();
-    let config = Config { filesystem: env_path("CSRS_FS_STDIO"), ..Config::default() };
+    let config = Config { filesystem: env_path("CSRS_FS_STDIO"), call_log: profile.is_some(), ..Config::default() };
     let mut game = CGame::open(&lib, &mut store, config).expect("load the library");
     let mut e = Engine::new(store, Settings { max_clients: 4, max_edicts, ..Settings::default() }, 7);
     e.set_legacy_hooks(game.legacy_hooks());
@@ -99,7 +107,8 @@ fn hostages_follow_are_rescued_and_can_be_killed() {
     }
     // `CSRS_HOSTAGE_AI=1`: the game's other hostages (`hostage_ai_enable 1`: its file system and voice lengths; without
     // a navigation mesh they still walk the classic way, `player.cpp:4313`).
-    let ai = std::env::var_os("CSRS_HOSTAGE_AI").is_some();
+    // Set and not empty (the suite passes it empty for the classic run).
+    let ai = std::env::var_os("CSRS_HOSTAGE_AI").is_some_and(|v| !v.is_empty());
     if ai {
         e.set_cvar("hostage_ai_enable", "1");
     }
@@ -173,9 +182,13 @@ fn hostages_follow_are_rescued_and_can_be_killed() {
             }
             Step::Use => {
                 if t == 20 {
-                    // 48 units from the hostage, towards the hostage's own facing, at its height.
+                    // 48 units from the hostage at its height: east of it for the classic hostages (as since 6e), west
+                    // for the improved ones, whose `+use` needs a line of sight (`CanSeeUseable`, `player.cpp:4228-4252`)
+                    // and east stands behind a window pane (`func_wall` 171, `rendermode 2` with `FL_WORLDBRUSH`, which
+                    // even a glass-ignoring trace hits, `sv_world.c:1130`).
                     let h = origin(&e, follower);
-                    let stand = [h[0] + 48.0, h[1], h[2] + 36.0];
+                    let side = if ai { -48.0 } else { 48.0 };
+                    let stand = [h[0] + side, h[1], h[2] + 36.0];
                     eprintln!("hostages: the rescuer placed at {stand:?}, the hostage at {h:?}");
                     assert!(e.place_entity(rescuer, stand));
                 }
@@ -290,6 +303,15 @@ fn hostages_follow_are_rescued_and_can_be_killed() {
     assert_eq!(r.bad_args.iter().sum::<u64>(), 0, "bad arguments {:?}", r.notes);
     assert!(e.world_errors().is_empty(), "world errors {:?}", e.world_errors());
     assert_eq!(step, Step::Done, "stopped at {step:?}: reached {reached:?}");
+    if ai && profile.is_some() {
+        // The improved hostages ran: the game kept `hostage_ai_enable` (it sets it back to 0 when a model is missing,
+        // `hostage.cpp:306`), read the mesh, and looked up and timed its voices.
+        let nav = r.log.iter().any(|l| l.name == "eng.LoadFileForMe" && l.arg.as_deref().is_some_and(|a| a.replace('\\', "/") == "maps/cs_office.nav") && l.result.as_deref().is_some_and(|n| n != "null"));
+        eprintln!("hostages: improved: mesh read {nav}, hostage_ai_enable {}", e.cvars().string("hostage_ai_enable"));
+        assert!(nav, "the game read maps/cs_office.nav (the pinned mesh)");
+        assert_eq!(e.cvars().string("hostage_ai_enable"), "1", "the improved hostages' models were found");
+        assert!(r.calls[147] > 0, "the voices were timed (GetApproxWavePlayLen)");
+    }
     assert!(follow_moved > 48.0, "the hostage did not follow ({follow_moved:.1} units)");
     for p in &probes {
         assert!(p.read_errors.is_empty(), "{:?}", p.read_errors);

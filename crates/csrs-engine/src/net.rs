@@ -327,7 +327,7 @@ impl NetServer {
                 told.push(ci);
             }
         }
-        e.inactivate_clients();
+        e.inactivate_clients(game);
         let mut msg = BitWriter::new(64);
         svc::write(&mut msg, &self.tables, &Svc::StuffText(csrs_msg::Text::new(b"reconnect\n")));
         for _ in 0..2 {
@@ -788,6 +788,8 @@ impl NetServer {
             self.conns[ci] = None;
             e.set_net_state(ClientId(ci as u8), NetState::Free);
         }
+        // A kicked fake client's zombie (S4 task 9): freed at the same check as a connection's.
+        e.free_fake_zombies(|ci| self.conns.get(ci).is_some_and(|c| c.is_some()));
         let realtime = e.realtime;
         for ci in 0..self.conns.len() {
             let Some(conn) = self.conns[ci].as_ref() else { continue };
@@ -799,6 +801,10 @@ impl NetServer {
             if late {
                 self.drop_conn(e, game, t, ci, "timed out");
             }
+        }
+        // Network clients a console `kick` named since the last frame (`SV_KickPlayer`; the drop is the transport's).
+        for c in e.take_pending_kicks() {
+            self.drop_conn(e, game, t, usize::from(c.0), "Kicked");
         }
     }
 }

@@ -48,13 +48,29 @@ pub const MAIN_FIELDS: &[(&str, &str)] = &[
     ("eng.FindEntityByString", "r.r"),
     ("eng.FindClientInPVS", "r.r"),
     ("eng.TraceLine", "a.nm"),
+    ("eng.FindEntityInSphere", "a.rad"),
+    ("eng.FindEntityInSphere", "r.r"),
+    ("eng.PointContents", "a.p"),
+    ("eng.PointContents", "r.r"),
+    // S4 task 9 (players and bots).
+    ("eng.CVarGetString", "r.r"),
+    ("eng.MessageEnd", "a.args"),
+    ("eng.EmitSound", "a.sample"),
+    ("eng.CanSkipPlayer", "r.r"),
+    ("eng.GetPlayerUserId", "r.r"),
+    ("eng.SetClientMaxspeed", "a.v"),
 ];
 
 /// Reference facts left uncompared on purpose (S4 task 6c, the 66 categories), each with its reason. [`compare`]
 /// fails on any other key recorded only by the reference, so a new gap cannot pass unnoticed.
 pub const JUSTIFIED: &[(&str, &str, &str)] = &[
     ("dll.PM_Init", "r.v2_seq", "the spy's own movement-stream counter, not game state"),
+    ("dll.PM_Move", "r.v2_seq", "the spy's own movement-stream counter, not game state"),
     ("eng.StaticDecal", "a.untyped", "the spy logs the slot untyped in the v1 recordings: there is no reference value; the adapter's typed record has no counterpart"),
+    ("eng.CreateFakeClient", "a.untyped", "logged untyped by the spy (S4 task 9): a name only; zbot_ref.rs lowers the adapter's typed record to that form"),
+    ("eng.RunPlayerMove", "a.untyped", "logged untyped by the spy (S4 task 9): the command's seed is compared through the CmdStart that follows"),
+    ("eng.GetFileSize", "a.untyped", "logged untyped by the spy (S4 task 9): a name only"),
+    ("eng.GetApproxWavePlayLen", "a.untyped", "logged untyped by the spy (S4 task 9): a name only; the lengths reach the game's chatter timing, which the following calls show"),
     ("eng.CVarGetPointer", "r.r", "the null answer for an unknown name, compared as the call's answer (null)"),
     ("eng.LoadFileForMe", "r.r", "a pointer, or null for a missing file; compared through the answer (the length, or null)"),
     ("eng.LoadFileForMe", "r.sha256", "the file's hash: both sides read the same game data; the length is compared as the answer"),
@@ -150,6 +166,12 @@ pub fn c_arg(name: &str, a: &serde_json::Value) -> Option<String> {
         "eng.TraceLine" => format!("{} {} {}", fact_text(&a["s"])?, fact_text(&a["e"])?, num(&a["nm"])),
         "eng.ModelFrames" => num(&a["mi"]),
         "eng.FindEntityByString" => format!("{} {}", fact_text(&a["field"])?, fact_text(&a["value"])?),
+        // S4 task 9 (zBot).
+        "eng.FindEntityInSphere" => num(&a["rad"]),
+        "eng.PointContents" => fact_text(&a["p"])?,
+        "eng.EmitSound" => s(&a["sample"])?,
+        "eng.InfoKeyValue" | "eng.SetClientKeyValue" => s(&a["key"])?,
+        "eng.SetClientMaxspeed" => num(&a["v"]),
         _ => s(&a["name"])?,
     })
 }
@@ -164,7 +186,8 @@ pub fn c_result(name: &str, r: &serde_json::Value) -> Option<String> {
         "eng.LoadFileForMe" => if r["len"].is_null() { "null".into() } else { num(&r["len"]) },
         // S4 task 6c.
         "eng.ModelFrames" => num(&r["r"]),
-        "eng.FindEntityByString" | "eng.FindClientInPVS" => s(&r["r"])?,
+        "eng.FindEntityByString" | "eng.FindClientInPVS" | "eng.FindEntityInSphere" => s(&r["r"])?,
+        "eng.PointContents" | "eng.CanSkipPlayer" | "eng.GetPlayerUserId" => num(&r["r"]),
         _ => return None,
     })
 }
@@ -208,6 +231,16 @@ pub fn reference(path: &Path) -> Vec<Call> {
 /// The frames a map runs between its load and the next level change are kept apart, in [`Load::frames`] and
 /// [`Load::frame_calls`]. A load with no `CreateBaseline` (the session's final shutdown) is left out.
 pub fn reference_loads(path: &Path) -> Vec<Load> {
+    loads(path, false)
+}
+
+/// As [`reference_loads`], keeping the frames after the last load up to the session's final `ServerDeactivate` (S4
+/// task 9: a session of one map, ended by the operator's `quit`).
+pub fn reference_session(path: &Path) -> Vec<Load> {
+    loads(path, true)
+}
+
+fn loads(path: &Path, keep_last_frames: bool) -> Vec<Load> {
     let text = std::fs::read_to_string(path).expect("reference call log");
     let mut loads: Vec<Load> = Vec::new();
     // `true` while reading a load; `false` between a load's baselines and the next level change, when calls go to
@@ -291,7 +324,7 @@ pub fn reference_loads(path: &Path) -> Vec<Load> {
         out.push(call);
     }
     // The frames after the last load end with the session, not with a level change.
-    if let Some(l) = loads.last_mut() {
+    if let Some(l) = loads.last_mut().filter(|_| !keep_last_frames) {
         l.frames.clear();
         l.frame_calls.clear();
     }

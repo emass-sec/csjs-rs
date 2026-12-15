@@ -18,6 +18,12 @@ pub trait Resources {
     fn size(&self, path: &str) -> Option<u64> {
         self.load(path).map(|b| b.len() as u64)
     }
+    /// A configuration file for `exec` (S4 task 9): the CSJS engine reads one only from the deployed game folder,
+    /// never from the read-only data or its archives (`Cmd_ExecScript`, `cmd.c:1222-1241`, `XASH_DEDICATED`). The
+    /// default has no game folder.
+    fn load_config(&self, _path: &str) -> Option<Vec<u8>> {
+        None
+    }
     /// A description of where the files come from, for messages (no absolute paths in reports).
     fn describe(&self) -> String {
         "resources".into()
@@ -128,6 +134,31 @@ pub struct NoResources;
 impl Resources for NoResources {
     fn load(&self, _path: &str) -> Option<Vec<u8>> {
         None
+    }
+}
+
+/// `COM_CheckNastyPath` (`public/crtlib.c:671-704`): an empty path, a `:`, a `..`, a leading `/` or a `/.`.
+pub(crate) fn nasty_path(path: &str) -> bool {
+    path.is_empty() || path.contains(':') || path.contains("..") || path.starts_with('/') || path.contains("/.")
+}
+
+impl<S: csrs_game::EntityStore> crate::Engine<S> {
+    /// `COM_FileSize` → `FS_FileSize(name, false)` → `FS_Open` (`filesystem/io.c:86-117`, `:892`): up to two leading
+    /// `/` or `\` dropped, a nasty path refused, then the search paths, with the name as given. A backslash is not a
+    /// separator there: on a POSIX host `maps\de_dust2.bsp` names a file no game folder has, and the C reference
+    /// answers -1 (its bots' navigation files record 4294967295 as the map's size, S4 task 9) [verified: the C
+    /// reference's log and the meshes it saved]. No game file has a backslash in its name, so one here is missing.
+    pub(crate) fn engine_file_size(&self, path: &str) -> Option<u64> {
+        let mut p = path;
+        for _ in 0..2 {
+            if let Some(rest) = p.strip_prefix(['/', '\\']) {
+                p = rest;
+            }
+        }
+        if nasty_path(p) || p.contains('\\') {
+            return None;
+        }
+        self.resources.size(p)
     }
 }
 

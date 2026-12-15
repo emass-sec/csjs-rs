@@ -7,11 +7,12 @@
 //! the engine from `OnFreeEntPrivateData` and `SetAbsBox` as it does in C (`DefaultDeploy`'s `ALLOC_STRING`,
 //! `CPointBaseCommand::OnDestroy`'s server commands); every such re-entry works on a child of the engine's borrow.
 
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 use core::ptr;
 
+use csrs_abi::tables::DllFunctions;
 use csrs_abi::types::Edict;
-use csrs_game::{Context, LegacyHooks};
+use csrs_game::{Context, LegacyHooks, NestedEvent};
 
 use crate::active;
 use crate::heap::CHeap;
@@ -28,6 +29,12 @@ pub(crate) struct CLegacy {
     pub live: Cell<bool>,
     /// Set when the engine installs the hooks; the game refuses to run without them (they carry C behaviour).
     pub attached: Cell<bool>,
+    /// The game's table, for the events of nested engine services (S4 task 9: `RunPlayerMove`, `CreateFakeClient`,
+    /// `ServerExecute`).
+    pub dll: DllFunctions,
+    /// The Rust movement port for `Config::compare_movement` (made on first use), shared by the top-level `PM_Move`
+    /// and a bot's nested one. Borrowed only while the port runs, never across a call into C.
+    pub mover: RefCell<Option<csrs_pmove_world::PlayerMover>>,
 }
 
 impl LegacyHooks<CEdictStore> for CLegacy {
@@ -66,6 +73,34 @@ impl LegacyHooks<CEdictStore> for CLegacy {
         report::reraise_if_poisoned();
         if let Some(id) = r.id_of(p) {
             report::state_facts(report::last_exited(), "r.", &*cx, id, &["absmin", "absmax", "org", "vel"]);
+        }
+        true
+    }
+
+    /// The game events of a nested engine service (S4 task 9), each a logged call into C with `cx` lent, exactly as
+    /// the top-level event of the same name ([`crate::CGame`] uses the same functions). An engine that outlived its
+    /// game calls nothing.
+    fn nested(&self, cx: &mut dyn Context<Store = CEdictStore>, ev: NestedEvent<'_>) -> bool {
+        use crate::game::{ev_allow_lag_compensation, ev_client, ev_cmd_end, ev_cmd_start, ev_edict, ev_player_move, ev_server_command, ev_touch, ev_userinfo_changed};
+        if !self.live.get() {
+            if let NestedEvent::ServerCommand { handled, .. } = ev {
+                *handled = false;
+            }
+            return true;
+        }
+        let d = &self.dll;
+        match ev {
+            NestedEvent::CmdStart { client, cmd, seed } => ev_cmd_start(d, cx, client, cmd, seed),
+            NestedEvent::PreThink(c) => ev_client(cx, "dll.PlayerPreThink", c, d.pfnPlayerPreThink),
+            NestedEvent::Think(e) => ev_edict(cx, "dll.Think", e, d.pfnThink),
+            NestedEvent::Touch { e, other, contact } => ev_touch(d, cx, e, other, contact),
+            NestedEvent::PlayerMove { client, state } => ev_player_move(d.pfnPM_Move, cx, client, state, &self.mover),
+            NestedEvent::PostThink(c) => ev_client(cx, "dll.PlayerPostThink", c, d.pfnPlayerPostThink),
+            NestedEvent::CmdEnd(c) => ev_cmd_end(d, cx, c),
+            NestedEvent::AllowLagCompensation { allow } => *allow = ev_allow_lag_compensation(d, cx),
+            NestedEvent::UserinfoChanged { client, info } => ev_userinfo_changed(d, cx, client, info),
+            NestedEvent::ClientDisconnect(c) => ev_client(cx, "dll.ClientDisconnect", c, d.pfnClientDisconnect),
+            NestedEvent::ServerCommand { line, handled } => *handled = ev_server_command(cx, line),
         }
         true
     }

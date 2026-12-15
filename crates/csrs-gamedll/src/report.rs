@@ -561,7 +561,8 @@ fn fact_key(prefix: &'static str, key: &'static str) -> &'static str {
 /// The keys of `st` after `Spawn`.
 pub(crate) const SPAWN_STATE: [&str; 16] = ["model", "mi", "org", "ang", "mins", "maxs", "absmin", "absmax", "solid", "mt", "flags", "eff", "nt", "sf", "tn", "tg"];
 
-/// Writes this thread's whole slot table to `$CSRS_COVERAGE_DIR/<name>.tsv` when dropped, if that variable is set:
+/// Writes this thread's whole slot table to `$CSRS_COVERAGE_DIR/<name><tag>.tsv` when dropped, if that variable is set
+/// (`<tag>` is `$CSRS_COVERAGE_TAG`, empty by default: a test run on several inputs keeps one table per input):
 /// one row per engine slot (number, name, status, calls, unsupported, partial, refused, bad arguments), the status
 /// being `implemented`, `stub` (an out-parameter stub, fail-stop) or `missing` (fail-stop). An integration test holds
 /// one for its whole run, so a failing test writes its table too; `scripts/coverage.py` merges the suite's tables
@@ -581,7 +582,8 @@ impl Drop for CoverageOnDrop {
             let _ = writeln!(s, "{i}\t{}\t{status}\t{}\t{}\t{}\t{}\t{}", ENGINE_FUNCS[i], r.calls[i], r.unsupported[i], r.partial[i], r.refused[i], r.bad_args[i]);
         }
         let _ = std::fs::create_dir_all(&dir);
-        if let Err(e) = std::fs::write(dir.join(format!("{}.tsv", self.0)), s) {
+        let tag = std::env::var("CSRS_COVERAGE_TAG").unwrap_or_default();
+        if let Err(e) = std::fs::write(dir.join(format!("{}{tag}.tsv", self.0)), s) {
             eprintln!("coverage: {}: {e}", self.0);
         }
     }

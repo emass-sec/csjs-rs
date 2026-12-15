@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use csrs_assets::{deps, manifest::Manifest, scan, serve, sets, stage, trace, upload};
+use csrs_assets::{deps, manifest::Manifest, profile, scan, serve, sets, stage, trace, upload};
 
 const USAGE: &str = "usage:
   csrs-assets scan <game-data> [-o <manifest.json>]
@@ -24,19 +24,28 @@ const USAGE: &str = "usage:
       Re-hash every manifest file, decide gzip or identity storage, and write the
       upload plan (object key a/<sha256[0..2]>/<sha256>, sizes, source path). -m writes
       the manifest with the storage fields filled in. No network access.
-  csrs-assets stage <game-data> <manifest.json> <out-dir>
+  csrs-assets stage <game-data> <manifest.json> <out-dir> [--overlay <profile-dir>] [--shared <stage-dir>]
       Write the upload tree outside any git work tree: a/<xx>/<sha256> objects (gzipped
       where the manifest says so, sizes checked), m/<build-id>.json and m/latest.json.
+      --overlay finds a profile's files (a folder laid over cstrike/). A manifest naming
+      a server-only file (rules/server-only.txt) is refused. --shared skips objects another
+      stage already holds (serve --objects serves them from there).
+  csrs-assets profile <manifest.json> <profile-dir> <list.txt>... [-o <manifest.json>]
+      A profile manifest (optional assets): the profile folder's files that the lists
+      name (patterns as for base, matched against the profile) added to the files and
+      to sets.base, storage decided as plan-upload decides it. Server-only files are
+      refused. rules/profile-zbot.txt and rules/profile-hostage-ai.txt are the lists.
   csrs-assets base <manifest.json> <base-list.txt>... [-o <manifest.json>]
       Set sets.base from lists of asset names (one per line, # comments; `*` matches
       any run of characters other than `/`, and a pattern must match a file) and remove
       them from every map set. Names already in global stay in global only.
       rules/client-base.txt is the list of client-side files from the client's source.
-  csrs-assets serve <stage-dir> [--listen <addr:port>] [--origin <origin>] [--log <file>]
+  csrs-assets serve <stage-dir> [--listen <addr:port>] [--origin <origin>] [--log <file>] [--objects <stage-dir>]
       Serve a staged tree locally over HTTP/1.1 with the hosting headers (default
       127.0.0.1:8081, Access-Control-Allow-Origin *). Only a/<xx>/<sha256>,
       m/<build-id>.json and m/latest.json are served. One TSV line per response
-      (unix_ms, method, path, status, body bytes, peer) to --log or stdout.";
+      (unix_ms, method, path, status, body bytes, peer) to --log or stdout. --objects
+      serves a/ objects the stage lacks from another stage (a profile beside the reference).";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -210,14 +219,16 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "stage" => {
-            let a = parse(rest, &[], &[])?;
+            let a = parse(rest, &["--overlay", "--shared"], &[])?;
             let [root, manifest_path, out] = a.positional.as_slice() else { return Err(USAGE.to_string()) };
             let index = index(Path::new(root))?;
+            let overlay = a.options.get("--overlay").map(|d| scan::index_game_dir(Path::new(d), "cstrike").map_err(|e| e.to_string())).transpose()?;
             let manifest = Manifest::read(Path::new(manifest_path))?;
-            let staged = stage::stage(&manifest, &index, Path::new(out))?;
+            let shared = a.options.get("--shared").map(PathBuf::from);
+            let staged = stage::stage_with(&manifest, &index, overlay.as_ref(), shared.as_deref(), Path::new(out))?;
             eprintln!(
-                "{} objects written, {} kept, {} B; manifest {}, then m/latest.json",
-                staged.written, staged.kept, staged.bytes, staged.manifest_key
+                "{} objects written, {} kept, {} in the shared stage, {} B; manifest {}, then m/latest.json",
+                staged.written, staged.kept, staged.shared, staged.bytes, staged.manifest_key
             );
             Ok(())
         }
@@ -242,8 +253,28 @@ fn run(args: &[String]) -> Result<(), String> {
             );
             write_or_print(a.options.get("-o"), &manifest.to_json())
         }
+        "profile" => {
+            let a = parse(rest, &["-o"], &[])?;
+            let [manifest_path, dir, lists @ ..] = a.positional.as_slice() else { return Err(USAGE.to_string()) };
+            if lists.is_empty() {
+                return Err(USAGE.to_string());
+            }
+            let mut manifest = Manifest::read(Path::new(manifest_path))?;
+            let overlay = scan::index_game_dir(Path::new(dir), "cstrike").map_err(|e| e.to_string())?;
+            let lists = lists
+                .iter()
+                .map(|l| std::fs::read_to_string(l).map(|t| (l.clone(), t)).map_err(|e| format!("{l}: {e}")))
+                .collect::<Result<Vec<_>, _>>()?;
+            let s = profile::add_profile(&mut manifest, &overlay, &lists)?;
+            manifest.stamp();
+            eprintln!(
+                "profile: {} files added ({} gzipped), {} already in the reference; sets.base +{} files, +{} B; {} profile files left out ({} server-only)",
+                s.added, s.gzipped, s.shared, s.base_files, s.base_bytes, s.left_out, s.server_only
+            );
+            write_or_print(a.options.get("-o"), &manifest.to_json())
+        }
         "serve" => {
-            let a = parse(rest, &["--listen", "--origin", "--log"], &[])?;
+            let a = parse(rest, &["--listen", "--origin", "--log", "--objects"], &[])?;
             let [dir] = a.positional.as_slice() else { return Err(USAGE.to_string()) };
             let origin = a.options.get("--origin").cloned().unwrap_or_else(|| "*".to_string());
             serve::check_origin(&origin)?;
@@ -254,7 +285,8 @@ fn run(args: &[String]) -> Result<(), String> {
                 ),
                 None => Box::new(std::io::stdout()),
             };
-            serve::serve(serve::Config { root: serve::root(dir)?, allow_origin: origin }, listen, log)
+            let objects = a.options.get("--objects").map(|d| serve::root(d)).transpose()?;
+            serve::serve(serve::Config { root: serve::root(dir)?, allow_origin: origin, objects }, listen, log)
         }
         "-h" | "--help" => {
             println!("{USAGE}");

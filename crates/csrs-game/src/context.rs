@@ -354,4 +354,28 @@ pub trait Context: Query {
     /// A game file's size (`FS_FileSize`), `None` when no search path has it; backslashes count as slashes (the
     /// game's `IFileSystem::FileExists`, `GetFileSize`).
     fn file_size(&mut self, path: &str) -> Option<u64>;
+    /// `pfnGetFileSize` (`COM_FileSize` → `FS_FileSize(name, false)`): the name opened as the C engine opens it, which
+    /// is not [`Context::file_size`]'s way: up to two leading separators dropped, a nasty path refused, and a
+    /// backslash **not** read as a separator, so `maps\de_dust2.bsp` is missing on a POSIX host and the answer is
+    /// `None` (C's -1). The bots' navigation file records this answer as the map's size (S4 task 9).
+    fn engine_file_size(&mut self, path: &str) -> Option<u64>;
+
+    // ---- the console (S4 task 9) ----
+    /// `ServerCommand` (`Cbuf_AddText` after `SV_IsValidCmd`): `text` appended to the engine's command buffer, or
+    /// refused with a console message when it does not end in a newline or `;`.
+    fn server_command(&mut self, text: &str);
+    /// `ServerExecute` (`Cbuf_Execute`): the buffer run now, before this returns: the engine's commands (`exec`,
+    /// `kick`, `echo`, `wait`), cvar reads and writes, and the commands the game registered. **Compatibility only**
+    /// for the game's own commands: they are called back nested, which only a C game library hosted with legacy
+    /// hooks may be (a native game is never re-entered); without the hooks, lines naming no engine command or cvar
+    /// are reported unknown.
+    fn server_execute(&mut self);
+
+    // ---- fake clients (S4 task 9) ----
+    /// `CreateFakeClient` (`SV_FakeConnect`): a bot in the first free client slot, `None` when the server is full.
+    fn create_fake_client(&mut self, name: &str) -> Option<EntityId>;
+    /// `RunPlayerMove`: one command for a fake client, run now (`SV_RunCmd`), its game events called back nested.
+    /// **Compatibility only**, as [`Context::server_execute`]'s game commands: without legacy hooks it is refused
+    /// with a console message. `false` when it did nothing (no spawned fake client for `e`).
+    fn run_player_move(&mut self, e: EntityId, mv: &crate::movement::BotMove) -> bool;
 }

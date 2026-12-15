@@ -1375,3 +1375,18 @@ None of these is legacy-only: a native game uses them as it is. The legacy modul
 The L9 item of section 20 is closed: the level change is recorded from C and compared (6c-2), and the two-map
 test's first-load-only calls are explained by it (`GetGameDescription` only while `hostname` is empty; the game's
 `GameInit` work once per process).
+
+## 22. S4 task 9: bots, the console, and a fourth nested event [verified: code, tests, runs; `docs/s4-results.md` 9]
+
+- **The console** (`csrs-engine/src/cmd.rs`) belongs to the engine, as in C. The game reaches it through
+  `ServerCommand`/`ServerExecute`, and the host through `Engine::console_command`. The game's registered commands are a
+  `Game` event (`Game::server_command`). A native game registers its commands the same way. Nothing here is legacy-only.
+- **Fake clients** (`csrs-engine/src/bot.rs`): `Context::create_fake_client` and `Context::run_player_move` are
+  services. `run_player_move` runs a whole command from inside the game's `StartFrame`, so the movement's
+  `CmdStart`/`PM_Move`/`CmdEnd` re-enter the game. They do so through the legacy hooks (`LegacyHooks::nested`), since
+  `Game` events are never nested (G3). A native game's bots would run their commands as data, without re-entry.
+- **Four nested call sites now:** `SetAbsBox`, `OnFreeEntPrivateData`, the bot command's game events, and
+  `AllowLagCompensation` (`NestedEvent::AllowLagCompensation`). C asks it while it builds the movement's physics lists
+  and around each command (`sv_pmove.c`). The rewind it would enable is not implemented.
+- The FFI rules of section 20 are unchanged: the context is lent down for each nested call, an unsupported slot is
+  fail-stop, and a panic poisons the adapter. The new slots (103, 104, 146, typed `Cmd_*` and `Voice_*`) follow them.
