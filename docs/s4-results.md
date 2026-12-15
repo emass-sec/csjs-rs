@@ -3937,3 +3937,64 @@ Counts only; **all steps passed**:
     reference, as D15 set.
 - Not in the closing replay: `rng_oracle`. It needs the capture's clock second as a search window, and its result
   (11,061 and 8,044 draws, 5b-2) does not depend on code changed since; noted rather than rerun.
+
+### 6e-13. The radio-fix manifest on R2 (D32) [verified, ran]
+
+With the owner's approval (D32), with `cf` and its existing login, as in 6e-2:
+- **Before.** The bucket held four manifests (`…111002Z`, `…121832Z`, `…015458Z`, and `m/latest.json` naming
+  `m/20261214T015458Z.json`) and 4,887 objects under `a/` (listed again, paged).
+- **The new manifest names no new objects.** `m/20261215T052114Z.json` (1,077,470 B) has the same 5,095 paths, file
+  entries and objects as `…015458Z`; only its sets differ (`sets.base` 223 → 262, the radio rule of 6e-3; `global`
+  499). Its 4,887 distinct objects are all in the bucket, none extra. Each has the stored size and an ETag equal to the
+  staged object's MD5. Each staged object's content (gunzipped where stored with gzip) has the manifest's SHA-256 and
+  size. Nothing needed uploading but the manifest and the pointer.
+- **Rollback kept.** The live pointer was downloaded first (`private/backups/r2-latest.json.before-20261215T052114Z`,
+  its MD5 `ec934f7d…` equal to the bucket's ETag). The previous manifest stays in the bucket, served and byte-identical
+  to the local copy (checked after the switch). Rolling back is one upload of that backup as `m/latest.json`.
+- **Upload.** A dry run, then the manifest (returned ETag `b1be3b65…` = the local MD5), checked through the asset host
+  (HTTP 200, `Cache-Control: public, max-age=31536000, immutable`, CORS for `http://localhost:8080`, bytes identical).
+  Then the pointer last (ETag = local MD5; through the host `max-age=60`, `cf-cache-status: DYNAMIC`, bytes identical).
+- **After, through the asset host:** every object of `sets.base`, `sets.global` and the `de_dust2` set (719 distinct,
+  46 of them radio files) answers 200 with the manifest's SHA-256 and size, no `Content-Encoding`, and the CORS header.
+- Not done: a browser session in `r2` mode. The final PT phase 2 session uses it (6e-15).
+
+### 6e-14. ReGameDLL's bots and the Condition Zero hostage AI: the audit (D32) [verified unless marked]
+
+Written up in `docs/zbot-audit.md`, with the pins in `refs/upstream/` and two test profiles in `configs/`. In short:
+- `BUILD_BOTS=OFF` turns off YaPB only. The reference `cs_server.so` contains zBot.
+- The bundled bot, navigation, chatter and hostage code is upstream `2195b47` with two local changes (an Apple-only
+  shuffle; the 4-byte nav connection count that upstream committed later as `50bcd6d`). It lacks upstream's hardened
+  `.nav` loader (`2b31a76`): the bundled one trusts the file's counts and name lengths, so only our own pinned meshes
+  may be loaded.
+- `bot_profiles.zip` and `host_improv.zip` are pinned by SHA-256 (unchanged since 2016, the same at 5.30.0.814 and
+  master `856e0d2`). Complete for the code: 487 of 487 chatter WAVs, 113 of 113 hostage WAVs (13 more unused), and the
+  four CZ hostage models, whose sequences are all internal (no `Mod_LoadCacheFile`). None of the 623 files is in the
+  private data, by path or content.
+- Neither archive has navigation meshes, and bots and the improved hostages both need them. The proposal is to
+  generate them on the C reference.
+- The archives are Condition Zero content with no licence of their own. The owner decides their source.
+- **The profile works on the reference** [ran]. The unmodified image with `configs/zbot` (no CZ data, no network):
+  `bot_enable` 1, the bot commands registered, the missing `BotChatter.db`, `BotProfile.db` and `de_dust2.nav`
+  reported, and `bot_add_t` refused for lack of profiles. Without the profile: `bot_enable` 0, and `bot_quota` and
+  `bot_add_t` are unknown commands.
+- `e2e/a0/run.sh` gains `GAME_INIT_CFG` and `PROFILE_DATA` (a private overlay). `SERVER_CFG` now accepts a relative
+  path. The defaults are unchanged.
+- Planned: S4 task 9 (ReGameDLL bot compatibility on the Rust engine) and the S5 roadmap items (`BUILD-PLAN.md`).
+  Nothing uploaded.
+
+### 6e-15. The final PT phase 2 playtest, prepared (D32) [verified, ran unless marked]
+
+- **`docs/playtest-pt2.md` (new):** the runbook. Four terminals (`SERVER=rust scripts/play-local.sh r2`, with `local`
+  as the fallback; `play-monitor.sh`; `play-browser.sh`; `play-probe.sh`). What to check (every radio-menu call and
+  the automatic calls; blood on hits; a full round with two players; the replay) and what to mark.
+- **`scripts/play-probe.sh` (new):** the second player that the *Done when* asks for. It runs `csrs-probe` against the
+  play server with `jointeam`/`joinclass`, walking or standing, and logs into the session folder. Smoke test against an
+  i686 `csrs-server` on `de_dust2` (scratch folder):
+  - a standing terrorist and a walking counter-terrorist joined their teams: 4,430 and 4,408 messages, 0 read errors,
+    0 refused commands; the server exited 0;
+  - a second run with the defaults (`companion`, terrorists, walking) was recorded and replayed offline: 3,006
+    frames, 0 differing steps.
+  - The first version read `NAME` from the environment, which WSL sets to the computer's name, and used it as the
+    player name. The variables are now `PROBE_NAME`, `PROBE_TEAM`, `PROBE_MOVE` and `PROBE_SECONDS`.
+- The page's first load after the manifest change fetches the 39 new base files (1,281,648 B) and nothing else
+  [verified from the two manifests; the browser not run].

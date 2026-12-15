@@ -1,0 +1,25 @@
+# Upstream resource packages of ReGameDLL_CS, pinned for docs/zbot-audit.md (read 2026-12-15).
+# Names and hashes only: the archives and their contents are game data and are never committed (CLAUDE.md).
+# Fetch: git clone https://github.com/rehlds/ReGameDLL_CS; git checkout <commit>; check sha256 below.
+repository = https://github.com/rehlds/ReGameDLL_CS
+release_tag = 5.30.0.814
+release_commit = 781a68ae1c6fb652cf4fbc894970b4fb4dde19f9
+master_commit_read = 856e0d2361cf1f07bc004ad1c7f9aa3871030d33
+master_commit_date = 2026-12-09T17:29:06+01:00
+bundled_in_csjs = game/cs16-client/3rdparty/ReGameDLL_CS (version.h 5.30.0; closest upstream 2195b47, docs/licensing.md); does not include regamedll/extra/zBot or regamedll/extra/HostageImprov
+
+[zbot]
+path = regamedll/extra/zBot/bot_profiles.zip
+size = 7251139
+sha256 = 39e6e8a137dbbbdef842cdb4318ef1069b3467127a0cc19bdc6eca1d5d693e38
+git_blob = 79fcca87ed79d19748f81b225a332826aa6f7e29 (the same at release_tag: yes)
+last_changed = ba1e521 2016-02-24T03:26:03+06:00
+members = 489 files, 10184372 bytes uncompressed
+
+[hostage-improv]
+path = regamedll/extra/HostageImprov/host_improv.zip
+size = 3800272
+sha256 = 1795a214fcecfcdc8a9d409cfe0f2e902a05575421399c98b37407e8cbeee0cc
+git_blob = 7c8220ed095c8722e767369a1028188215d6e82c (the same at release_tag: yes)
+last_changed = 905064d 2016-05-31T19:30:42+06:00
+members = 134 files, 6674328 bytes uncompressed

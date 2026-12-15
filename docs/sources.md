@@ -1023,3 +1023,31 @@ No web sources were used.
     `game_shared/bot/bot.cpp:298`; `dlls/util.cpp:1676-1692`; `dlls/bot/cs_bot_manager.cpp:258-278`;
     `dlls/bot/cs_bot_init.cpp:335-355`; every macro of `dlls/enginecallback.h` against `dlls/`, `game_shared/`,
     `pm_shared/` (a local scan script, nothing copied).
+
+## Read and run in session 31 after D32 (2026-12-15)
+
+- **Upstream ReGameDLL_CS**, https://github.com/rehlds/ReGameDLL_CS, cloned read-only to `target/zbot-audit/` on
+  2026-12-15: master `856e0d2` (2026-12-09), release tag `5.30.0.814` (`781a68a`; release page via the GitHub API,
+  published 2026-05-18, assets `regamedll-bin-5.30.0.814.zip` 2,124,158 B and its `.asc`). `git log` of
+  `regamedll/extra/zBot/bot_profiles.zip` (`ba1e521`) and `regamedll/extra/HostageImprov/host_improv.zip` (`905064d`);
+  the commits `2b31a76`, `50bcd6d`, `d3401d7`, `815c3f3` and `5.30.0.814..856e0d2`; `LICENSE`, `LICENSE-TRANSITION.md`,
+  `README.md` (the zBot and hostage-AI install notes). The two archives read in memory: member lists, sizes,
+  SHA-256, the text headers of `BotProfile.db` and `BotChatter.db`, the phrase file names, and the studio and
+  sequence-group headers of `hostageA`–`D.mdl` and `hostageA`–`D01.mdl`. Pins: `refs/upstream/`.
+- **The bundled copy** (`~/code/csjs/game/cs16-client/3rdparty/ReGameDLL_CS`, fork `f648675`), compared file by file
+  with `2195b47`, `5.30.0.814` and `856e0d2` in `dlls/bot`, `game_shared/bot` and `dlls/hostage`:
+  `regamedll/regamedll.cpp:31-38`; `dlls/util.cpp:1661-1725`; `dlls/game.cpp:470-520`; `dlls/globals.cpp:13`;
+  `dlls/bot/cs_bot_init.cpp:31-140`, `:337-352`; `dlls/bot/cs_bot_manager.cpp:34-80`, `:228-300`, `:560-600`,
+  `:880-905`, `:1331-1378`, `:1420-1446`; `dlls/bot/cs_bot_manager.h:262-275`; `dlls/bot/cs_bot_chatter.cpp:320-387`,
+  `:419-660`, `:998-1184`; `dlls/bot/cs_bot_radio.cpp:200-320`; `dlls/bot/cs_bot_update.cpp:180-200`;
+  `dlls/bot/cs_bot_learn.cpp:169`, `:470-490`; `game_shared/bot/nav_file.cpp:80-180`, `:560-610`, `:700-840`;
+  `game_shared/steam_util.h:31-60`; `dlls/hostage/hostage.cpp:31-195`, `:260-370`, `:1440-1600`; `dlls/player.cpp:4313`;
+  `CMakeLists.txt:181-188`; `README.md:148-158`; `regamedll/version/version.h`.
+- **The fork's client and build:** `game/cs16-client/CMakeLists.txt:15-140` (`BUILD_BOTS`); `server/Dockerfile:28`;
+  `game/cs16-client/cl_dll/hud/radio.cpp:36-75`, `:138`; `server/defaults/cstrike/*` (SHA-256 in `configs/README.md`).
+  `private/csjs-fork` `game/client/src/manifest-assets.ts:55-63`, `:100-175` (the set names it accepts, the
+  server-list path).
+- **Ran:** the reference image `csjs-public-server` (`sha256:5c40287b…`, built 2026-11-28) without a network, with and
+  without `configs/zbot/` (6e-14); its `/csjs/cstrike/` listing and the SHA-256 of its configuration files;
+  `cf r2 objects list/get/put` against the existing bucket (6e-13); `curl` through the asset host for 719 objects and
+  the manifests; `scripts/play-probe.sh` against an i686 `csrs-server`, and the recording replayed (6e-15).

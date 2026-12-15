@@ -1,10 +1,25 @@
 # STATUS (resume point)
 
-Updated: 2026-12-15, session 31 (**M3 complete at `8e498f8` (D31), integrated into `stage/s4`; the remaining S4
-work done on `s4/task-6e`: hostages, level changes, coverage table, PT phase 2 tooling, M4, the closing replay; the
-S4 completion review is waiting on you**).
-**S4 at its completion review (D20, D21, D23, D26-D31): stopped before S5.** Work on branch `s4/task-6e` (from `stage/s4` at `8e498f8`). Nothing
-pushed; nothing of the Rust server deployed.
+Updated: 2026-12-15, session 31 (**S4's technical exit criteria provisionally accepted (D32); S4 stays open until
+the independent completion review is finished; S5 not begun**).
+**S4 open (D20, D21, D23, D26-D32): waiting for the independent completion review and the final PT phase 2 session.**
+Work on branch `s4/task-6e` (from `stage/s4` at `8e498f8`; **not integrated into `stage/s4`, by D32**). Nothing pushed;
+nothing of the Rust server deployed.
+
+Session 31, after D32 (`docs/s4-results.md` 6e-13 to 6e-15):
+- **Radio-fix manifest on R2** (6e-13): `m/20261215T052114Z.json` and the pointer uploaded (no new objects: all 4,887
+  were already there, sizes and ETags checked). Through the asset host, 719 objects of base, global and `de_dust2`
+  answer 200 with the right SHA-256. The previous pointer is backed up (`private/backups/r2-latest.json.before-20261215T052114Z`),
+  and the previous manifest is still served.
+- **zBot and the CZ hostage AI audited** (6e-14, `docs/zbot-audit.md`): zBot is in the reference `cs_server.so`
+  (`BUILD_BOTS` is YaPB's). The bundled code is upstream `2195b47` without the hardened nav loader `2b31a76`. The two
+  upstream archives are pinned (`refs/upstream/`), complete for the code, and absent from the private data. Neither
+  has navigation meshes. **Your decision:** the source of these Condition Zero files (audit section 7). Test profiles
+  are in `configs/` (the reference is unchanged); `configs/zbot` works on the reference. S4 task 9 and the S5
+  roadmap items are in `BUILD-PLAN.md`.
+- **Final PT phase 2 session prepared** (6e-15): `docs/playtest-pt2.md`, `scripts/play-probe.sh`.
+- **Waiting on you:** the independent completion review; the final PT phase 2 session (`docs/playtest-pt2.md`); the
+  source of the Condition Zero files and the go-ahead for task 9; later, integrating `s4/task-6e` into `stage/s4`.
 
 Session 31 (your M3 acceptance, D31; `docs/s4-results.md` 6e):
 - **M3 accepted and integrated** (6e-1): `stage/s4` fast-forwarded from `5a50f66` to `8e498f8` (ancestry checked, the 12
@@ -55,10 +70,9 @@ Session 31 (your M3 acceptance, D31; `docs/s4-results.md` 6e):
   next starting) replays to the same output at every step (8,517 frames); a replay with another seed differs. The
   manual two-player round of the *Done when* is yours to play.
 
-- **Waiting on you (the S4 completion review):** the exit criteria against 6e-11/6e-12/6e-8; the accepted
+- *(Superseded by D32, above.)* At the completion report: the exit criteria against 6e-11/6e-12/6e-8; the accepted
   deviations (`unsafe` also in `csrs-fs-stdio`, game-interface.md 17.4; the open gait divergence, 6e-10; the
-  movement clock, D23); the radio-fix manifest `m/20261215T052114Z.json` (staged locally, not uploaded); a manual
-  `SERVER=rust` round for PT phase 2's *Done when*; integrating `s4/task-6e` into `stage/s4`.
+  movement clock, D23); the radio-fix manifest (uploaded since, 6e-13); a manual `SERVER=rust` round for PT phase 2.
 
 Session 30 (your second playtest report; `docs/s4-results.md` 6d-21 to 6d-27):
 - **The stop** (6d-21): all three sessions ended at `pfnTraceHull`, exit 134, 10 to 20 s after spawning (session 3

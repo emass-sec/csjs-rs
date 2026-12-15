@@ -237,3 +237,15 @@ files it reproduces. Tree: the fork's `game/engine` at `f648675` (2026-11-28). *
   message reading and sign-on of `sv_client.c`, `parse/cl_parse.c` and `cl_main.c`, bit for bit, quirks included, so
   they are treated as derived, not as independent implementations. It also states that the S4 engine crates follow
   Xash3D FWGS's server code under the same terms. This paragraph was missing after S3.
+
+## 6. ReGameDLL's resource archives for bots and the Condition Zero hostages (2026-12-15)
+
+Upstream ReGameDLL keeps two archives beside its code: `regamedll/extra/zBot/bot_profiles.zip` and
+`regamedll/extra/HostageImprov/host_improv.zip` (pinned in `refs/upstream/`, audited in `docs/zbot-audit.md`). They
+contain game content: the bots' profile and phrase databases (both name Turtle Rock Studios as author), 487 voice
+WAVs, four Condition Zero hostage models and their voices [verified: read]. Neither archive, nor `regamedll/extra/`,
+carries a licence [verified]. The repository's MIT licence is its contributors' grant and can cover only what they
+own [inferred]. This repo therefore treats the archives as Valve game data: never committed, kept in private storage,
+put on R2 only with the owner's approval. Their names, sizes and hashes may be committed, as manifests are. Where the
+files may come from (the owner's own Condition Zero, or ReGameDLL's copies for private use) is the owner's decision
+(`docs/zbot-audit.md` section 7). The code that uses them is MIT like the rest of ReGameDLL (section 4).

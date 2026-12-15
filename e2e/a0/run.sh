@@ -12,7 +12,9 @@
 # removed (A0.8: STAGE_REMOVED from make-removed-stage.py; one file missing from the map
 # set, one missing from the manifest), r2 (first, second and changelevel visits against
 # R2_ASSETS; this one network is NOT internal, the browser needs the internet).
-# Optional: SERVER_CFG (server.cfg mounted over the image's), MAP (default de_dust2),
+# Optional: SERVER_CFG (server.cfg mounted over the image's), GAME_INIT_CFG (a game_init.cfg for /csjs/cstrike, which
+# the reference has none of; configs/README.md), PROFILE_DATA (a private folder holding cstrike/<entry>: each entry is
+# mounted read-only over /csjs/cstrike/<entry>, found before the game data's -rodir; docs/zbot-audit.md), MAP (default de_dust2),
 # NEXT_MAP (default cs_office), BROWSER_MEM (browser container memory cap, default 5g; session 6
 # crashed the host during an uncapped trace run). Output: out/<run-name>/ (gitignored).
 set -e
@@ -29,7 +31,13 @@ cleanup() { docker stop -t 2 csrs-a0-server csrs-a0-assets >/dev/null 2>&1 || tr
 trap cleanup EXIT
 
 start_server() {
-  CFG=""; [ -n "${SERVER_CFG:-}" ] && CFG="--mount type=bind,src=$SERVER_CFG,dst=/csjs/cstrike/server.cfg,readonly"
+  CFG=""; [ -n "${SERVER_CFG:-}" ] && CFG="--mount type=bind,src=$(realpath "$SERVER_CFG"),dst=/csjs/cstrike/server.cfg,readonly"
+  [ -n "${GAME_INIT_CFG:-}" ] && CFG="$CFG --mount type=bind,src=$(realpath "$GAME_INIT_CFG"),dst=/csjs/cstrike/game_init.cfg,readonly"
+  if [ -n "${PROFILE_DATA:-}" ]; then
+    for e in "$PROFILE_DATA"/cstrike/*; do
+      [ -e "$e" ] && CFG="$CFG --mount type=bind,src=$(realpath "$e"),dst=/csjs/cstrike/$(basename "$e"),readonly"
+    done
+  fi
   # shellcheck disable=SC2086
   docker run -d -i --rm --name csrs-a0-server --network "$NET" $CFG \
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" csjs-public-server \
