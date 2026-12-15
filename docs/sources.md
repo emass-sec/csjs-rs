@@ -968,3 +968,21 @@ No web sources were used.
     model lumps (bomb targets `tgt_a`/`tgt_b`, ten crates).
   - Chromium's `--enable-logging --v=0`: console messages in `<user-data-dir>/chrome_debug.log`, rewritten at the next
     launch; checked 2026-12-13 with the Chromium in `mcr.microsoft.com/playwright:v1.65.1-noble`.
+- S4 task 6e (2026-12-14, session 31), read this session:
+  - The radio path: ReGameDLL `dlls/player.cpp:440-470` (`CBasePlayer::Radio`, `SendAudio`), `:5205-5208`
+    (`SetSuitUpdate` empty), `dlls/multiplay_gamerules.cpp:188` (round-end broadcast), `:2775-2850`
+    (`OnRoundFreezeEnd`'s radio), `dlls/client.cpp:2198-2283`, `:2615-2629` (radio commands and their limits);
+    `dlls/buttons.cpp:319-322` (locked sentences).
+  - The client: `game/cs16-client/cl_dll/hud/radio.cpp:36-73` (`Broadcast`, `MsgFunc_SendAudio`); `cl_dll/menu.cpp:131-142`
+    (no sound on a menu selection).
+  - The engine's client sound: `engine/client/dll_int/cl_game.c:1897`, `:1913`, `:3093-3098`, `:3133`;
+    `engine/client/sound/s_main.c:165-213`, `:286-421`, `:466-535`, `:561-610`, `:628-745`, `:972-982`, `:1463-1505`,
+    `:1599-1610`, `:1956-1978`; `engine/client/sound/s_mix.c:175-310`; `engine/client/sound.h:44-45`;
+    `engine/common/const.h:617-618`; the callers of `S_StopAllSounds` in `engine/client/`.
+  - The fork's client: `private/csjs-fork` `game/client/src/manifest-assets.ts:127-150` (the sets and the server list,
+    no per-file fallback), `browser-menu.ts` (no audio calls; the `snd_mute_losefocus` setting).
+  - `crates/csrs-assets/src/deps.rs:262-266` (map values `!NAME` skipped); the user's `cstrike/sound/sentences.txt`
+    (the `MRAD_` lines) and `cstrike/sound/radio/*.wav` headers (8-bit mono 22,050 Hz, no cue chunks); the 25 traced
+    maps' entity lumps (no `!` values, no `locked_sentence`).
+  - R2 through `cf` 1.1.0 (`r2 objects list`, `get`, `put`, `--dry-run`), bucket of session 6; the asset host's
+    responses read with curl.

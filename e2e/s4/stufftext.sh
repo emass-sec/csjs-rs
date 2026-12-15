@@ -11,11 +11,15 @@
 #   nudge   (Rust only) the server lifts the player out of the buy zone (csrs-server --nudge);
 #   knife   (the second playtest's stop) takes the knife and swings for 2 s, with the spawn's view: a swing whose line
 #           hits nothing asks a hull trace (`pfnTraceHull`). Also counts the events the probe read while swinging.
+#   radio   (the third playtest's truncated radio) three radio commands 2 s apart, then buys an HE grenade and throws
+#           it ("Fire in the hole"); the timeline of sounds, SendAudio and events is in timeline.txt (timeline.py).
+#   freeze  the round-start radio: mp_freezetime 3, a death by `kill` at 6 s, then the next round's freeze end; the
+#           probe walks from 2 s so the freeze end's movement and sounds are in the timeline.
 # Prints each svc_stufftext the probe received (probe seconds) and the server's state at the end. Both servers run
 # with an init process, so a fail-stop shows as exit 134 (SIGABRT), not 139 (as PID 1, a self-raised SIGABRT is
 # ignored and glibc's abort() falls back to a faulting instruction).
 #
-# Usage: GAME_DATA=... e2e/s4/stufftext.sh <c|rust> <expiry|kill|walk|nudge> <run>
+# Usage: GAME_DATA=... e2e/s4/stufftext.sh <c|rust> <expiry|kill|walk|nudge|knife|radio> <run>
 # Output: private/s6d/stufftext/<run>/ (gitignored): probe.jsonl, probe.out, server.log, result.txt.
 set -e
 SERVER="${1:?c or rust}"; SCEN="${2:?scenario}"; RUN="${3:?run name}"
@@ -31,11 +35,15 @@ cleanup() { timeout 30 docker rm -f "$NAME" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 cleanup
+FREEZE=0
 case "$SCEN" in
   expiry) SECS=80; PROBE_ARGS="--cmd-at 3:buy"; EXTRA="" ;;
   kill)   SECS=15; PROBE_ARGS="--cmd-at 3:buy --cmd-at 6:kill"; EXTRA="" ;;
   walk)   SECS=20; PROBE_ARGS="--cmd-at 1:buy --walk"; EXTRA="" ;;
   knife)  SECS=12; PROBE_ARGS="--cmd-at 3:weapon_knife --attack 5:7"; EXTRA="" ;;
+  radio)  SECS=16; PROBE_ARGS="--cmd-at 3:roger --cmd-at 5:go --cmd-at 7:coverme --cmd-at 9:hegren \
+            --cmd-at 10:weapon_hegrenade --attack 11:11.5"; EXTRA="" ;;
+  freeze) SECS=30; FREEZE=3; PROBE_ARGS="--cmd-at 6:kill --walk"; EXTRA="" ;;
   nudge)  [ "$SERVER" = rust ] || { echo "nudge is Rust only" >&2; exit 2; }
           SECS=15; PROBE_ARGS="--cmd-at 3:buy"; EXTRA="--nudge 12:400" ;;
   *) echo "unknown scenario $SCEN" >&2; exit 2 ;;
@@ -46,7 +54,7 @@ if [ "$SERVER" = c ]; then
     --mount "type=bind,src=$ENGINE,dst=/csjs/xash,readonly" --mount "type=bind,src=$GAMELIB,dst=/csjs/cs_server.so,readonly" \
     --entrypoint /csjs/xash csjs-public-server \
     -game cstrike -rodir /data -dll /csjs/cs_server.so -console +hostname st +maxplayers 4 \
-    +sys_ticrate 100 +mp_freezetime 0 +mp_roundtime 1 +map de_dust2 > /dev/null
+    +sys_ticrate 100 +mp_freezetime $FREEZE +mp_roundtime 1 +map de_dust2 > /dev/null
   sleep 8
 else
   # shellcheck disable=SC2086 # EXTRA is a list of arguments
@@ -54,7 +62,7 @@ else
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$SERVER_BIN,dst=/csrs-server,readonly" \
     --mount "type=bind,src=$GAMELIB,dst=/lib/cs_server.so,readonly" --entrypoint /csrs-server csrs-rust-i686 \
     --root /data --game library --library /lib/cs_server.so --map de_dust2 --listen 0.0.0.0:27016 --maxplayers 4 \
-    --max-edicts 2048 --cvar mp_freezetime=0 --cvar mp_roundtime=1 $EXTRA > /dev/null
+    --max-edicts 2048 --cvar mp_freezetime=$FREEZE --cvar mp_roundtime=1 $EXTRA > /dev/null
   sleep 4
 fi
 # shellcheck disable=SC2086 # PROBE_ARGS is a list of arguments
@@ -85,3 +93,4 @@ for line in open(sys.argv[1]):
 print(f"  {ev} event messages from 4.5 to 8 s")
 EOF
 } | tee "$OUT/result.txt"
+python3 "$HERE/timeline.py" "$OUT/probe.jsonl" > "$OUT/timeline.txt" || true

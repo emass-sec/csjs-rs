@@ -3341,3 +3341,87 @@ reachable on de_dust2. The next playtest's notes (6d-26) keep the limits, bots a
   (running, as C), and `play-local.sh` mounts it (its `run.txt` records the build time).
 - `scripts/hygiene.sh` clean. **Commit on `s4/task-6d`:** part 11 (this round). Nothing pushed; `stage/s4` unchanged
   at `5a50f66`; R2 unchanged.
+
+## Task 6e: the remaining S4 requirements (after M3, D31)
+
+Branch `s4/task-6e` from `stage/s4` at `8e498f8`. The plan's remaining S4 work (BUILD-PLAN S4 task 7, the outstanding
+requirements under M3, M4, task 8 and PT phase 2), in parts, each committed; the stop is the S4 completion review.
+
+### 6e-1. M3 accepted; task 6d integrated [verified]
+
+- The owner's third manual playtest at `8e498f8`: over 20 minutes and five round transitions with no stop, no
+  disconnection and no noticeable prediction corrections; the restored buy-menu art and menu sounds, knife swings at
+  the air, HE, flashbang and smoke grenades, the bomb's plant and explosion, and positional audio confirmed. Not tested
+  by hand: the crates' restoration and defusing (with and without a kit). One new observation: radio voices cut short
+  (6e-3). M3 accepted as complete (D31).
+- Integration: `stage/s4` (`5a50f66`) is an ancestor of `s4/task-6d` (12 commits ahead, none behind), and
+  `git fetch . s4/task-6d:stage/s4` fast-forwarded it to `8e498f8` (a fast-forward only; the 12 commits unchanged,
+  first-parent chain of 12). The saved session (`private/play-logs/20261214-214243-rust-local/`): one player
+  (terrorists), five `Round_Start`, a plant and `Target_Bombed`, two `Target_Saved`, a round draw; the server stopped by
+  the launcher's own Ctrl-C (exit 143), not by a fault.
+
+### 6e-2. The staged manifest on R2 [verified, ran]
+
+With the owner's approval (D31), with `cf` and its existing login, as in session 6:
+- **Before.** The bucket held `m/20261207T111002Z.json`, `m/20261207T121832Z.json` and `m/latest.json` (naming
+  `…121832Z`), and 4,887 objects under `a/`. The new manifest (`m/20261214T015458Z.json`, the client-side base set of
+  6d-24) names 4,887 distinct objects: every one already in the bucket, with the same size, and none extra. All 4,887
+  bucket ETags equal the MD5 of the staged object (single-part uploads), and every staged object's content
+  (gunzipped where stored with gzip) has the SHA-256 and size the manifest gives. No object needed uploading.
+- **Rollback kept.** The previous pointer was downloaded first (`private/backups/r2-latest.json.before-20261214T015458Z`,
+  its MD5 equal to the bucket's ETag); the previous manifests stay in the bucket (build manifests are immutable and
+  never deleted). Rolling back is one upload of that file as `m/latest.json`.
+- **Upload.** A dry run, then the manifest (1,075,833 B; the returned ETag equals the local MD5), checked through the
+  asset host (HTTP 200, `Cache-Control: public, max-age=31536000, immutable`, CORS for `http://localhost:8080`, bytes
+  identical); then the pointer last (ETag equal; through the host `max-age=60`, not edge-cached, bytes identical).
+- **After, through the asset host:** every object of the base set and the `de_dust2` set (239 distinct) answers 200
+  with the manifest's SHA-256 and stored size, no `Content-Encoding`, and the CORS header. (Python's default client is
+  refused with 403 by the zone's bot protection; curl is not.)
+- Not done: a browser session in `r2` mode. The radio fix (6e-3) makes a newer manifest, staged locally only.
+
+### 6e-3. Radio voices cut short [verified, ran unless marked]
+
+**The path** [verified, source]: the game sends a radio call as the user message `SendAudio` (sender, an `MRAD_`
+sentence name, pitch; `dlls/player.cpp:468`, the round end's broadcast at `dlls/multiplay_gamerules.cpp:188`, the
+round start's at `:2787-2850`), and the client plays it itself (`cl_dll/hud/radio.cpp:47-53`) as a sentence on the
+local player's entity, channel `CHAN_NETWORKVOICE_END + 1` (`engine/client/dll_int/cl_game.c:3093-3098`). Nothing
+else in the client or the engine uses that channel; a sound on the local player's entity is never attenuated
+(`engine/client/sound/s_main.c:567-575`); a new sound replaces one only on the same entity and channel, or by taking
+the dynamic channel with the least time left when all 64 are busy (`s_main.c:348-421`).
+
+**Server side, against C** (`e2e/s4/stufftext.sh <c|rust> radio`, new; `timeline.py`, new): one probe sends `roger`,
+`go`, `coverme`, buys an HE grenade and throws it. Both servers send one `SendAudio` per call with the same sentence
+and pitch 100 (`MRAD_ROGER`, `MRAD_GO`, `MRAD_COVERME`, `MRAD_FIREINHOLE`), no `svc_stopsound`, no duplicate, and the
+same sounds on the same entities and channels (the random picks among pain and explosion sounds differ, as random
+draws). `stufftext.sh … freeze` (mp_freezetime 3, a death, the next round's start): the round draw's and the round
+start's `SendAudio` as C; the round end's messages come in one frame on Rust where C spreads them over two (20 ms),
+which touches no radio channel.
+
+**Client side, measured** (`e2e/a0/page.html` `audio=1`, new: the level of every block the page's audio graph
+renders; `drive.mjs` verb `audio:`; `e2e/s4/audio-levels.py` and `audio-match.py`, new: the recording against a WAV's
+own envelope). One headless browser, staged delivery, each server:
+
+| Session | C | Rust |
+|---|---|---|
+| `roger`, `coverme` (manifest `…015458Z`) | silent (the 50 ms console click only) | silent (the same) |
+| `go` (`radio/com_go.wav`, 1.33 s) | the whole clip (correlation 0.959) | the whole clip, the same envelope |
+| round start while moving (`letsgo.wav`, 1.38 s; mp_freezetime 4, `+forward`) | whole but for 2 of 65 loud blocks (a 25 ms dropout) | the whole clip (0.986) |
+| `roger`, `go`, `coverme` with the radio files in `sets.base` (manifest `…052114Z`) | | each the whole clip (0.96) |
+
+**Cause found: an asset gap, the same on both servers.** Of the 42 radio word files the sentence table names, the
+delivered sets held 6 (`com_go`, `letsgo`, `locknload`, `moveout`, `rescued`, `rounddraw`: the A0.7 traces' round
+starts and draws); every other radio call (affirmative, cover me, fire in the hole, bomb planted, the team-win calls,
+and so on) found no file and stayed silent. Sentence words are resolved by the client, so they are in no server
+resource list. `e2e/a0/sentence-sets.py` (new) counts what a manifest delivers per sentence group: the radio group is
+now 42 of 42; the other groups (Half-Life's scientists, grunts, Barney, the door-lock voices) are not reachable here
+(`CBasePlayer::SetSuitUpdate` is empty, `dlls/player.cpp:5205-5208`; none of the 25 traced maps sets a `!` sentence
+or a `locked_sentence`; the map analysis skips `!NAME` values, `crates/csrs-assets/src/deps.rs:262-266`, so a map that
+does would need that resolved).
+- **Fix:** one rule, `cstrike/sound/radio/*.wav`, in `crates/csrs-assets/rules/client-base.txt` with its sources.
+  `sets.base` 223 → 262 files (18,744,424 B); staged locally as `m/20261215T052114Z.json` (no new objects), the
+  previous local pointer kept (`private/backups/latest.json.before-radio`).
+- **Not reproduced:** a delivered radio voice cut short. Every delivered clip played whole on both servers, also at a
+  round start with the player moving [verified]. What the owner heard [inferred, not settled]: most likely the calls
+  whose file was missing (silent) next to the few that played; possibly something only real play shows (many sounds
+  at once filling the 64 dynamic channels, a stalled frame starving the audio callback). Kept open as an S4
+  compatibility item for the next manual session, with the radio called from the radio menus and a mark at each cut.
