@@ -1,7 +1,7 @@
 # STATUS (resume point)
 
 Updated: 2026-12-14, session 31 (**M3 complete at `8e498f8` (D31), integrated into `stage/s4`; the staged manifest
-is on R2; the radio investigated; defusing and level changes covered; the remaining S4 work in progress on
+is on R2; the radio investigated; defusing, level changes and hostages covered; the remaining S4 work in progress on
 `s4/task-6e`**).
 **S4 in progress (D20, D21, D23, D26-D31).** Work on branch `s4/task-6e` (from `stage/s4` at `8e498f8`). Nothing
 pushed; nothing of the Rust server deployed.
@@ -23,6 +23,11 @@ Session 31 (your M3 acceptance, D31; `docs/s4-results.md` 6e):
   clients on the next map) and over the network against C (`stufftext.sh mapchange`: the same cycle, the same
   stufftexts and sign-on messages). Found on the way: eight engine variables the game reads by name were unregistered
   (`mapcyclefile`, `motdfile`, `violence_*` among them: hits drew no blood), and the map's `cd loop` was never sent.
+- **Hostages** (6e-6): `csrs-fs-stdio`, the `filesystem_stdio.so` the game opens (its `FileExists` answered from the
+  engine's files), `TraceMonsterHull`, `GetApproxWavePlayLen`. `tests/hostages.rs` on cs_office: a hostage used,
+  following, rescued, and another killed; `stufftext.sh office` against C. Found unreachable on the stock data: the
+  Condition Zero hostages (their models are absent), `MoveToOrigin`, and the four map-entity slots (no stock map has
+  the entities). Bots need navigation files the data lacks; left fail-stop and written up.
 
 Session 30 (your second playtest report; `docs/s4-results.md` 6d-21 to 6d-27):
 - **The stop** (6d-21): all three sessions ended at `pfnTraceHull`, exit 134, 10 to 20 s after spawning (session 3

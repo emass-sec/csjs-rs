@@ -44,6 +44,8 @@ pub enum LoadError {
     Open(OpenError),
     /// A required export or table is missing.
     Missing(&'static str),
+    /// The `filesystem_stdio.so` of [`crate::Config::filesystem`] could not be prepared.
+    FileSystem(String),
 }
 
 impl core::fmt::Display for LoadError {
@@ -52,6 +54,7 @@ impl core::fmt::Display for LoadError {
             LoadError::InUse => write!(f, "this thread already hosts a game library"),
             LoadError::Open(e) => write!(f, "{e}"),
             LoadError::Missing(s) => write!(f, "the library gave no {s}"),
+            LoadError::FileSystem(m) => write!(f, "filesystem_stdio.so: {m}"),
         }
     }
 }
@@ -138,9 +141,24 @@ impl CGame {
         let mut new_dll: NewDllFunctions = unsafe { core::mem::zeroed() };
         // SAFETY: the table and globals live in the adapter for as long as the library may run (leaked under a real
         // library); the library's own loading calls do not call the engine, and nothing is lent to them.
+        // The game opens `<cwd>/filesystem_stdio.so` during `GiveFnptrsToDll` (`FileSystem_Init`): one prepared there.
+        let fs = match adapter::with(|a| a.config.filesystem.clone()).flatten() {
+            Some(p) => match crate::fs::Prepared::new(&p) {
+                Ok(f) => Some(f),
+                Err(e) => return fail(LoadError::FileSystem(e)),
+            },
+            None => None,
+        };
         report::trace("GiveFnptrsToDll");
-        if !active::nothing_lent(|| unsafe { lib.give_fnptrs(eng, globals) }) {
-            return fail(LoadError::Missing("GiveFnptrsToDll"));
+        let given = match &fs {
+            Some(f) => f.with_cwd(|| active::nothing_lent(|| unsafe { lib.give_fnptrs(eng, globals) })),
+            None => Ok(active::nothing_lent(|| unsafe { lib.give_fnptrs(eng, globals) })),
+        };
+        drop(fs);
+        match given {
+            Ok(true) => {}
+            Ok(false) => return fail(LoadError::Missing("GiveFnptrsToDll")),
+            Err(e) => return fail(LoadError::FileSystem(e)),
         }
         report::trace("GetNewDLLFunctions");
         // SAFETY: writable tables of the C layout, copied into by the library.

@@ -647,10 +647,14 @@ Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 censu
      (`Mod_LoadCacheFile` for `hostage.mdl`'s sequence groups, which fail stop today; 6d-2) with hostage maps (their voice
      lengths, `pfnGetApproxWavePlayLen`, 6d-16); the pistol-pose headshot discrepancy (a head aim at a pistol-pose
      player took the chest; explanation inferred, 6d-6); and coverage of the gameplay paths not yet verified
-     (grenades and the bomb now covered in process, 6d-16; the knife and crates, 6d-22; still open: hostages, map
+     (grenades and the bomb now covered in process, 6d-16; the knife and crates, 6d-22; still open: hostages (*done
+     2026-12-15, 6e-6: the game's file system, `TraceMonsterHull`, a rescue and a kill in process, cs_office against C
+     over the network; `hostage.mdl`'s external sequence groups not reached by classic hostages*), map
      changes (`pfnChangeLevel`, `pfnIsMapValid`, `pfnCvar_DirectSet` for `mp_timelimit`; *done 2026-12-15, 6e-5: in
-     process with two clients and over the network against C*), bots, the remaining
-     unimplemented slots, listed by what reaches them in 6d-23), and the R2 copy of the staged manifest (6d-24; *done 2026-12-14, 6e-2*); *added by D31:* the radio voices cut short in the third playtest, nonblocking for M3 (6e-3: the server's radio traffic is C's, and the cause found is 36 radio files missing from the delivered sets, fixed locally; the cut itself not reproduced), and defusing with and without a kit and the crates' restoration, untested by hand (*defusing with and without a kit
+     process with two clients and over the network against C*), bots (*6e-6: they need navigation files the data
+     lacks and a console command; left fail-stop, written up*), the remaining
+     unimplemented slots, listed by what reaches them in 6d-23 (*6e-6: the map-entity slots are reachable on no
+     stock map*)), and the R2 copy of the staged manifest (6d-24; *done 2026-12-14, 6e-2*); *added by D31:* the radio voices cut short in the third playtest, nonblocking for M3 (6e-3: the server's radio traffic is C's, and the cause found is 36 radio files missing from the delivered sets, fixed locally; the cut itself not reproduced), and defusing with and without a kit and the crates' restoration, untested by hand (*defusing with and without a kit
      now covered in process, 6e-4*);
    - M4: 10 minutes with no prediction errors (`cl_showerror 1`).
 8. Coverage table, results doc, closing replay.

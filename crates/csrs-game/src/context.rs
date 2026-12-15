@@ -242,6 +242,10 @@ pub trait Context: Query {
     fn trace_line(&mut self, from: Vec3, to: Vec3, o: TraceOptions) -> TraceResult;
     /// `TraceHull`.
     fn trace_hull(&mut self, from: Vec3, to: Vec3, hull: HullKind, o: TraceOptions) -> TraceResult;
+    /// `TraceMonsterHull` (`sv_game.c:2141-2160`): `e`'s own box (its mins and maxs) moved from `from` to `to`, with
+    /// monster clipping when `e` has `FL_MONSTERCLIP`. `None` when `e` is not a valid edict (C then answers 0 and
+    /// leaves the result unwritten).
+    fn trace_monster_hull(&mut self, e: EntityId, from: Vec3, to: Vec3, o: TraceOptions) -> Option<TraceResult>;
     /// `TraceTexture` (`pfnTraceTexture` -> `SV_TraceSurface`, `sv_game.c:2219-2225`, `sv_world.c:1393-1437`): the
     /// name of the texture on the face a line from `from` to `to` hits on the brush entity `e` (its hull 0 offset,
     /// rotated into its frame when it has angles). `None` for a stale handle, an entity that is not a brush model, or
@@ -347,4 +351,7 @@ pub trait Context: Query {
     fn log(&mut self, msg: &str);
     /// `LoadFileForMe`: a game file's bytes by game path (`sound/materials.txt`), or `None` when it is missing.
     fn load_file(&mut self, path: &str) -> Option<Vec<u8>>;
+    /// A game file's size (`FS_FileSize`), `None` when no search path has it; backslashes count as slashes (the
+    /// game's `IFileSystem::FileExists`, `GetFileSize`).
+    fn file_size(&mut self, path: &str) -> Option<u64>;
 }

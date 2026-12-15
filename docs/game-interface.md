@@ -1116,7 +1116,9 @@ behavioural reference. The aim is still an entirely Rust server, game rules incl
   `experiments/synth-run` on three targets, the strict SSE2 comparisons (`world_parity`, the movement corpus,
   `vis_parity`, `cmd_replay`) and the native/wasm32 world checks.
 - `csrs-engine` gains no dependency on `csrs-abi`. `unsafe` lives only in `csrs-gamedll` (and `csrs-abi`), under the
-  17.4 pointer rules: a pointer published to C is derived from an allocation's raw base, never from a reference;
+  17.4 pointer rules (*S4 6e: also in `csrs-fs-stdio`, the adapter's companion library that the game opens as
+  `filesystem_stdio.so`, which must be a separate shared object; its only working method calls back into
+  `csrs-gamedll`, and Miri runs its unit test; `docs/s4-results.md` 6e-6*): a pointer published to C is derived from an allocation's raw base, never from a reference;
   no Rust reference into edict memory while C runs; the active context is a scoped raw pointer. Miri runs on the
   adapter's boundary code where it can (it cannot load `cs_server.so`; it checks the Rust side against a C-shaped
   stand-in, as the spike does).

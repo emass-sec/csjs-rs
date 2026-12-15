@@ -87,6 +87,8 @@ pub struct Report {
     pub cvars_linked: usize,
     /// Calls into the game library by name (`dll.AddToFullPack`, ...), logged or not.
     pub game_calls: std::collections::BTreeMap<String, u64>,
+    /// `IFileSystem::FileExists` calls through `csrs-fs-stdio` (`crate::fs`), and how many answered true.
+    pub fs_file_exists: (u64, u64),
 }
 
 impl Default for Report {
@@ -119,6 +121,7 @@ impl Default for Report {
             cvar_syncs: 0,
             cvars_linked: 0,
             game_calls: std::collections::BTreeMap::new(),
+            fs_file_exists: (0, 0),
         }
     }
 }
@@ -170,6 +173,14 @@ thread_local! {
 /// A bone setup through the game's blending interface.
 pub(crate) fn bone_setup() {
     with(|r| r.bone_setups += 1);
+}
+
+/// An `IFileSystem::FileExists` answered (`crate::fs`).
+pub(crate) fn fs_file_exists(found: bool) {
+    with(|r| {
+        r.fs_file_exists.0 += 1;
+        r.fs_file_exists.1 += u64::from(found);
+    });
 }
 
 /// A model file read for `GetModelPtr`.

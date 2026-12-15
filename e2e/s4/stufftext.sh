@@ -15,6 +15,8 @@
 #           it ("Fire in the hole"); the timeline of sounds, SendAudio and events is in timeline.txt (timeline.py).
 #   freeze  the round-start radio: mp_freezetime 3, a death by `kill` at 6 s, then the next round's freeze end; the
 #           probe walks from 2 s so the freeze end's movement and sounds are in the timeline.
+#   office  (S4 6e) a hostage map: cs_office with its four classic hostages (hostage_ai_enable 0); the probe joins
+#           the counter-terrorists and walks.
 #   mapchange (S4 6e) the game ends the map by time: mp_timelimit 0.25 (15 s), mp_chattime 1, and a map cycle of
 #           de_inferno (with minplayers/maxplayers rules) then de_dust2, the same on both servers (C: the test's
 #           server.cfg and mapcycle.txt over the image's own in /csjs/cstrike; Rust: --game-dir and --cvar). The
@@ -23,7 +25,7 @@
 # with an init process, so a fail-stop shows as exit 134 (SIGABRT), not 139 (as PID 1, a self-raised SIGABRT is
 # ignored and glibc's abort() falls back to a faulting instruction).
 #
-# Usage: GAME_DATA=... e2e/s4/stufftext.sh <c|rust> <expiry|kill|walk|nudge|knife|radio|freeze|mapchange> <run>
+# Usage: GAME_DATA=... e2e/s4/stufftext.sh <c|rust> <expiry|kill|walk|nudge|knife|radio|freeze|office|mapchange> <run>
 # Output: private/s6d/stufftext/<run>/ (gitignored): probe.jsonl, probe.out, server.log, result.txt.
 set -e
 SERVER="${1:?c or rust}"; SCEN="${2:?scenario}"; RUN="${3:?run name}"
@@ -40,6 +42,7 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 cleanup
 FREEZE=0
+MAP=de_dust2
 case "$SCEN" in
   expiry) SECS=80; PROBE_ARGS="--cmd-at 3:buy"; EXTRA="" ;;
   kill)   SECS=15; PROBE_ARGS="--cmd-at 3:buy --cmd-at 6:kill"; EXTRA="" ;;
@@ -48,6 +51,7 @@ case "$SCEN" in
   radio)  SECS=16; PROBE_ARGS="--cmd-at 3:roger --cmd-at 5:go --cmd-at 7:coverme --cmd-at 9:hegren \
             --cmd-at 10:weapon_hegrenade --attack 11:11.5"; EXTRA="" ;;
   freeze) SECS=30; FREEZE=3; PROBE_ARGS="--cmd-at 6:kill --walk"; EXTRA="" ;;
+  office) SECS=20; MAP=cs_office; PROBE_ARGS="--walk"; EXTRA="" ;;
   mapchange) SECS=40; PROBE_ARGS="--walk"; EXTRA="--game-dir /game --cvar mp_timelimit=0.25 --cvar mp_chattime=1 \
             --cvar sv_lan=1 --cvar sv_connect_timeout=180" ;;
   nudge)  [ "$SERVER" = rust ] || { echo "nudge is Rust only" >&2; exit 2; }
@@ -70,15 +74,16 @@ if [ "$SERVER" = c ]; then
     --mount "type=bind,src=$ENGINE,dst=/csjs/xash,readonly" --mount "type=bind,src=$GAMELIB,dst=/csjs/cs_server.so,readonly" \
     --entrypoint /csjs/xash csjs-public-server \
     -game cstrike -rodir /data -dll /csjs/cs_server.so -console +hostname st +maxplayers 4 \
-    +sys_ticrate 100 +mp_freezetime $FREEZE +mp_roundtime 1 +map de_dust2 > /dev/null
+    +sys_ticrate 100 +mp_freezetime $FREEZE +mp_roundtime 1 +map "$MAP" > /dev/null
   sleep 8
 else
   # shellcheck disable=SC2086 # EXTRA is a list of arguments
   docker run -d --init --name "$NAME" -p "127.0.0.1:$PORT:27016" --memory 1g -u "$(id -u):$(id -g)" \
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$SERVER_BIN,dst=/csrs-server,readonly" \
     --mount "type=bind,src=$GAMELIB,dst=/lib/cs_server.so,readonly" --mount "type=bind,src=$OUT/game,dst=/game,readonly" \
+    --mount "type=bind,src=$ROOT/target/i686-unknown-linux-gnu/release/libcsrs_fs_stdio.so,dst=/lib/libcsrs_fs_stdio.so,readonly" \
     --entrypoint /csrs-server csrs-rust-i686 \
-    --root /data --game library --library /lib/cs_server.so --map de_dust2 --listen 0.0.0.0:27016 --maxplayers 4 \
+    --root /data --game library --library /lib/cs_server.so --fs-stdio /lib/libcsrs_fs_stdio.so --map "$MAP" --listen 0.0.0.0:27016 --maxplayers 4 \
     --max-edicts 2048 --cvar mp_freezetime=$FREEZE --cvar mp_roundtime=1 $EXTRA > /dev/null
   sleep 4
 fi

@@ -1005,3 +1005,12 @@ No web sources were used.
     `public/interface.h:34-40`, `public/interface.cpp` (`Sys_LoadModule`), `dlls/h_export.cpp:15`,
     `dlls/hostage/hostage.cpp:285-305`, `:1364-1387`, `:1570-1595`, `dlls/hostage/hostage_localnav.cpp:429`,
     `dlls/bot/cs_bot_chatter.cpp:630`; Xash `engine/filesystem/VFileSystem009.cpp:30-60`, `:160-180`, `:500-532`.
+  - Hostages and the remaining slots (part 3): ReGameDLL `dlls/hostage/hostage.cpp:31`, `:195-230`, `:268-312`,
+    `:325-340`, `:360-470`, `:760-830`; `dlls/triggers.cpp:1300-1395`, `:1987-1997`, `:2100-2150`;
+    `dlls/maprules.cpp:435-450`; `dlls/util.cpp:170-181`, `:855-870`; `dlls/weapons.cpp:541-600`;
+    `dlls/player.cpp:4313`, `:7235-7275`; `dlls/multiplay_gamerules.cpp:4215-4235`;
+    `dlls/bot/cs_bot_manager.cpp:225-245`, `:780-835`, `:1331-1345`, `:1560-1600`;
+    `game_shared/bot/nav_file.cpp:590-600`, `:760-840`. Xash `engine/server/sv_phys.c` `SV_Physics_Step`
+    (`:1555-1680`), `common/soundlib/snd_utils.c:20-120`, `common/soundlib/soundlib.h:84-106`. The entity lumps of
+    the 25 stock `.bsp` files and `models/hostage.mdl`'s header in the local game data (read only, by local scripts;
+    nothing copied).

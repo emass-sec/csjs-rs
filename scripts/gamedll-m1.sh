@@ -27,7 +27,9 @@
 #  10. the second manual playtest's stop: knife swings at the air (pfnTraceHull), a knife hit, swings after a plant,
 #      and the explosion breaking the site's crates, restored the next round (tests/melee.rs, S4 M3), the same;
 #  11. a level change the game asks for with two clients playing: the time limit, the map cycle, the reconnect, both
-#      clients playing on the next map (tests/map_change.rs, S4 6e), the same.
+#      clients playing on the next map (tests/map_change.rs, S4 6e), the same;
+#  12. hostages on cs_office: used, following, rescued, killed (tests/hostages.rs, S4 6e), with the game's file system
+#      (csrs-fs-stdio, built first), the same.
 # Writes target/gamedll-m1/ (the logs, the coverage, field and fact tables).
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -49,10 +51,14 @@ run() { perturb=$1; shift
     -e CSRS_MOVE_REFERENCE="${MOVE_REF:-strict}" \
     -e CSRS_GAMEDLL=/in/cs_server.so -e CSRS_CALLLOG="/in/ref/$(basename "$LOG")" -e GAME_DATA=/data \
     -e CSRS_LEVELS_LOG="/in/levels/$(basename "$LEVELS")" \
+    -e CSRS_FS_STDIO=/src/target/i686-unknown-linux-gnu/release/libcsrs_fs_stdio.so \
     --mount "type=bind,src=${RUN_LIB:-$LIB},dst=/in/cs_server.so,readonly" --mount "type=bind,src=$(dirname "$LOG"),dst=/in/ref,readonly" \
     --mount "type=bind,src=$(dirname "$LEVELS"),dst=/in/levels,readonly" \
     --mount "type=bind,src=$DATA,dst=/data,readonly" -v "$ROOT:/src" -w /src csrs-rust-i686 \
     sh -c "cargo test -q -p csrs-gamedll --target i686-unknown-linux-gnu $* -- --nocapture"; }
+echo "== i686: the game's file system (csrs-fs-stdio), for the hostage test"
+docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/src/target/.cargo-home -e CARGO_NET_OFFLINE=true \
+  -v "$ROOT:/src" -w /src csrs-rust-i686 cargo build -q --release --target i686-unknown-linux-gnu -p csrs-fs-stdio
 echo "== i686: unit, stand-in, probe and dual-store tests"
 run "" --lib --test boundary --test probes --test dual_store
 for p in 255 1; do
@@ -80,5 +86,7 @@ for p in 255 1; do
   RUN_LIB="$SSE2" run "$p" --test melee
   echo "== the game ends the map by time; both clients reconnect to the next map (S4 6e), MALLOC_PERTURB_=$p"
   RUN_LIB="$SSE2" run "$p" --test map_change
+  echo "== hostages on cs_office: used, following, rescued, killed (S4 6e), MALLOC_PERTURB_=$p"
+  RUN_LIB="$SSE2" run "$p" --test hostages
 done
 echo "gamedll-m1: all passed"
