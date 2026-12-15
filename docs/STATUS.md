@@ -1,9 +1,9 @@
 # STATUS (resume point)
 
-Updated: 2026-12-14, session 31 (**M3 complete at `8e498f8` (D31), integrated into `stage/s4`; the staged manifest
-is on R2; the radio investigated; defusing, level changes and hostages covered; the remaining S4 work in progress on
-`s4/task-6e`**).
-**S4 in progress (D20, D21, D23, D26-D31).** Work on branch `s4/task-6e` (from `stage/s4` at `8e498f8`). Nothing
+Updated: 2026-12-15, session 31 (**M3 complete at `8e498f8` (D31), integrated into `stage/s4`; the remaining S4
+work done on `s4/task-6e`: hostages, level changes, coverage table, PT phase 2 tooling, M4, the closing replay; the
+S4 completion review is waiting on you**).
+**S4 at its completion review (D20, D21, D23, D26-D31): stopped before S5.** Work on branch `s4/task-6e` (from `stage/s4` at `8e498f8`). Nothing
 pushed; nothing of the Rust server deployed.
 
 Session 31 (your M3 acceptance, D31; `docs/s4-results.md` 6e):
@@ -41,12 +41,24 @@ Session 31 (your M3 acceptance, D31; `docs/s4-results.md` 6e):
   engines: C under the spy gives Rust's results. The trigger was not found. Open S4 compatibility item: a standing
   player's upper-body twist after a respawn can differ from C. New: `csrs-server --trace`, `combat.sh SPY=1`, and the
   probe keeps its view when it has no target.
+- **M4** (6e-11): 12 min 22 s of walking, turning and jumping in the unmodified browser on the Rust server with the
+  recorder on (`cl_showerror 1`): no prediction error besides the three `--nudge` controls, all detected; teleports
+  only at spawns and the two round respawns; S3's verifiers report no mismatch. (`s6e-m4-1` did not count: the
+  cvars were missing.)
+- **Closing replay** (6e-12, task 8): `scripts/s4-replay.sh`: the world queries (483,034), the movement corpus through
+  the adapter (21,346 calls, 21,337 chained), the map-load shape, follow relinks, S3's replay, the M1 suite and the
+  session recording, all as recorded.
 - **PT phase 2 tooling** (6e-9): `csrs-server --record/--replay/--metrics/--console`; `csrs-host::record` (the inputs
   and a per-step digest of the output); run-time trace filters and marks from the console; CPU, memory, frame and
   traffic figures per second; `scripts/play-report.py`. The `SERVER=rust` play script records every session and writes
   the report at the end. `e2e/s4/replay.sh`: a 75 s session with two probes on de_dust2 (rounds ending by time, the
   next starting) replays to the same output at every step (8,517 frames); a replay with another seed differs. The
   manual two-player round of the *Done when* is yours to play.
+
+- **Waiting on you (the S4 completion review):** the exit criteria against 6e-11/6e-12/6e-8; the accepted
+  deviations (`unsafe` also in `csrs-fs-stdio`, game-interface.md 17.4; the open gait divergence, 6e-10; the
+  movement clock, D23); the radio-fix manifest `m/20261215T052114Z.json` (staged locally, not uploaded); a manual
+  `SERVER=rust` round for PT phase 2's *Done when*; integrating `s4/task-6e` into `stage/s4`.
 
 Session 30 (your second playtest report; `docs/s4-results.md` 6d-21 to 6d-27):
 - **The stop** (6d-21): all three sessions ended at `pfnTraceHull`, exit 134, 10 to 20 s after spawning (session 3
