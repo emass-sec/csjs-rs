@@ -26,6 +26,11 @@
 #   server.log  the server container's log, streamed from its first line as it is written (a crash keeps every line)
 #   exit.txt    at the end: the container's status, exit code, OOM flag and times, read before the container is removed
 #   assets.log  (local) the asset server's request log for this run
+#   With SERVER=rust (S4 PT phase 2), also: session.rec (the recording, which `csrs-server --replay` replays to the same
+#   output), metrics.jsonl (one line a second: frame cost and gaps, traffic, entities, clients, marks), console.txt
+#   (commands to the running server: scripts/play-console.sh "trace on", "trace filter TraceLine", "mark <note>",
+#   "status"), and at the end report.txt (scripts/play-report.py: the marks with the log around them, anomalies,
+#   performance). private/play-logs/latest points at the run.
 # For the browser's console, start it with scripts/play-browser.sh (its log goes to private/play-logs/ as well).
 set -euo pipefail
 MODE="${1:?usage: scripts/play-local.sh <zip|local|r2> [map]}"; MAP="${2:-de_dust2}"
@@ -70,6 +75,8 @@ mkdir -p "$RUN_DIR"
   if [ "$MODE" = local ]; then echo "staged manifest: $(tr -d '\n ' < "$STAGE/m/latest.json" 2>/dev/null || true)"; fi
   if [ "$SERVER" = rust ]; then echo "server binary built $(stat -c '%y' "$LIB_SERVER")"; fi
 } > "$RUN_DIR/run.txt"
+ln -sfn "$RUN_DIR" "$ROOT/private/play-logs/latest"
+: > "$RUN_DIR/console.txt"
 echo "diagnostics: ${RUN_DIR#"$ROOT"/}"
 
 PIDS=()
@@ -84,18 +91,26 @@ cleanup() {
   docker rm -f csrs-play-server >/dev/null 2>&1 || true
   for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
   echo "diagnostics kept in ${RUN_DIR#"$ROOT"/}: $(cat "$RUN_DIR/exit.txt" 2>/dev/null)"
+  if [ "$SERVER" = rust ]; then
+    python3 "$ROOT/scripts/play-report.py" "$RUN_DIR" > "$RUN_DIR/report.txt" 2>&1 || true
+    echo "session report: ${RUN_DIR#"$ROOT"/}/report.txt; replay the session: scripts/play-replay.sh ${RUN_DIR#"$ROOT"/}"
+  fi
 }
 trap cleanup EXIT INT TERM
 
 if [ "$SERVER" = rust ]; then
+  PLAY_ARGS="--root /data --map $MAP --maxplayers 4 --max-edicts 2048 --game library --library /lib/cs_server.so \
+    --fs-stdio /lib/libcsrs_fs_stdio.so --cvar mp_logdetail=3 ${PLAY_CVARS:-}"
   docker rm -f csrs-play-server >/dev/null 2>&1 || true
   # shellcheck disable=SC2086 # PLAY_CVARS is a list of arguments
   docker run -d --init --name csrs-play-server -p 127.0.0.1:27016:27016 --memory 1g -u "$(id -u):$(id -g)" \
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$LIB_SERVER,dst=/csrs-server,readonly" \
     --mount "type=bind,src=$GAMELIB,dst=/lib/cs_server.so,readonly" --mount "type=bind,src=$FS_STDIO,dst=/lib/libcsrs_fs_stdio.so,readonly" \
-    --entrypoint /csrs-server csrs-rust-i686 \
-    --root /data --map "$MAP" --listen 0.0.0.0:27016 --maxplayers 4 --max-edicts 2048 --game library \
-    --library /lib/cs_server.so --fs-stdio /lib/libcsrs_fs_stdio.so --cvar mp_logdetail=3 ${PLAY_CVARS:-} >/dev/null
+    -v "$RUN_DIR:/run-out" --entrypoint /csrs-server csrs-rust-i686 \
+    $PLAY_ARGS --listen 0.0.0.0:27016 \
+    --record /run-out/session.rec --metrics /run-out/metrics.jsonl --console /run-out/console.txt >/dev/null
+  # The arguments that define the session, for scripts/play-replay.sh (it replays with the same ones).
+  echo "$PLAY_ARGS" > "$RUN_DIR/server-args.txt"
   echo "server: Rust (csrs-server --game library), ws://localhost:27016/ws ($MAP); live: scripts/play-monitor.sh"
 else
   # Not --rm: the exit state is read at the end (cleanup), then the container is removed.

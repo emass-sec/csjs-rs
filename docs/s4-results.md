@@ -3735,3 +3735,85 @@ from hitting the head.
     (`ServerCommand`/`ServerExecute` without a command buffer, `MessageEnd`, `DeltaAddEncoder`, `AddServerCommand`).
 - The table counts the suite's calls, not the browser sessions'. The playtests found three slots this way
   (`ClientCommand`, `PointContents`, `TraceHull`), now all covered by tests.
+
+### 6e-9. PT phase 2: markers, run-time traces, metrics, session recordings and the session report [verified, ran]
+
+BUILD-PLAN PT phase 2 asks, for play on ReGameDLL: run-time trace filters, timestamped markers carried into every log
+and recording, CPU, memory, frame and bandwidth figures, recordings that replay deterministically, and an
+end-of-session report. *Done when* a full round on de_dust2 with two players produces the report and one recorded
+session replays to the same server output.
+
+- **The recording** (`crates/csrs-host/src/record.rs`, new).
+  - It records the server's inputs: each frame's host times (`HostFrame`), the datagrams the frame read, the peers
+    that closed, and the console's marks.
+  - It also records a digest of what each step sent: the count, and a 64-bit FNV-1a over each datagram's peer, length
+    and bytes. The sent bytes are not kept; `csrs-capture` keeps traffic when that is wanted.
+  - `Server::step` writes it through a `Recording` transport wrapper. The wrapper also meters packets and bytes in and
+    out for the metrics, and times the server's own work in each frame.
+  - A recording cut short by a crash reads up to its last whole event; the unit test checks this.
+- **The replay** (`Server::replay`).
+  - The server starts from the same arguments. The recording's header holds them, without the tooling options, and a
+    mismatch is printed.
+  - It feeds the recorded frames and datagrams through a `MemoryTransport` with no clock and no socket, and compares
+    each step's output digest with the recorded one.
+  - Determinism rests on three things:
+    - the engine's frame takes its times only from `HostFrame`;
+    - ReGameDLL's random draws come from the engine's seeded generator (it has no `srand`/`time` seeding of its own);
+    - the engine's hash maps are used for lookups only, never iterated into output.
+  - `--duel` and `--nudge` move players outside the inputs, so `--record` refuses them.
+- **`csrs-server` options.**
+  - `--record`, `--replay` (one JSON line; exit 0 only when every step matches), `--metrics` (one JSON line a second)
+    and `--console` (a command file read four times a second).
+  - Console commands: `mark <note>`, `status`, `trace on|off`, and `trace filter <part>[,...]|off`. The filter is the
+    new `csrs_gamedll::report::set_trace_filter`, matched on the call name.
+  - Metrics fields: frames; the frame cost p50/p95/p99/max; the longest gap between frames; packets and bytes in and
+    out; entities in use; clients; engine messages and errors; the CPU share of one core and resident memory (from
+    `/proc/self`); the marks of that second.
+- **The play scripts.**
+  - `scripts/play-local.sh` with `SERVER=rust` writes `session.rec`, `metrics.jsonl`, `console.txt` and
+    `server-args.txt` into the run's `private/play-logs/` folder, which is linked as `latest`. At the end it writes
+    `report.txt`.
+  - `scripts/play-console.sh <command>` sends a console command.
+  - `scripts/play-mark.sh` also sends its note as a `mark`, so a marker reaches the log, the metrics and the
+    recording with the server's own time.
+  - `scripts/play-replay.sh [run]` replays a session and refreshes its report.
+- **The report** (`scripts/play-report.py`).
+  - Marks, each with the server log between the status lines around it.
+  - Anomalies: fail-stops, panics, engine errors and refusals, unknown console commands, the probes' read errors and
+    refused commands, and seconds with a 100 ms gap or a 10 ms frame.
+  - The prediction corrections that `e2e/a0/drive.mjs` records (`PREDICTION=1`), when present. In a manual session
+    the server cannot see them: the browser shows them (`developer 1; cl_showerror 1`) and the player marks them.
+  - The replay result, then performance: frame cost, gaps, traffic and its peaks, entities, CPU and memory.
+- **Check** (`e2e/s4/replay.sh`, new; run `r3`). The setup:
+  - the i686 `csrs-server --game library` on de_dust2 with `mp_roundtime 1` and `mp_freezetime 0`;
+  - two headless clients, a CT who walks and fires twice and a T who walks, for 75 s;
+  - console commands during the session: a mark, `trace filter PM_Move`, the trace on and off, `status`, and an unknown
+    command.
+
+  The results:
+  - The game log shows `Round_Start` 4 times, `Round_End` 3 times, `Target_Saved`, `Round_Draw`, and the bomb given and
+    dropped: full rounds ending by time, each followed by the next.
+  - The trace held 240 lines while on, all `dll.PM_Move`.
+  - The replay matched every step: 8,517 frames, 8,649 datagrams in, 7,521 out, 0 differing steps, 1.8 s.
+  - The report: no fail-stop, panic, engine error or slow second. The median per-second frame cost was 0.15 ms and the
+    worst 99th percentile 0.89 ms. The longest gap was 11.4 ms. Traffic was 3.3 KiB/s in and 5.6 KiB/s out (peak 16.9
+    at the join). CPU averaged 4.6 % of one core; resident memory went from 50.7 to 53.9 MiB.
+  - Runs `r1` and `r2` gave the same results.
+  - **Negative control:** the same recording replayed with `--seed 99` reported 7,355 of the steps different, the first
+    after 384 frames. The comparison does see a different game.
+- **Check through the play script.** A `SERVER=rust scripts/play-local.sh local` session with one headless client used
+  `play-console.sh` (status, a trace filter, trace on and off) and `play-mark.sh`. The mark reached the server log, the
+  metrics and the recording; the filtered trace held only `eng.TraceLine`. `report.txt` was written when the script
+  stopped, and `play-replay.sh` replayed the session's 7,199 frames with no difference.
+- **What is left for PT phase 2's *Done when*.** The two players were headless probes. The plan names "you, plus a
+  probe or a second browser". Your next manual session on `SERVER=rust` produces its own recording and report through
+  the same scripts.
+  - Recordings stay in the gitignored `private/` folder: their inbound datagrams carry the session's client traffic.
+    Turning one into a committed regression test would need it re-made from probe traffic only. A recording that
+    shows a bug is replayed with `play-replay.sh`, which is the regression check for now.
+- **Limits.**
+  - The replay holds only while the server binary, the game library and the game data are unchanged.
+  - The recording saves the server's input datagrams, not the clients' view of the session, so the prediction
+    corrections are not in it.
+  - `trace` is the adapter's call trace, available only in the i686 build. The x86-64 build answers that it has no
+    adapter.

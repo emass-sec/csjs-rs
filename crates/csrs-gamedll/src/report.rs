@@ -89,6 +89,8 @@ pub struct Report {
     pub game_calls: std::collections::BTreeMap<String, u64>,
     /// `IFileSystem::FileExists` calls through `csrs-fs-stdio` (`crate::fs`), and how many answered true.
     pub fs_file_exists: (u64, u64),
+    /// The trace's name filter ([`set_trace_filter`]).
+    pub trace_filter: Option<Vec<String>>,
 }
 
 impl Default for Report {
@@ -122,6 +124,7 @@ impl Default for Report {
             cvars_linked: 0,
             game_calls: std::collections::BTreeMap::new(),
             fs_file_exists: (0, 0),
+            trace_filter: None,
         }
     }
 }
@@ -218,6 +221,12 @@ pub fn set_log(on: bool) {
 /// Starts or stops printing each log line to stderr as it happens.
 pub fn set_trace(on: bool) {
     with(|r| r.trace = on);
+}
+
+/// Limits the trace to calls whose name contains one of `parts` (`eng.TraceLine`, `dll.Touch`, or just `Trace`), or
+/// lifts the limit (`None`). Set at run time from `csrs-server`'s console (S4 PT phase 2).
+pub fn set_trace_filter(parts: Option<Vec<String>>) {
+    with(|r| r.trace_filter = parts);
 }
 
 /// A line straight to stderr when tracing (loading steps outside the call log).
@@ -390,7 +399,7 @@ pub(crate) fn note(msg: String) {
 /// A call log line at the current depth.
 pub(crate) fn log(name: &str, entity: Option<(u16, u32)>, arg: Option<&str>) -> Option<usize> {
     with(|r| {
-        if r.trace {
+        if r.trace && r.trace_filter.as_ref().map_or(true, |f| f.iter().any(|p| name.contains(p.as_str()))) {
             eprintln!("[gamedll] {}{name} {}", "  ".repeat(r.depth as usize), arg.unwrap_or(""));
         }
         if r.log_enabled {

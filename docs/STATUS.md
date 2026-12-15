@@ -36,6 +36,12 @@ Session 31 (your M3 acceptance, D31; `docs/s4-results.md` 6e):
 - **Coverage table** (6e-8, task 8): `docs/s4-coverage.md`, generated from the suite's slot tables
   (`scripts/coverage.py`): 105 of 159 implemented, 89 called by the suite, the 54 fail-stop slots each with what
   reaches it; none reached by the suite.
+- **PT phase 2 tooling** (6e-9): `csrs-server --record/--replay/--metrics/--console`; `csrs-host::record` (the inputs
+  and a per-step digest of the output); run-time trace filters and marks from the console; CPU, memory, frame and
+  traffic figures per second; `scripts/play-report.py`. The `SERVER=rust` play script records every session and writes
+  the report at the end. `e2e/s4/replay.sh`: a 75 s session with two probes on de_dust2 (rounds ending by time, the
+  next starting) replays to the same output at every step (8,517 frames); a replay with another seed differs. The
+  manual two-player round of the *Done when* is yours to play.
 
 Session 30 (your second playtest report; `docs/s4-results.md` 6d-21 to 6d-27):
 - **The stop** (6d-21): all three sessions ended at `pfnTraceHull`, exit 134, 10 to 20 s after spawning (session 3
