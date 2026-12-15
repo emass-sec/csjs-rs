@@ -658,8 +658,10 @@ Largest unknown is how much of the engine ReGameDLL really needs. The S0.5 censu
      unimplemented slots, listed by what reaches them in 6d-23 (*6e-6: the map-entity slots are reachable on no
      stock map*)), and the R2 copy of the staged manifest (6d-24; *done 2026-12-14, 6e-2*); *added by D31:* the radio voices cut short in the third playtest, nonblocking for M3 (6e-3: the server's radio traffic is C's, and the cause found is 36 radio files missing from the delivered sets, fixed locally; the cut itself not reproduced), and defusing with and without a kit and the crates' restoration, untested by hand (*defusing with and without a kit
      now covered in process, 6e-4*);
-   - M4: 10 minutes with no prediction errors (`cl_showerror 1`).
-8. Coverage table, results doc, closing replay. *(Coverage table: `docs/s4-coverage.md`, generated, 6e-8.)*
+   - M4: 10 minutes with no prediction errors (`cl_showerror 1`). *(Met 2026-12-15, 6e-11: 12 min 22 s headless,
+     the controls detected, no other correction.)*
+8. Coverage table, results doc, closing replay. *(Coverage table: `docs/s4-coverage.md`, generated, 6e-8. Results:
+   `docs/s4-results.md`. Closing replay: `scripts/s4-replay.sh`, all steps passed, 6e-12.)*
 
 **Exit criteria**
 - The Rust engine (32-bit build) loads the unmodified `cs_server.so`; map CRC accepted by the client.

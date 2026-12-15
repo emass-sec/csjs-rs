@@ -3885,3 +3885,55 @@ to each facing in 6 s windows; the shooter fires single shots 24 units above the
     the library resets the trace, so the option applies after the load. Trace lines now carry the entity index.
   - `combat.sh` `SPY=1`.
   - `csrs-probe` keeps its last view when `--face`/`--aim` has no target.
+
+### 6e-11. M4: twelve minutes in the unmodified browser with no prediction error [verified, ran]
+
+`e2e/s4/browser.sh` with `GAME=library PREDICTION=1` (run `s6e-m4-2`, at `52840ec`). The setup:
+- one unmodified browser client (4000 MB, the routine guards; host free commit 8,105 MB at the start, 6,915 MB at
+  the lowest) on `csrs-server --game library`, de_dust2;
+- `developer 1; cl_showerror 1` set by console before joining, so the client writes its corrections for
+  `e2e/a0/drive.mjs`'s recorder;
+- after picking a team and class, 32 cycles of walking by console command: forward, strafe right, turn left, back,
+  jump, strafe left, turn right, with a prediction report after each;
+- `--nudge 60:10,75:100,90:10` as positive controls, as in 6c (`s6c-lib-browser8`).
+
+The results:
+- **Duration:** the walking ran 12 min 22 s (spawn screenshot 00:50:06, last cycle 01:02:28), 40,215 client frames.
+- **Recorder:** found its lines (`slotsFound`).
+- **Controls:** all three detected: corrections of 10 units at page time 43 s and 73 s, and a 100-unit teleport at
+  58 s. The server's nudges were at 60, 75 and 90 s; the page clock starts about 17 s later.
+- **Prediction errors otherwise:** none.
+- **Teleports otherwise:** the intro camera to the spawn (3,847 and 1,364 units, as in 6c), and the two respawns when
+  rounds ended by time at 290 s and 595 s (two `Target_Saved`; `mp_roundtime` 5).
+- **Server:** no fail-stop or panic. S3's three verifiers on the capture report no mismatch (netchan, messages
+  strictly, sign-on with the map CRC).
+- **A run that did not count:** `s6e-m4-1` had custom actions without the two cvars. Its recorder never found a line,
+  and it saw no control either, so its zeros measured nothing (as `s6d-duel-browser2`, 6d-9).
+
+**M4 is met** for walking, turning and jumping. Deaths correct the prediction on both servers (6d-9) and stay outside
+the criterion. This is a headless session; the manual playtests (6d, M3) reported no noticeable corrections.
+
+### 6e-12. Task 8: the closing replay [verified, ran]
+
+`scripts/s4-replay.sh` (new), at the closing work (`52840ec` plus this part's scripts). It reruns the checks against
+the C reference that S4's results rest on, from the recordings kept in `e2e/s05/out/` and `private/` (gitignored).
+Counts only; **all steps passed**:
+
+| Step | Result | As recorded earlier |
+|---|---|---|
+| `world_parity --session` with the SSE2 movement coverage streams, five maps | 483,034 queries compared, all equal, 0 deferred (88,286 / 105,417 / 131,498 / 87,115 / 70,718) | 483,034, 4h and 5b-2 |
+| `pm_adapter_replay --chain` (i686), the strict SSE2 movement corpus | 21,346 of 21,346 calls exact; 21,337 of 21,337 chained commands exact | 21,346 and 21,337, 5b-2 and 5c |
+| `game_load_shape`, `de_dust2` and `as_oilrig` call logs | "shape: equal", key/value counts 101 of 101 on each | 5b-2 |
+| `follow_oracle` | 3,614 and 1,656 weapon relinks, all at their player's origin | 5,270 of 5,270, 5b |
+| `scripts/s3-replay.sh` | all steps passed (netchan, messages strictly with the delta oracle, sign-on on `cap2` and `cap1`) | S3 task 7 |
+| `scripts/gamedll-m1.sh` (both malloc fills, 13 steps) | all passed; M1 fields 893/893 edicts, 5,955/5,955 arguments, 817/817 answers; facts 16,075/16,075 | 6c, 6e-8 |
+| The recorded session `private/s6e/replay/r4` replayed by today's server (6e-9) | 8,517 frames, 0 differing steps | 6e-9 |
+
+- The first pass missed two things in the script, both corrected:
+  - `pm_adapter_replay` refuses an x86-64 build (it copies i386 `playermove_t` bytes), so it now runs in the i686
+    image;
+  - `world_parity` without the coverage streams compared only the sessions' own 337,216 queries (all equal). The x87
+    coverage stream (`cov-basics`) gives its known divergences (651 on `de_dust2`), so the SSE2 streams are the
+    reference, as D15 set.
+- Not in the closing replay: `rng_oracle`. It needs the capture's clock second as a search window, and its result
+  (11,061 and 8,044 draws, 5b-2) does not depend on code changed since; noted rather than rerun.
