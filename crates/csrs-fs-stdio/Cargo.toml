@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-fs-stdio"
+version = "0.1.0"
+description = "The file-system interface a hosted ReGameDLL loads as filesystem_stdio.so (VFileSystem009), answering from the Rust engine"
+edition.workspace = true
+license.workspace = true
+rust-version = "1.80"
+publish = false
+
+[lib]
+# cdylib: the library the game opens (i686, `<cwd>/filesystem_stdio.so`). rlib: the unit tests.
+crate-type = ["cdylib", "rlib"]

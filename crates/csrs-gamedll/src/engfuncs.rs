@@ -1397,6 +1397,40 @@ unsafe extern "C" fn Info_RemoveKey(s: *mut c_char, key: *const c_char) {
     })
 }
 
+/// `Sound_GetApproxWavePlayLen` (`common/soundlib/snd_utils.c:85-120`) on a file's bytes: 0 for a missing file, one
+/// shorter than the 36-byte `wavehdr_t` (`soundlib.h:93-106`), or one whose first chunks are not `RIFF`, `WAVE` and
+/// `fmt `; otherwise the length less 128 bytes (GoldSrc's figure for the header, kept by Xash; a 32-bit `size_t`, so a
+/// file under 128 bytes wraps, as in C) over `nAvgBytesPerSec`, in milliseconds, with C's two float formulas. A
+/// float out of `uint`'s range is undefined in C; here it saturates.
+pub(crate) fn approx_wave_play_len(bytes: Option<&[u8]>) -> u32 {
+    let Some(b) = bytes.filter(|b| b.len() >= 36) else { return 0 };
+    let word = |at: usize| i32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    if &b[0..4] != b"RIFF" || &b[8..12] != b"WAVE" || &b[12..16] != b"fmt " {
+        return 0;
+    }
+    let filesize = (b.len() as i64 - 128) as u32 as f32;
+    let avg = word(28);
+    if avg >= 1000 {
+        (filesize / (avg as f32 / 1000.0)) as u32
+    } else {
+        ((filesize / avg as f32) * 1000.0) as u32
+    }
+}
+
+/// `pfnGetApproxWavePlayLen` (`sv_game.c:4831` → `Sound_GetApproxWavePlayLen`): the slashes fixed, the file read from
+/// the game data ([`approx_wave_play_len`]). The hostages' chatter asks it for each voice it finds (`hostage_ai_enable
+/// 1`, `dlls/hostage/hostage.cpp:1586-1590`), and the bots' chatter.
+unsafe extern "C" fn GetApproxWavePlayLen(filepath: *const c_char) -> c_uint {
+    // SAFETY: a C string from the game.
+    let path = unsafe { text(147, filepath) };
+    typed_r(147, None, path.clone(), 0, |r| r.to_string(), || {
+        let Some(path) = path else { return 0 };
+        let fixed = path.replace('\\', "/");
+        let bytes = with_cx(147, None, |cx| cx.load_file(&fixed));
+        approx_wave_play_len(bytes.as_deref())
+    })
+}
+
 /// `pfnGetInfoKeyBuffer` (`sv_game.c:3857-3874`): `localinfo` for an invalid edict, `serverinfo` for the world, the
 /// client's `userinfo` for a client, "" otherwise.
 unsafe extern "C" fn GetInfoKeyBuffer(e: *mut Edict) -> *mut c_char {
@@ -2480,9 +2514,65 @@ unsafe extern "C" fn TraceToss(_e: *mut Edict, _ign: *mut Edict, ptr: *mut CTrac
     // SAFETY: as above.
     unsupported_then::<32, ()>(|| unsafe { zero_n(ptr, 1) })
 }
-unsafe extern "C" fn TraceMonsterHull(_e: *mut Edict, _v1: *const f32, _v2: *const f32, _no: c_int, _skip: *mut Edict, ptr: *mut CTrace) -> c_int {
-    // SAFETY: as above.
-    unsupported_then::<33, c_int>(|| unsafe { zero_n(ptr, 1) })
+/// `pfnTraceMonsterHull` (`sv_game.c:2141-2160`): `SV_Move` with the entity's own mins and maxs, monster clipping when
+/// it has `FL_MONSTERCLIP`, `fNoMonsters` as for `TraceLine`, `globals->trace_flags` read; the result copied to the
+/// globals and to the game's `TraceResult`; answers 1 when the move was blocked (`allsolid` or a fraction below 1). For
+/// an invalid edict C answers 0 and leaves the result unwritten, as here. The classic hostages walk with it
+/// (`dlls/hostage/hostage.cpp:1364-1387`, `hostage_localnav.cpp:429`).
+unsafe extern "C" fn TraceMonsterHull(pEdict: *mut Edict, v1: *const f32, v2: *const f32, fNoMonsters: c_int, pentToSkip: *mut Edict, ptr: *mut CTrace) -> c_int {
+    // SAFETY: vectors from the game.
+    let (start, end) = unsafe { (vec3(v1), vec3(v2)) };
+    let arg = match (start, end) {
+        (Some(a), Some(b)) => Some(format!("{} {} {fNoMonsters}", report::vec3(a), report::vec3(b))),
+        _ => None,
+    };
+    typed_r(33, tag(pEdict), arg, 0, |r| r.to_string(), || {
+        let Some(id) = entity(33, pEdict) else { return 0 };
+        let (Some(start), Some(end)) = (start, end) else {
+            // C reads through the null vector and crashes.
+            report::bad_arg(33, "a null vector");
+            // SAFETY: the game's trace result, if any.
+            unsafe { zero_n(ptr, 1) };
+            return 0;
+        };
+        let skip = if pentToSkip.is_null() { None } else { entity(33, pentToSkip) };
+        let ignore = match fNoMonsters & 0xFF {
+            1 => csrs_game::IgnoreMonsters::Yes,
+            2 => csrs_game::IgnoreMonsters::Missile,
+            _ => csrs_game::IgnoreMonsters::No,
+        };
+        let o = csrs_game::TraceOptions { ignore, skip, simple_box: adapter::trace_flags() & 1 != 0, ignore_glass: fNoMonsters >> 8 != 0 };
+        let r = region::current();
+        let done = with_cx(33, None, |cx| {
+            let t = cx.trace_monster_hull(id, start, end, o)?;
+            let hit = t.hit.map_or(ptr::null_mut(), |h| r.ptr(usize::from(h.index())));
+            if report::logging() {
+                report::fact("a.skip", edict_text(cx, pentToSkip));
+                trace_facts(cx, &t, hit);
+            }
+            Some((t, hit))
+        });
+        let Some((t, hit)) = done else { return 0 };
+        adapter::copy_trace_to_globals(&t, if hit.is_null() { r.ptr(0) } else { hit });
+        if !ptr.is_null() {
+            // SAFETY: the game's `TraceResult` (`SV_ConvertTrace` returns for a null one).
+            unsafe {
+                ptr.write_unaligned(CTrace {
+                    fAllSolid: c_int::from(t.all_solid),
+                    fStartSolid: c_int::from(t.start_solid),
+                    fInOpen: c_int::from(t.in_open),
+                    fInWater: c_int::from(t.in_water),
+                    flFraction: t.fraction,
+                    vecEndPos: t.end,
+                    flPlaneDist: t.plane_dist,
+                    vecPlaneNormal: t.plane_normal,
+                    pHit: hit,
+                    iHitgroup: t.hitgroup,
+                })
+            };
+        }
+        c_int::from(t.all_solid || t.fraction != 1.0)
+    })
 }
 /// `pfnTraceHull` (`sv_game.c:2130-2139`): `SV_Move` with the world model's clip box for `hullNumber` (out of 0..=3:
 /// 0), `fNoMonsters` as for `TraceLine` and `globals->trace_flags` read for `FTRACE_SIMPLEBOX`; `SV_Move` copies the
@@ -2756,7 +2846,7 @@ table! {
     134 pfnDeltaUnsetFieldByIndex, 135 pfnSetGroupMask, 136 pfnCreateInstancedBaseline, 137 pfnCvar_DirectSet = Cvar_DirectSet,
     138 pfnForceUnmodified = ForceUnmodified, 139 pfnGetPlayerStats = GetPlayerStats, 140 pfnAddServerCommand = AddServerCommand,
     141 pfnVoice_GetClientListening = Voice_GetClientListening, 142 pfnVoice_SetClientListening = Voice_SetClientListening, 143 pfnGetPlayerAuthId = GetPlayerAuthId, 144 pfnSequenceGet,
-    145 pfnSequencePickSentence, 146 pfnGetFileSize, 147 pfnGetApproxWavePlayLen, 148 pfnIsCareerMatch = IsCareerMatch,
+    145 pfnSequencePickSentence, 146 pfnGetFileSize, 147 pfnGetApproxWavePlayLen = GetApproxWavePlayLen, 148 pfnIsCareerMatch = IsCareerMatch,
     149 pfnGetLocalizedStringLength, 150 pfnRegisterTutorMessageShown, 151 pfnGetTimesTutorMessageShown,
     152 pfnProcessTutorMessageDecayBuffer, 153 pfnConstructTutorMessageDecayBuffer, 154 pfnResetTutorMessageDecayData,
     155 pfnQueryClientCvarValue, 156 pfnQueryClientCvarValue2, 157 pfnCheckParm = CheckParm,
@@ -2764,7 +2854,7 @@ table! {
 }
 
 /// The slots whose entry is an out-parameter stub (reports and stops, or zero-fills), not an implementation.
-const OUT_PARAM_STUBS: [usize; 9] = [32, 33, 35, 37, 38, 77, 85, 86, 139];
+const OUT_PARAM_STUBS: [usize; 8] = [32, 35, 37, 38, 77, 85, 86, 139];
 
 /// Which slots have a trampoline, for the coverage table.
 pub(crate) fn implemented() -> [bool; SLOTS] {
@@ -2778,6 +2868,27 @@ pub(crate) fn implemented() -> [bool; SLOTS] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Sound_GetApproxWavePlayLen` as `snd_utils.c:85-120` computes it.
+    #[test]
+    fn approx_wave_play_len_is_cs() {
+        let wav = |avg: i32, total: usize| {
+            let mut b = vec![0u8; total];
+            b[0..4].copy_from_slice(b"RIFF");
+            b[8..12].copy_from_slice(b"WAVE");
+            b[12..16].copy_from_slice(b"fmt ");
+            b[28..32].copy_from_slice(&avg.to_le_bytes());
+            b
+        };
+        // 22,050 bytes a second (8-bit mono 22,050 Hz): 22,178 bytes are 1,000 ms after the 128-byte allowance.
+        assert_eq!(approx_wave_play_len(Some(&wav(22_050, 22_178))), 1000);
+        assert_eq!(approx_wave_play_len(Some(&wav(500, 628))), 1000, "the formula for rates under 1,000");
+        assert_eq!(approx_wave_play_len(None), 0);
+        assert_eq!(approx_wave_play_len(Some(&wav(22_050, 35))), 0, "shorter than the header");
+        let mut not = wav(22_050, 1000);
+        not[12..16].copy_from_slice(b"LIST");
+        assert_eq!(approx_wave_play_len(Some(&not)), 0);
+    }
 
     /// `Info_RemoveKey` as `common/infostring.c:230-284` behaves (S4 6e: the map cycle's rules).
     #[test]

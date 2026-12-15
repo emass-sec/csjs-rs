@@ -107,6 +107,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "csrs-fs-stdio"
+version = "0.1.0"
+
+[[package]]
 name = "csrs-game"
 version = "0.1.0"
 dependencies = [

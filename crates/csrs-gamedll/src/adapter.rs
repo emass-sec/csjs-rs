@@ -47,6 +47,10 @@ pub struct Config {
     /// world with a copy of the generator, and count where its result differs from the game library's
     /// ([`crate::report::Report::movement_differences`]).
     pub compare_movement: bool,
+    /// The `filesystem_stdio.so` the game opens for its `IFileSystem` (`csrs-fs-stdio`, any file name): needed by
+    /// hostage maps and bot chatter (S4 6e). `None`: the game finds none, prints so, and keeps a null pointer, which a
+    /// hostage's spawn dereferences.
+    pub filesystem: Option<std::path::PathBuf>,
 }
 
 /// What an unsupported engine function does when the game calls it (section 20.2; review M1).
@@ -72,6 +76,7 @@ impl Default for Config {
             trace: false,
             on_unsupported: OnUnsupported::Stop,
             compare_movement: false,
+            filesystem: None,
         }
     }
 }

@@ -53,6 +53,7 @@ mod blend;
 mod cmem;
 mod engfuncs;
 mod foreign;
+mod fs;
 mod game;
 mod heap;
 mod legacy;

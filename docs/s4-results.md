@@ -3513,3 +3513,133 @@ vote (`:4843`) and from a `trigger_changelevel` (`triggers.cpp:1375`); it reads 
 transition (`trigger_changelevel` with a landmark in single player, refused with a message); bots are not dropped at a
 level change (C drops them; none run here yet). The CSJS server's own map cycle is `de_dust2` alone with
 `mp_timelimit 0`, so it changes level only on an operator's `changelevel` or a vote.
+
+### 6e-6. Hostage maps: the game's file system, monster hull traces, a rescue and a kill [verified unless marked]
+
+**What was missing.** On a hostage map the server would have stopped twice before a hostage could move:
+- **`g_pFileSystem`.** ReGameDLL opens `<working directory>/filesystem_stdio.so` while it takes the engine's table
+  (`FileSystem_Init` from `GiveFnptrsToDll`, `public/FileSystem.cpp:25-60`; `Sys_LoadModule` in
+  `public/interface.cpp`), asks its `CreateInterface` for `VFileSystem009` and keeps the object. The C server ships
+  Xash's (`engine/filesystem/VFileSystem009.cpp`). Under the Rust engine there was no such file, the pointer stayed
+  null, and the first hostage's spawn reads through it when `hostage_ai_enable` is set (`dlls/hostage/hostage.cpp:299`;
+  the bots' chatter calls it too, `dlls/bot/cs_bot_chatter.cpp:630`). Ran: with `hostage_ai_enable 1` and no library
+  the test process dies with SIGSEGV; with the library it passes.
+- **`pfnTraceMonsterHull`** (slot 33): every classic hostage checks its path with it (ran: the first hostage test
+  stopped there).
+
+**The game's file system: `crates/csrs-fs-stdio` (new).** A `cdylib` built for i686 (`libcsrs_fs_stdio.so`).
+- Its `CreateInterface` answers as Xash's does (`VFileSystem009.cpp:506-532`): the object for `VFileSystem009` with
+  `IFACE_OK`, otherwise null with `IFACE_FAILED`.
+- The object follows the Itanium C++ ABI for `IFileSystem : IBaseInterface` (`public/FileSystem.h:86-202`,
+  `public/interface.h:34-40`): a table of 55 entries, the two destructors of the virtual destructor, then the 53
+  methods in declaration order, with `FileExists` at entry 9. On i386 `this` comes first, `cdecl`.
+- `FileExists` is the only method ReGameDLL calls (`grep` of `g_pFileSystem->` in `dlls/` and `game_shared/`). It asks
+  the host through a callback the adapter installs (`csrs_fs_install`). Every other entry stops the process with the
+  method's name, as unsupported engine functions do.
+- **`crates/csrs-gamedll/src/fs.rs` (new).** `Config.filesystem` names the library. The adapter copies it as
+  `filesystem_stdio.so` into a private temporary folder, opens it first and installs the callback. It then gives the
+  game its table with that folder as the working directory, so the game's own `dlopen` of the same path gets the same,
+  already set-up copy. The working directory is restored at once and the folder removed. The callback answers from
+  the engine's resources (`Context::file_size`, new), as Xash's `FileExists` searches every search path with the
+  slashes fixed (`VFileSystem009.cpp:171-175`). Outside an engine call it answers false, with a note.
+- **`unsafe` boundary.** This is a third crate with `unsafe` besides `csrs-gamedll` (the rule in
+  `docs/game-interface.md` is updated). It is unavoidable because the game must `dlopen` a separate shared object.
+  Its only working method calls back into the adapter.
+- **`csrs-server --fs-stdio <path>`.** By default it uses `libcsrs_fs_stdio.so` beside the executable, and warns if
+  there is none. `scripts/play-local.sh` and `e2e/s4/stufftext.sh` mount the library. The other e2e harnesses
+  (de_dust2 regressions) run without it and print the warning.
+
+**`TraceMonsterHull`** (slot 33, `sv_game.c` `pfnTraceMonsterHull`): the entity's own `mins`/`maxs` swept from `v1` to
+`v2` (`SV_Move`) with the entity's `FL_MONSTERCLIP`, the ignore flags as `TraceLine`'s (`ignore_glass` in bit 8),
+the result copied to the globals. The return value is C's: 1 when the trace is all solid or stopped short. An invalid
+edict returns 0 and leaves the result unwritten, as C does. New `Context::trace_monster_hull`; the out-parameter
+stubs are down to 8.
+
+**`GetApproxWavePlayLen`** (slot 147): implemented as `Sound_GetApproxWavePlayLen`
+(`common/soundlib/snd_utils.c:85-120`). It returns 0 for a missing file, for one shorter than the 36-byte
+`wavehdr_t`, or for one without `RIFF`/`WAVE`/`fmt `. Otherwise it is the file length less 128 bytes over
+`nAvgBytesPerSec`, using C's two float formulas. A unit test covers both formulas and the three zero cases. It is not
+reached in these runs (below).
+
+**What reaches the hostage paths on this data** [verified, source and ran]:
+- `hostage_ai_enable` defaults to 0 (`hostage.cpp:31`). Set to 1, each hostage's precache asks `FileExists` for
+  `models/hostageA.mdl` (B, C, D). These are Condition Zero models, absent from the game data, so the game sets the
+  variable back to 0 and uses the classic hostages (`hostage.cpp:272-307`). Ran: one `FileExists` call, answered
+  false, and `hostage_ai_enable` read 0 at the end. The hostage voice lengths (`hostage.cpp:1586-1590`, at
+  `ServerActivate`, after the precache) and the new hostages' navigation (`player.cpp:4313`, which needs a `.nav` file;
+  the game data has none) are therefore not reachable here. `GetApproxWavePlayLen` stays reachable through the bots'
+  chatter.
+- **`hostage.mdl`'s sequence groups** (the 6d-2 concern): the model has 129 sequences, 88 of them in the external
+  groups 1-8 (`hostage01.mdl` to `hostage08.mdl`), all Half-Life scientist animations (`lying_on_back`, `pondering`,
+  ...). Read from the model's header with a local script; nothing written to the repo. The classic hostage asks only
+  for activities by number (`ACT_IDLE`, `ACT_WALK`, `ACT_RUN`, flinches and deaths; `hostage.cpp:226-826`). In this
+  run no sequence-group load was reached: the run finished with no unsupported call, and `Mod_LoadCacheFile` is not an
+  engine function the game can call. Whether any death or flinch activity maps into groups 1-8 was not checked
+  per sequence [open; the run's deaths did not stop the server].
+- **`MoveToOrigin`** (slot 11): its only call site is `UTIL_MoveToOrigin` (`dlls/util.cpp:176-181`), which is `NOXREF`
+  and has no caller. Not reachable.
+
+**Physics checked against C on the way.** `physics_step` (`crates/csrs-engine/src/phys.rs:1305`) links a moving
+`MOVETYPE_STEP` entity with touches (`link_touch`) at the end of its move, as `SV_Physics_Step` does
+(`SV_LinkEdict(ent, true)`, `sv_phys.c:1555-1680`). When it is not moving it only retouches under `force_retouch`, also
+as C. So a hostage placed into a trigger without moving does not touch it in either engine [verified, source]. The
+test therefore lets the hostage walk into the rescue zone.
+
+**Test: `crates/csrs-gamedll/tests/hostages.rs`** (new; in `scripts/gamedll-m1.sh`, both fills, after building
+`csrs-fs-stdio`). ReGameDLL on cs_office with two headless clients, a counter-terrorist and a terrorist. The four
+`hostage_entity`s are found in the entity lump. The steps:
+1. the counter-terrorist is placed beside a hostage and uses it (`+use`, toggled): `Touched_A_Hostage`;
+2. it walks away and the hostage follows (83.9 units in the run);
+3. both are placed inside the rescue zone (`func_hostage_rescue`'s box), 120 units apart. These are operator moves, as
+   the objectives test places the bomber. The hostage walks to its leader, its move touches the trigger, and the next
+   think rescues it: `Rescued_A_Hostage`;
+4. the terrorist shoots another hostage: `Killed_A_Hostage`.
+
+Results:
+- Ran under both fills: steps at frames 441, 483, 883, 912, 993.
+- The calls: no unsupported or refused call, no bad argument, no panic, no world error. The partial calls are the
+  known ones (`ServerCommand`, `ServerExecute`, `MessageEnd`, `DeltaAddEncoder`, `AddServerCommand`).
+- With `CSRS_HOSTAGE_AI=1`, the run above with `hostage_ai_enable 1` also passes. The first attempt at step 3 placed
+  the hostage directly into the zone (`place_entity`, a link without touches) and was never rescued, which matches C's
+  physics, as explained above.
+
+**Over the network against C** (`e2e/s4/stufftext.sh <c|rust> office`, a new scenario: cs_office, the probe joins and
+walks for 20 s). Runs `private/s6d/stufftext/c-office-1`, `rust-office-2` (`rust-office-1`, from a build before the
+last fixes, gave the same result).
+- The sign-on's message types are the same on both, and the per-sign-on stufftexts are the same (`fullserverinfo`,
+  `cd loop   1`).
+- Both probes were active with no read errors.
+- Per-frame counts differ (`ClientData`, `PacketEntities`, `Time`: C 88 frames, Rust 121), as do `ReqState` (6 and 8)
+  and one `Geiger`. So do the entities in the last frame (43 and 49) and the walked path (1,376 and 1,591 units).
+  These differences come from timing and the walk's own randomness, as in 6e-5 [inferred].
+
+**Other unimplemented slots, against the 25 stock maps** [verified: the entity lumps of every `.bsp` in the game data,
+read by a local script]:
+- No stock map has `trigger_changelevel`, `game_zone_player`, `trigger_endsection` or a map-placed `weapon_*`. Those
+  are the only entities that reach 35 `TraceModel` (`UTIL_CountPlayersInBrushVolume`), 18 `EntitiesInPVS`, 97
+  `EndSection` and 105 `NumberOfEntities` (`FlWeaponTryRespawn` for a respawning map weapon).
+- `trigger_changelevel` and `trigger_endsection` also do nothing in deathmatch (`triggers.cpp:1319-1322`, `:2121-2125`),
+  which Counter-Strike always is. The exception is the `REGAMEDLL_FIXES` percentage check in
+  `TouchChangeLevel` (`:1378-1395`), which counts players with `TraceModel` first.
+- The stock maps do have `armoury_entity` (de_storm, de_torn), which does not respawn through
+  `FlWeaponTryRespawn`. They also have hostages (9 maps) and a VIP map (as_oilrig). The VIP map is not covered by a
+  test [open].
+- These four slots remain fail-stop and are reachable only on custom maps.
+
+**Bots** [verified, source]. ReGameDLL's bots need a navigation mesh. `CCSBotManager::ServerActivate` loads
+`maps/<map>.nav` (`dlls/bot/cs_bot_manager.cpp:233-245`; `game_shared/bot/nav_file.cpp:775-840`, which checks the
+`.bsp`'s size with `GET_FILE_SIZE`). No stock map has a `.nav` file, so adding a bot starts the in-game map analysis,
+and bots cannot join while it runs (`cs_bot_manager.cpp:791-793`). Bots join only through `bot_add` (a console command;
+this engine has no command buffer) or `bot_quota`. Neither the CSJS server's configuration nor the Rust play server
+sets one. `CreateFakeClient`, `RunPlayerMove` and `GetFileSize` remain fail-stop. Making bots work is its own piece of
+work: fake client slots, `SV_RunCmd` for a fake client, the analysis's thousands of traces, and the console commands.
+
+**Checks.**
+- `scripts/gamedll-m1.sh`: all passed (hostages under both fills).
+- Workspace tests: 107 binaries, 451 passed, 0 failed (new: the file-system interface test in `csrs-fs-stdio`, the
+  callback's test in `fs.rs`, `approx_wave_play_len_is_cs`). `scripts/clippy.sh`: clean. It now lints `csrs-host`
+  and `csrs-fs-stdio` for i686 as well: `csrs-server`'s library code is compiled only there, and a move error in it
+  had passed the host-only lint. `scripts/wasm-check.sh`: ok.
+- Miri, x86-64 and i686, under Stacked Borrows and Tree Borrows (strict provenance): no undefined behaviour in
+  `csrs-fs-stdio` and `csrs-gamedll`'s unit tests. The library keeps its callback as a pointer, not an integer, so
+  strict provenance holds.

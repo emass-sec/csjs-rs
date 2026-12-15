@@ -49,7 +49,9 @@ case "$SERVER" in
   rust)
     LIB_SERVER="$ROOT/target/i686-unknown-linux-gnu/release/csrs-server"
     GAMELIB="$(realpath "${GAMELIB:-$ROOT/target/refs/regamedll-sse2/cs_server.so}")"
+    FS_STDIO="$ROOT/target/i686-unknown-linux-gnu/release/libcsrs_fs_stdio.so"
     [ -x "$LIB_SERVER" ] || { echo "build the i686 server first (see e2e/s4/browser.sh)" >&2; exit 1; }
+    [ -f "$FS_STDIO" ] || { echo "build the game's file system first: cargo build --release --target i686-unknown-linux-gnu -p csrs-fs-stdio" >&2; exit 1; }
     [ -f "$GAMELIB" ] || { echo "no game library at $GAMELIB" >&2; exit 1; } ;;
   *) echo "unknown SERVER $SERVER (c or rust)" >&2; exit 2 ;;
 esac
@@ -90,9 +92,10 @@ if [ "$SERVER" = rust ]; then
   # shellcheck disable=SC2086 # PLAY_CVARS is a list of arguments
   docker run -d --init --name csrs-play-server -p 127.0.0.1:27016:27016 --memory 1g -u "$(id -u):$(id -g)" \
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$LIB_SERVER,dst=/csrs-server,readonly" \
-    --mount "type=bind,src=$GAMELIB,dst=/lib/cs_server.so,readonly" --entrypoint /csrs-server csrs-rust-i686 \
+    --mount "type=bind,src=$GAMELIB,dst=/lib/cs_server.so,readonly" --mount "type=bind,src=$FS_STDIO,dst=/lib/libcsrs_fs_stdio.so,readonly" \
+    --entrypoint /csrs-server csrs-rust-i686 \
     --root /data --map "$MAP" --listen 0.0.0.0:27016 --maxplayers 4 --max-edicts 2048 --game library \
-    --library /lib/cs_server.so --cvar mp_logdetail=3 ${PLAY_CVARS:-} >/dev/null
+    --library /lib/cs_server.so --fs-stdio /lib/libcsrs_fs_stdio.so --cvar mp_logdetail=3 ${PLAY_CVARS:-} >/dev/null
   echo "server: Rust (csrs-server --game library), ws://localhost:27016/ws ($MAP); live: scripts/play-monitor.sh"
 else
   # Not --rm: the exit state is read at the end (cleanup), then the container is removed.

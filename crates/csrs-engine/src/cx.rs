@@ -400,6 +400,18 @@ impl<S: EntityStore> Context for Cx<'_, S> {
         self.trace("TraceHull", r, to)
     }
 
+    fn trace_monster_hull(&mut self, e: EntityId, from: Vec3, to: Vec3, o: TraceOptions) -> Option<TraceResult> {
+        let i = self.e.resolve(e)?;
+        let r = self.e.rec(i);
+        let (mins, maxs, monster_clip) = (r.mins(), r.maxs(), r.flags().contains(EntFlags::MONSTERCLIP));
+        let (skip, flags) = self.opts(&o);
+        let r = match self.e.world.as_ref() {
+            Some(w) => w.sv_move(&StoreView { engine: &*self.e }, from, mins, maxs, to, o.ignore.move_type() | i32::from(o.ignore_glass) << 8, skip, monster_clip, flags),
+            None => return Some(TraceResult { fraction: 1.0, end: to, ..TraceResult::default() }),
+        };
+        Some(self.trace("TraceMonsterHull", r, to))
+    }
+
     fn trace_texture(&mut self, e: EntityId, from: Vec3, to: Vec3) -> Option<Vec<u8>> {
         // `SV_IsValidEdict` first: a free slot or a stale handle answers NULL.
         let i = self.e.resolve(e)?;
@@ -730,6 +742,10 @@ impl<S: EntityStore> Context for Cx<'_, S> {
     }
     fn load_file(&mut self, path: &str) -> Option<Vec<u8>> {
         self.e.resources.load(path)
+    }
+
+    fn file_size(&mut self, path: &str) -> Option<u64> {
+        self.e.resources.size(path)
     }
 
     fn change_level(&mut self, level: &str, landmark: &str) {

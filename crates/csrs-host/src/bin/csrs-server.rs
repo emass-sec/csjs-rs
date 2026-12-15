@@ -2,7 +2,7 @@
 //! `csrs-server`: the Rust engine with a game, serving a map over WebSocket.
 //!
 //! Usage: `csrs-server --root <game-data root> [--game-dir <folder>] [--map de_dust2] [--listen 0.0.0.0:27016] [--maxplayers 4]
-//! [--game synth | --game library --library <cs_server.so>] [--seed N] [--seconds N] [--max-edicts N]
+//! [--game synth | --game library --library <cs_server.so> [--fs-stdio <libcsrs_fs_stdio.so>]] [--seed N] [--seconds N] [--max-edicts N]
 //! [--cvar name=value]... [--frame-dump <path>] [--nudge t:dz[,t:dz]...] [--duel a,b]`
 //!
 //! `--nudge` (diagnostics, pairs in time order) moves player 1 up by `dz` units `t` seconds after start ([`csrs_engine::Engine::nudge_entity`]):
@@ -22,7 +22,8 @@
 //! u16 count`, and per entity `u16 length` and the `entity_state_t` image.
 //!
 //! `--game library` (i686 Linux builds only; S4 task 6c, M2) hosts the game library through `csrs-gamedll` on its
-//! C-layout store, with the native port of ReGameDLL's delta encoders.
+//! C-layout store, with the native port of ReGameDLL's delta encoders. `--fs-stdio` names the `csrs-fs-stdio`
+//! library the game opens as `filesystem_stdio.so` (default: `libcsrs_fs_stdio.so` beside this program; S4 6e).
 //!
 //! The root is the folder holding `cstrike/` and `valve/`; it is checked before anything loads. `--game-dir` names a
 //! folder searched before the root's, as the C server searches its own writable `cstrike/` before `-rodir` (the CSJS
@@ -43,6 +44,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let mut root: Option<PathBuf> = None;
     let mut game_dir: Option<PathBuf> = None;
+    let mut fs_stdio: Option<PathBuf> = None;
     let mut listen: SocketAddr = "0.0.0.0:27016".parse().unwrap();
     let mut cfg = Config::default();
     let mut game = "synth".to_owned();
@@ -61,6 +63,7 @@ fn main() {
             "--maxplayers" => cfg.max_clients = val().parse().unwrap_or_else(|_| die("bad --maxplayers")),
             "--game" => game = val(),
             "--library" => library = Some(PathBuf::from(val())),
+            "--fs-stdio" => fs_stdio = Some(PathBuf::from(val())),
             "--cvar" => {
                 let v = val();
                 let (k, x) = v.split_once('=').unwrap_or_else(|| die("--cvar needs name=value"));
@@ -102,22 +105,32 @@ fn main() {
         "library" => {
             let lib = library.unwrap_or_else(|| die("--game library needs --library <cs_server.so>"));
             let now = clock.now();
-            serve(library_server(&lib, files, &cfg, now), &mut t, &mut clock, seconds, dump, nudges, duel)
+            // The game's file system (`csrs-fs-stdio`): given, or beside this program.
+            let fs = fs_stdio.take().or_else(|| {
+                let p = std::env::current_exe().ok()?.parent()?.join("libcsrs_fs_stdio.so");
+                p.is_file().then_some(p)
+            });
+            if fs.is_none() {
+                eprintln!("csrs-server: no libcsrs_fs_stdio.so (--fs-stdio): the game gets no file system; hostage_ai_enable 1 and bots' chatter would stop the server");
+            }
+            serve(library_server(&lib, fs, files, &cfg, now), &mut t, &mut clock, seconds, dump, nudges, duel)
         }
         _ => die(if cfg!(all(target_os = "linux", target_arch = "x86")) { "--game: synth or library" } else { "--game: synth (library needs an i686 Linux build)" }),
     }
     let _ = library;
+    let _ = fs_stdio;
 }
 
 /// The game library on the adapter's C-layout store: the library opened on the store, the engine made with it and
 /// the library's legacy hooks, then started as any server.
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
-fn library_server(lib: &std::path::Path, files: DirResources, cfg: &Config, now: f64) -> Result<Server<csrs_gamedll::CGame, csrs_gamedll::CEdictStore>, String> {
+fn library_server(lib: &std::path::Path, fs: Option<PathBuf>, files: DirResources, cfg: &Config, now: f64) -> Result<Server<csrs_gamedll::CGame, csrs_gamedll::CEdictStore>, String> {
     use csrs_engine::{Engine, Settings};
     let max_edicts = Server::<csrs_gamedll::CGame, csrs_gamedll::CEdictStore>::max_edicts(&files, cfg);
     // The string arena grows as the library allocates (6b-R); this is its first block.
     let mut store = csrs_gamedll::CEdictStore::new(max_edicts, 1 << 16).map_err(|e| format!("store: {e:?}"))?;
-    let game = csrs_gamedll::CGame::open(lib, &mut store, csrs_gamedll::Config::default()).map_err(|e| format!("{}: {e:?}", lib.display()))?;
+    let game = csrs_gamedll::CGame::open(lib, &mut store, csrs_gamedll::Config { filesystem: fs, ..csrs_gamedll::Config::default() })
+        .map_err(|e| format!("{}: {e:?}", lib.display()))?;
     // A failed world query stops the server, as an unimplemented engine function does (M3): a hitbox trace the engine
     // cannot answer must not read as a miss.
     let mut engine = Engine::new(store, Settings { max_clients: cfg.max_clients, max_edicts, stop_on_world_error: true, ..Settings::default() }, cfg.seed);
