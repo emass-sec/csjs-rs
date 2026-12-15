@@ -31,11 +31,16 @@ Session 31 (your M3 acceptance, D31; `docs/s4-results.md` 6e):
   lacks; slots 103/104 left fail-stop (the engine's fake clients exist since 6a) and written up.
 - **Head aim by facing** (6e-7): in process (`tests/head_aim.rs`), a line 24 units above the origin hits the head only
   at some facings, in both the pistol and the rifle pose; the 6d-6 misses are where the duel aims. 6d-5's head hits
-  were on a pistol-pose victim (corrected). The same facings against C (`e2e/s4/head-aim.sh`, new) are prepared but
-  not run: the host guard refused (Windows free commit about 5,900 MB against 8,000).
+  were on a pistol-pose victim (corrected). Against C: 6e-10.
 - **Coverage table** (6e-8, task 8): `docs/s4-coverage.md`, generated from the suite's slot tables
   (`scripts/coverage.py`): 105 of 159 implemented, 89 called by the suite, the 54 fail-stop slots each with what
   reaches it; none reached by the suite.
+- **Head aim against C** (6e-10): run on both servers (9,078 MB free). The differences follow the victim's gait state
+  (ReGameDLL's `StudioEstimateGait`, sent as `blending[0]`), not the hitbox code. The gait states part at the first
+  command after the round-restart respawn and stay apart (the game's dead zone). This is timing-sensitive on both
+  engines: C under the spy gives Rust's results. The trigger was not found. Open S4 compatibility item: a standing
+  player's upper-body twist after a respawn can differ from C. New: `csrs-server --trace`, `combat.sh SPY=1`, and the
+  probe keeps its view when it has no target.
 - **PT phase 2 tooling** (6e-9): `csrs-server --record/--replay/--metrics/--console`; `csrs-host::record` (the inputs
   and a per-step digest of the output); run-time trace filters and marks from the console; CPU, memory, frame and
   traffic figures per second; `scripts/play-report.py`. The `SERVER=rust` play script records every session and writes
