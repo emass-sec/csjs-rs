@@ -551,6 +551,32 @@ fn fact_key(prefix: &'static str, key: &'static str) -> &'static str {
 /// The keys of `st` after `Spawn`.
 pub(crate) const SPAWN_STATE: [&str; 16] = ["model", "mi", "org", "ang", "mins", "maxs", "absmin", "absmax", "solid", "mt", "flags", "eff", "nt", "sf", "tn", "tg"];
 
+/// Writes this thread's whole slot table to `$CSRS_COVERAGE_DIR/<name>.tsv` when dropped, if that variable is set:
+/// one row per engine slot (number, name, status, calls, unsupported, partial, refused, bad arguments), the status
+/// being `implemented`, `stub` (an out-parameter stub, fail-stop) or `missing` (fail-stop). An integration test holds
+/// one for its whole run, so a failing test writes its table too; `scripts/coverage.py` merges the suite's tables
+/// into `docs/s4-coverage.md` (S4 task 8).
+pub struct CoverageOnDrop(pub &'static str);
+
+impl Drop for CoverageOnDrop {
+    fn drop(&mut self) {
+        let Some(dir) = std::env::var_os("CSRS_COVERAGE_DIR") else { return };
+        let dir = std::path::PathBuf::from(dir);
+        let r = snapshot();
+        let implemented = crate::engfuncs::implemented();
+        let present = crate::engfuncs::build().1;
+        let mut s = String::from("slot\tname\tstatus\tcalls\tunsupported\tpartial\trefused\tbad_args\n");
+        for i in 0..SLOTS {
+            let status = if implemented[i] { "implemented" } else if present[i] { "stub" } else { "missing" };
+            let _ = writeln!(s, "{i}\t{}\t{status}\t{}\t{}\t{}\t{}\t{}", ENGINE_FUNCS[i], r.calls[i], r.unsupported[i], r.partial[i], r.refused[i], r.bad_args[i]);
+        }
+        let _ = std::fs::create_dir_all(&dir);
+        if let Err(e) = std::fs::write(dir.join(format!("{}.tsv", self.0)), s) {
+            eprintln!("coverage: {}: {e}", self.0);
+        }
+    }
+}
+
 /// How many of the 159 engine slots the adapter implements (the coverage table's count).
 pub fn implemented_slots() -> usize {
     crate::engfuncs::implemented().iter().filter(|&&b| b).count()

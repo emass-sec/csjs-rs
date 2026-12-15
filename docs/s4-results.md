@@ -3626,13 +3626,20 @@ read by a local script]:
   test [open].
 - These four slots remain fail-stop and are reachable only on custom maps.
 
-**Bots** [verified, source]. ReGameDLL's bots need a navigation mesh. `CCSBotManager::ServerActivate` loads
-`maps/<map>.nav` (`dlls/bot/cs_bot_manager.cpp:233-245`; `game_shared/bot/nav_file.cpp:775-840`, which checks the
-`.bsp`'s size with `GET_FILE_SIZE`). No stock map has a `.nav` file, so adding a bot starts the in-game map analysis,
-and bots cannot join while it runs (`cs_bot_manager.cpp:791-793`). Bots join only through `bot_add` (a console command;
-this engine has no command buffer) or `bot_quota`. Neither the CSJS server's configuration nor the Rust play server
-sets one. `CreateFakeClient`, `RunPlayerMove` and `GetFileSize` remain fail-stop. Making bots work is its own piece of
-work: fake client slots, `SV_RunCmd` for a fake client, the analysis's thousands of traces, and the console commands.
+**Bots** [verified, source]. The engine already has fake clients and `RunPlayerMove` (task 6a,
+`crates/csrs-engine/src/bot.rs`, checked against the C engine's random draws with the stand-in game). The adapter does
+not wire slots 103 `CreateFakeClient` and 104 `RunPlayerMove`, and 146 `GetFileSize` is not implemented either. All
+three stay fail-stop. ReGameDLL's own bots need more than these slots:
+- On a dedicated server they are allowed only with `bot_enable` set (`dlls/util.cpp:1681-1689`). Only then does the
+  game register `bot_add` and the other bot commands (`dlls/bot/cs_bot_manager.cpp:258-278`). A bot joins only through
+  such a console command (this engine has no command buffer) or through `bot_quota`. Neither the CSJS server's
+  configuration nor the Rust play server sets any of these.
+- The game data has no bot profile file and no `.nav` file. A bot's first spawn starts the in-game map analysis when no
+  navigation is loaded (`dlls/bot/cs_bot_init.cpp:337-352`; `game_shared/bot/nav_file.cpp:775-840` checks the `.bsp`'s
+  size with `GET_FILE_SIZE`). Bots cannot join while the analysis runs (`cs_bot_manager.cpp:791-793`).
+- Making ReGameDLL's bots work is its own piece of work: the two slots on the engine's fake clients, the nesting of
+  `RunPlayerMove` inside `StartFrame` (noted open in `bot.rs`), the analysis's traces, and the console commands.
+  `docs/movement-coverage.md` reached the same conclusion for the S0.5 recordings.
 
 **Checks.**
 - `scripts/gamedll-m1.sh`: all passed (hostages under both fills).
@@ -3643,3 +3650,88 @@ work: fake client slots, `SV_RunCmd` for a fake client, the analysis's thousands
 - Miri, x86-64 and i686, under Stacked Borrows and Tree Borrows (strict provenance): no undefined behaviour in
   `csrs-fs-stdio` and `csrs-gamedll`'s unit tests. The library keeps its callback as a pointer, not an integer, so
   strict provenance holds.
+
+### 6e-7. The pistol-pose head aim (6d-6), mapped by facing [verified, ran in process; C comparison not yet run]
+
+**Question.** In 6d-6 the duel's head-aimed bullets (24 units above the target's origin, from the shooter's eye)
+missed a target in its pistol pose. The explanation was inferred, and the user listed it as an outstanding S4
+discrepancy.
+
+**What the two engines feed the bone setup** [verified, source]:
+- For a client, Xash's `SV_HullForStudioModel` (`engine/server/sv_world.c:290-350`) passes the entity's frame,
+  sequence and origin. Its angles have the pitch turned into a blend by `SV_StudioPlayerBlend` (`:76-98`). The
+  controllers are forced to 0x7F and the second blend to 0.
+- `Mod_HullForStudio` (`common/mod_studio.c:371-402`) negates the pitch ("stupid quake bug") and asks the game's
+  `SV_StudioSetupBones`, with Xash's bone cache in front (`mod_studiocache`).
+- `crates/csrs-world/src/sv.rs:205-215`, `:480-490` and `studio.rs:200-310` do the same, cache included, with a unit
+  test for the blend. Task 4 showed the hitbox trace on given bones bit for bit against the SSE2 engine.
+
+**Correction to 6d-6.** 6d-6 said 6d-5's head hits came with "the victim holding its rifle". In `e2e/s4/combat.sh`
+without `DUEL`, the victim never buys (it joins with `jointeam 2` and nothing else). So its three head hits in 6d-5,
+the same on C and Rust, were on a victim holding its USP: the pistol pose. The pose alone does not stop a +24 aim
+from hitting the head.
+
+**In process: `crates/csrs-gamedll/tests/head_aim.rs`** (new; in `scripts/gamedll-m1.sh`, both fills).
+- Setup: two headless clients join the counter-terrorists on de_dust2 with `mp_friendlyfire 0`, so the target never
+  takes damage and stays put, while the engine's trace still reports the hitgroup. The target is placed as the duel
+  places it (the nearest counter-terrorist spawn point, 96 units away here).
+- The target turns, by its own commands, to eight yaws relative to the direction of the shooter (0 faces it). For
+  each yaw the shooter fires three single shots from its eye at the target's origin + 24. The bullet's first
+  `TraceLine` is read from the adapter's call log (hit entity, hitgroup).
+- Phase 0: the target holds its USP. Phase 1: it has bought an M4A1.
+- The 48 shots gave the same result for each (phase, yaw) in all six shots over both fills:
+
+| Target's yaw from facing the shooter | 0 | 45 | 90 | 135 | 180 | 225 | 270 | 315 |
+|---|---|---|---|---|---|---|---|---|
+| USP (pistol pose) | head | miss | miss | miss | head | head | miss | miss |
+| M4A1 (rifle pose) | miss | head | miss | miss | miss | head | miss | miss |
+
+  "Miss" means the line hit the world behind: it passed beside the head and above the shoulders, touching no
+  hitbox.
+- **Finding.** On the game's own bones, a line through the point 24 units above the origin reaches the head only
+  for some facings, in both poses. The head is not on the origin's vertical axis, and the head box is narrow (6d-6
+  measured it at 8 × 9 × 5 units). So the 6d-6 duel's misses come from where the duel aims, not from the pistol
+  pose; the browser duel aims at the body for that reason (6d-6). The engine's part is the hitbox trace on bones the
+  game computes, which follows C as above [verified]. That C computes the same bones for the same entity state is
+  inherited from task 4 and the M1 state comparisons [inferred for this exact state].
+
+**Against C over the network: prepared, not run.**
+- `e2e/s4/head-aim.sh` (new) runs `combat.sh`'s session on either server with the facings above:
+  - the victim turns relative to the shooter: `csrs-probe --face <degrees>[:<s0>]`, new;
+  - `combat.sh` gained `VICTIM_ARGS` and `SHOOTER_ARGS`;
+  - windows of 6 s; the facings the map found missing first, with two single shots each, then the ones it found
+    hitting the head, with one each.
+- `e2e/s4/head-aim-summary.py` classifies each window from what the victim received: a teammate's head hit through
+  friendly fire takes about 43 health, a body hit 13 (6d-5); nothing means a miss.
+- Both runs were refused by the host guard: Windows free commit was 6,283 MB, then 5,852 MB, against the 8,000 MB
+  start limit. As before (6c-14), I did not force past it. When memory allows:
+  `WEAPON=usp SERVER=c|rust e2e/s4/head-aim.sh <run>`, and the same with `WEAPON=m4a1`.
+
+### 6e-8. Task 8: the coverage table of the 159 engine functions [verified, generated]
+
+- **`docs/s4-coverage.md`** (new, generated). One row per slot: its status (implemented, out-parameter stub,
+  missing), its calls and partial calls summed over the real-library tests, how many tests call it, and for each slot
+  without an implementation what reaches it.
+- **How it is made.**
+  - Each test that hosts ReGameDLL holds a `csrs_gamedll::report::CoverageOnDrop`, which writes its whole slot table to
+    `$CSRS_COVERAGE_DIR/<test>.tsv` when the test ends, even if it fails.
+  - `scripts/gamedll-m1.sh` sets the variable (the second fill's tables are kept).
+  - `scripts/coverage.py target/coverage/m1 > docs/s4-coverage.md` merges them with `scripts/coverage-reach.tsv`, the
+    reachability notes. The script refuses tables that disagree on a slot's status.
+- **The notes.** They come from 6d-23 and 6e-6, checked again for this table by a scan of every macro in
+  `dlls/enginecallback.h` and every `g_engfuncs` use in `dlls/`, `game_shared/` and `pm_shared/`, then one level up
+  through the `UTIL_` wrappers.
+- **Result (12 tests).**
+  - Implemented: 105 of 159. 89 slots are called by the suite. 16 are implemented but called by no test, among them
+    `Cmd_Argc`/`Cmd_Args` (`CMD_ARGC_` is read by `say`, the votes and other commands these tests do not send,
+    `dlls/client.cpp:773-791`, `:2711`, `:2806`, `:3336-3374`, `:3635-3647`), `Time`, `GetApproxWavePlayLen`
+    (6e-6) and `PEntityOfEntIndexAllEntities`.
+  - 8 out-parameter stubs and 46 missing slots, all fail-stop. None is called by the suite, and each has a note:
+    no call site (30 slots), code that cannot run on a Counter-Strike dedicated server (save and restore, the tutor,
+    auto-aim, the game's own delta encoders, group traces, `#if 0`, `NOXREF` wrappers), entities no stock map has
+    (`TraceModel`, `EntitiesInPVS`, `EndSection`, `NumberOfEntities`), and bots (`CreateFakeClient`,
+    `RunPlayerMove`, `GetFileSize`).
+  - No unsupported, refused or bad-argument call. 298 partial calls in 5 slots: the known simplifications, each logged
+    (`ServerCommand`/`ServerExecute` without a command buffer, `MessageEnd`, `DeltaAddEncoder`, `AddServerCommand`).
+- The table counts the suite's calls, not the browser sessions'. The playtests found three slots this way
+  (`ClientCommand`, `PointContents`, `TraceHull`), now all covered by tests.

@@ -69,6 +69,8 @@ enum Phase {
 
 #[test]
 fn a_lone_player_with_the_buy_menu_open_survives_the_round_and_leaving_the_zone() {
+    // The slot table for the coverage document (S4 task 8), written at the end even if the test fails.
+    let _coverage = csrs_gamedll::report::CoverageOnDrop("playtest");
     let required = std::env::var_os("CSRS_REQUIRE_INPUTS").is_some();
     let (Some(lib), Some(data)) = (env_path("CSRS_GAMEDLL"), env_path("GAME_DATA")) else {
         assert!(!required, "CSRS_GAMEDLL and GAME_DATA are required (CSRS_REQUIRE_INPUTS is set)");

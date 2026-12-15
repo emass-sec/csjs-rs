@@ -27,7 +27,15 @@ Session 31 (your M3 acceptance, D31; `docs/s4-results.md` 6e):
   engine's files), `TraceMonsterHull`, `GetApproxWavePlayLen`. `tests/hostages.rs` on cs_office: a hostage used,
   following, rescued, and another killed; `stufftext.sh office` against C. Found unreachable on the stock data: the
   Condition Zero hostages (their models are absent), `MoveToOrigin`, and the four map-entity slots (no stock map has
-  the entities). Bots need navigation files the data lacks; left fail-stop and written up.
+  the entities). ReGameDLL's bots need `bot_enable`, a console command, a bot profile and navigation files the data
+  lacks; slots 103/104 left fail-stop (the engine's fake clients exist since 6a) and written up.
+- **Head aim by facing** (6e-7): in process (`tests/head_aim.rs`), a line 24 units above the origin hits the head only
+  at some facings, in both the pistol and the rifle pose; the 6d-6 misses are where the duel aims. 6d-5's head hits
+  were on a pistol-pose victim (corrected). The same facings against C (`e2e/s4/head-aim.sh`, new) are prepared but
+  not run: the host guard refused (Windows free commit about 5,900 MB against 8,000).
+- **Coverage table** (6e-8, task 8): `docs/s4-coverage.md`, generated from the suite's slot tables
+  (`scripts/coverage.py`): 105 of 159 implemented, 89 called by the suite, the 54 fail-stop slots each with what
+  reaches it; none reached by the suite.
 
 Session 30 (your second playtest report; `docs/s4-results.md` 6d-21 to 6d-27):
 - **The stop** (6d-21): all three sessions ended at `pfnTraceHull`, exit 134, 10 to 20 s after spawning (session 3

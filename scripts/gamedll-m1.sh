@@ -29,7 +29,9 @@
 #  11. a level change the game asks for with two clients playing: the time limit, the map cycle, the reconnect, both
 #      clients playing on the next map (tests/map_change.rs, S4 6e), the same;
 #  12. hostages on cs_office: used, following, rescued, killed (tests/hostages.rs, S4 6e), with the game's file system
-#      (csrs-fs-stdio, built first), the same.
+#      (csrs-fs-stdio, built first), the same;
+#  13. where a head aim lands by the target's facing and weapon (tests/head_aim.rs, S4 6e), the same.
+# Every real-library test writes its slot table to target/coverage/m1 (CSRS_COVERAGE_DIR; scripts/coverage.py).
 # Writes target/gamedll-m1/ (the logs, the coverage, field and fact tables).
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -52,6 +54,7 @@ run() { perturb=$1; shift
     -e CSRS_GAMEDLL=/in/cs_server.so -e CSRS_CALLLOG="/in/ref/$(basename "$LOG")" -e GAME_DATA=/data \
     -e CSRS_LEVELS_LOG="/in/levels/$(basename "$LEVELS")" \
     -e CSRS_FS_STDIO=/src/target/i686-unknown-linux-gnu/release/libcsrs_fs_stdio.so \
+    -e CSRS_COVERAGE_DIR=/src/target/coverage/m1 \
     --mount "type=bind,src=${RUN_LIB:-$LIB},dst=/in/cs_server.so,readonly" --mount "type=bind,src=$(dirname "$LOG"),dst=/in/ref,readonly" \
     --mount "type=bind,src=$(dirname "$LEVELS"),dst=/in/levels,readonly" \
     --mount "type=bind,src=$DATA,dst=/data,readonly" -v "$ROOT:/src" -w /src csrs-rust-i686 \
@@ -88,5 +91,9 @@ for p in 255 1; do
   RUN_LIB="$SSE2" run "$p" --test map_change
   echo "== hostages on cs_office: used, following, rescued, killed (S4 6e), MALLOC_PERTURB_=$p"
   RUN_LIB="$SSE2" run "$p" --test hostages
+  echo "== where a head aim lands by the target's facing and weapon (S4 6e, the 6d-6 question), MALLOC_PERTURB_=$p"
+  RUN_LIB="$SSE2" run "$p" --test head_aim
 done
+# Each real-library test wrote its slot table (the last fill's); merged into docs/s4-coverage.md by scripts/coverage.py.
+echo "slot tables: target/coverage/m1 ($(ls "$ROOT/target/coverage/m1" | wc -l) tests)"
 echo "gamedll-m1: all passed"

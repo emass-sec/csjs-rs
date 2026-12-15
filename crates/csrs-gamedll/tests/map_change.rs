@@ -69,6 +69,8 @@ impl Resources for Overlay {
 
 #[test]
 fn the_game_ends_the_map_by_time_and_the_clients_follow_it_to_the_next() {
+    // The slot table for the coverage document (S4 task 8), written at the end even if the test fails.
+    let _coverage = csrs_gamedll::report::CoverageOnDrop("map_change");
     let required = std::env::var_os("CSRS_REQUIRE_INPUTS").is_some();
     let (Some(lib), Some(data)) = (env_path("CSRS_GAMEDLL"), env_path("GAME_DATA")) else {
         assert!(!required, "CSRS_GAMEDLL and GAME_DATA are required (CSRS_REQUIRE_INPUTS is set)");
