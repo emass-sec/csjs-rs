@@ -14,5 +14,6 @@
 
 pub mod clock;
 pub mod files;
+pub mod record;
 pub mod server;
 pub mod ws;

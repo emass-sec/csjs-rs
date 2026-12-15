@@ -3,7 +3,23 @@
 //!
 //! Usage: `csrs-server --root <game-data root> [--game-dir <folder>] [--map de_dust2] [--listen 0.0.0.0:27016] [--maxplayers 4]
 //! [--game synth | --game library --library <cs_server.so> [--fs-stdio <libcsrs_fs_stdio.so>]] [--seed N] [--seconds N] [--max-edicts N]
-//! [--cvar name=value]... [--frame-dump <path>] [--nudge t:dz[,t:dz]...] [--duel a,b]`
+//! [--cvar name=value]... [--frame-dump <path>] [--nudge t:dz[,t:dz]...] [--duel a,b]
+//! [--record <file>] [--replay <file>] [--metrics <file>] [--console <file>]`
+//!
+//! **Play-session tooling (S4 PT phase 2).**
+//! - `--record <file>` keeps the session's recording ([`csrs_host::record`]): each frame's host times, the datagrams
+//!   it read, the peers that closed, a digest of what each step sent, and the console's marks. Not with `--duel` or
+//!   `--nudge`, which change the game outside its inputs.
+//! - `--replay <file>` replays a recording offline, with no listener: the server starts as the arguments say (they must
+//!   be the recorded ones but for the tooling options; a difference is printed), runs the recorded frames and compares
+//!   what it sends with the recorded digests. One JSON line; exit 0 when every step sent the same bytes, 1 otherwise.
+//! - `--metrics <file>` appends one JSON line per second: frames, frame cost percentiles (the server's own work per
+//!   frame) and the longest gap between frames, packets and bytes in and out in that second, entities in use, the
+//!   clients, the engine messages printed, and the marks of that second.
+//! - `--console <file>` reads commands appended to that file (one per line, checked four times a second): `mark
+//!   <note>` (a timestamped marker in the status output, the metrics and the recording), `trace on|off` (the game
+//!   adapter's call trace to stderr), `trace filter <part>[,<part>...]|off` (only calls whose name contains a part),
+//!   `status` (a status line now). Each command is echoed as `console: ...`.
 //!
 //! `--nudge` (diagnostics, pairs in time order) moves player 1 up by `dz` units `t` seconds after start ([`csrs_engine::Engine::nudge_entity`]):
 //! the positive control of a prediction measurement, as S1's `ent_fire 1 moveup` was on the C server.
@@ -53,9 +69,23 @@ fn main() {
     let mut dump: Option<PathBuf> = None;
     let mut nudges: Vec<(f64, f32)> = Vec::new();
     let mut duel: Option<(usize, usize, f32)> = None;
+    let (mut record, mut replay, mut metrics, mut console): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) = (None, None, None, None);
+    // The arguments that define the session, for a recording's header (the tooling options left out).
+    let mut header: Vec<String> = Vec::new();
     while let Some(a) = args.next() {
-        let mut val = || args.next().unwrap_or_else(|| die(&format!("{a} needs a value")));
+        let tooling = matches!(a.as_str(), "--record" | "--replay" | "--metrics" | "--console" | "--listen" | "--seconds");
+        let mut val = || {
+            let v = args.next().unwrap_or_else(|| die(&format!("{a} needs a value")));
+            if !tooling {
+                header.push(format!("{a} {v}"));
+            }
+            v
+        };
         match a.as_str() {
+            "--record" => record = Some(PathBuf::from(val())),
+            "--replay" => replay = Some(PathBuf::from(val())),
+            "--metrics" => metrics = Some(PathBuf::from(val())),
+            "--console" => console = Some(PathBuf::from(val())),
             "--root" => root = Some(PathBuf::from(val())),
             "--game-dir" => game_dir = Some(PathBuf::from(val())),
             "--map" => cfg.map = val(),
@@ -97,10 +127,13 @@ fn main() {
     if let Some(g) = &game_dir {
         files = files.with_game_dir(g);
     }
+    if (record.is_some() || replay.is_some()) && (duel.is_some() || !nudges.is_empty()) {
+        die("--record and --replay cannot be used with --duel or --nudge (they change the game outside its inputs)");
+    }
+    let run = Run { listen, seconds, dump, nudges, duel, record, replay, metrics, console, header: header.join("\n") };
     let mut clock = MonotonicClock::default();
-    let mut t = WsTransport::bind(listen).unwrap_or_else(|e| die(&format!("listen {listen}: {e}")));
     match game.as_str() {
-        "synth" => serve(Server::load(files, &cfg, Synth::default(), no_encoder(), clock.now()), &mut t, &mut clock, seconds, dump, nudges, duel),
+        "synth" => go(Server::load(files, &cfg, Synth::default(), no_encoder(), clock.now()), &mut clock, run),
         #[cfg(all(target_os = "linux", target_arch = "x86"))]
         "library" => {
             let lib = library.unwrap_or_else(|| die("--game library needs --library <cs_server.so>"));
@@ -113,7 +146,7 @@ fn main() {
             if fs.is_none() {
                 eprintln!("csrs-server: no libcsrs_fs_stdio.so (--fs-stdio): the game gets no file system; hostage_ai_enable 1 and bots' chatter would stop the server");
             }
-            serve(library_server(&lib, fs, files, &cfg, now), &mut t, &mut clock, seconds, dump, nudges, duel)
+            go(library_server(&lib, fs, files, &cfg, now), &mut clock, run)
         }
         _ => die(if cfg!(all(target_os = "linux", target_arch = "x86")) { "--game: synth or library" } else { "--game: synth (library needs an i686 Linux build)" }),
     }
@@ -142,13 +175,152 @@ fn library_server(lib: &std::path::Path, fs: Option<PathBuf>, files: DirResource
     Server::start(engine, files, cfg, game, Box::new(csrs_delta::encoders::ReGame::new(-1)), now)
 }
 
-fn serve<G, S>(server: Result<Server<G, S>, String>, t: &mut WsTransport, clock: &mut MonotonicClock, seconds: Option<f64>, dump: Option<PathBuf>, mut nudges: Vec<(f64, f32)>, duel: Option<(usize, usize, f32)>)
+/// The options of one run besides the server's own configuration.
+struct Run {
+    listen: SocketAddr,
+    seconds: Option<f64>,
+    dump: Option<PathBuf>,
+    nudges: Vec<(f64, f32)>,
+    duel: Option<(usize, usize, f32)>,
+    record: Option<PathBuf>,
+    replay: Option<PathBuf>,
+    metrics: Option<PathBuf>,
+    console: Option<PathBuf>,
+    /// The session-defining arguments, one per line (a recording's header).
+    header: String,
+}
+
+/// Replays (`--replay`) or serves.
+fn go<G, S>(server: Result<Server<G, S>, String>, clock: &mut MonotonicClock, run: Run)
+where
+    S: csrs_game::EntityStore,
+    G: for<'a> csrs_game::Game<csrs_engine::Cx<'a, S>>,
+{
+    let mut s = server.unwrap_or_else(|e| die(&e));
+    if let Some(path) = &run.replay {
+        let file = std::fs::File::open(path).unwrap_or_else(|e| die(&format!("{}: {e}", path.display())));
+        let (session, truncated) = csrs_host::record::read(std::io::BufReader::new(file)).unwrap_or_else(|e| die(&format!("{}: {e}", path.display())));
+        if session.header != run.header {
+            eprintln!("csrs-server: the recording was made with other arguments:\n  recorded: {}\n  now:      {}", session.header.replace('\n', " "), run.header.replace('\n', " "));
+        }
+        let began = std::time::Instant::now();
+        let o = s.replay(&session.events);
+        for m in s.engine.take_messages() {
+            eprintln!("engine: {m}");
+        }
+        let first = o.first_difference.map_or("null".to_owned(), |(f, want, got)| format!("{{\"after_frames\":{f},\"recorded\":[{},\"{:016x}\"],\"replayed\":[{},\"{:016x}\"]}}", want.count, want.hash, got.count, got.hash));
+        println!(
+            "{{\"replay\":\"{}\",\"truncated\":{truncated},\"same_arguments\":{},\"frames\":{},\"datagrams_in\":{},\"datagrams_out\":{},\"marks\":{},\"differing_steps\":{},\"first_difference\":{first},\"seconds\":{:.1}}}",
+            path.display(),
+            session.header == run.header,
+            o.frames,
+            o.datagrams_in,
+            o.datagrams_out,
+            o.marks.len(),
+            o.differing_steps,
+            began.elapsed().as_secs_f64()
+        );
+        std::process::exit(if o.differing_steps == 0 && o.frames > 0 { 0 } else { 1 });
+    }
+    if let Some(path) = &run.record {
+        s.recorder = Some(csrs_host::record::Recorder::create(path, &run.header).unwrap_or_else(|e| die(&format!("{}: {e}", path.display()))));
+        println!("csrs-server: recording to {}", path.display());
+    }
+    let mut t = WsTransport::bind(run.listen).unwrap_or_else(|e| die(&format!("listen {}: {e}", run.listen)));
+    serve(s, &mut t, clock, run);
+}
+
+/// The console file's commands appended since the last read (`--console`).
+struct Console {
+    path: PathBuf,
+    offset: u64,
+    partial: String,
+}
+
+impl Console {
+    fn lines(&mut self) -> Vec<String> {
+        use std::io::{Read, Seek};
+        let Ok(mut f) = std::fs::File::open(&self.path) else { return Vec::new() };
+        let len = f.metadata().map_or(0, |m| m.len());
+        if len < self.offset {
+            self.offset = 0; // truncated: read from the start
+        }
+        let mut b = String::new();
+        if f.seek(std::io::SeekFrom::Start(self.offset)).is_err() || f.read_to_string(&mut b).is_err() {
+            return Vec::new();
+        }
+        self.offset += b.len() as u64;
+        self.partial.push_str(&b);
+        let mut out = Vec::new();
+        while let Some(i) = self.partial.find('\n') {
+            let line: String = self.partial.drain(..=i).collect();
+            let line = line.trim().to_owned();
+            if !line.is_empty() {
+                out.push(line);
+            }
+        }
+        out
+    }
+}
+
+/// This process's CPU time (user plus system, in clock ticks of 1/100 s) and resident memory in bytes, from
+/// `/proc/self` (Linux; `None` elsewhere or when unreadable).
+fn process_usage() -> Option<(u64, u64)> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // The fields after the command name, which is in parentheses and may hold spaces.
+    let f: Vec<&str> = stat.get(stat.rfind(')')? + 2..)?.split(' ').collect();
+    let ticks = f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?;
+    let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let pages: u64 = statm.split(' ').nth(1)?.parse().ok()?;
+    Some((ticks, pages * 4096))
+}
+
+/// The value at fraction `q` of sorted `v` (nearest rank), in milliseconds.
+fn pct(v: &[f64], q: f64) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    let i = ((q * v.len() as f64).ceil() as usize).clamp(1, v.len()) - 1;
+    v[i] * 1000.0
+}
+
+fn json_str(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+fn serve<G, S>(mut s: Server<G, S>, t: &mut WsTransport, clock: &mut MonotonicClock, run: Run)
 where
     S: csrs_game::EntityStore,
     G: for<'a> csrs_game::Game<csrs_engine::Cx<'a, S>>,
 {
     use std::io::Write;
-    let mut s = server.unwrap_or_else(|e| die(&e));
+    let Run { seconds, dump, mut nudges, duel, metrics, console, .. } = run;
+    let mut metrics = metrics.map(|p| {
+        std::io::BufWriter::new(std::fs::OpenOptions::new().create(true).append(true).open(&p).unwrap_or_else(|e| die(&format!("{}: {e}", p.display()))))
+    });
+    let mut console = console.map(|path| {
+        // Commands appended from now on (a file left from an earlier run is not replayed).
+        let offset = std::fs::metadata(&path).map_or(0, |m| m.len());
+        Console { path, offset, partial: String::new() }
+    });
+    let mut next_console = 0.0f64;
+    let mut marks: Vec<(f64, String)> = Vec::new();
+    let mut force_status = false;
+    let mut last_meter = s.meter;
+    let mut messages_this_second = (0u64, 0u64);
+    // No interval before the first metrics line: its CPU share is null.
+    let mut last_usage = (process_usage(), f64::NAN);
     let mut dump = dump.map(|p| {
         let mut f = std::io::BufWriter::new(std::fs::File::create(&p).unwrap_or_else(|e| die(&format!("{}: {e}", p.display()))));
         f.write_all(b"CSRSFRM\0").and_then(|_| f.write_all(&1u32.to_le_bytes())).unwrap_or_else(|e| die(&format!("frame dump: {e}")));
@@ -175,10 +347,46 @@ where
         max_gap = max_gap.max(at - last_frame);
         last_frame = at;
         for m in s.engine.take_messages() {
+            messages_this_second.0 += 1;
+            messages_this_second.1 += u64::from(m.contains("rror") || m.contains("refus"));
             eprintln!("engine: {m}");
         }
         s.engine.take_sound_events();
         let since = clock2.now() - start;
+        if let Some(c) = console.as_mut().filter(|_| since >= next_console) {
+            next_console = since + 0.25;
+            for line in c.lines() {
+                println!("console: {line}");
+                let (cmd, rest) = line.split_once(' ').map_or((line.as_str(), ""), |(a, b)| (a, b.trim()));
+                match (cmd, rest) {
+                    ("mark", note) => {
+                        println!("MARK t {since:.3} sv.time {:.2} {note}", s.engine.time());
+                        if let Some(r) = s.recorder.as_mut() {
+                            if let Err(e) = r.mark(since, note) {
+                                s.record_error.get_or_insert(e);
+                            }
+                        }
+                        marks.push((since, note.to_owned()));
+                    }
+                    ("status", _) => force_status = true,
+                    ("trace", "on" | "off") => {
+                        #[cfg(all(target_os = "linux", target_arch = "x86"))]
+                        csrs_gamedll::report::set_trace(rest == "on");
+                        #[cfg(not(all(target_os = "linux", target_arch = "x86")))]
+                        println!("console: no game adapter in this build: the trace has no effect");
+                    }
+                    ("trace", f) if f.starts_with("filter ") => {
+                        let parts = f["filter ".len()..].trim();
+                        let filter = (parts != "off").then(|| parts.split(',').map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()).collect::<Vec<_>>());
+                        #[cfg(all(target_os = "linux", target_arch = "x86"))]
+                        csrs_gamedll::report::set_trace_filter(filter);
+                        #[cfg(not(all(target_os = "linux", target_arch = "x86")))]
+                        let _ = filter;
+                    }
+                    _ => println!("console: unknown command (mark <note>, status, trace on|off, trace filter <part>[,<part>...]|off)"),
+                }
+            }
+        }
         while nudges.first().is_some_and(|n| since >= n.0) {
             let (t, dz) = nudges.remove(0);
             let done = s.engine.nudge_entity(1, dz);
@@ -225,8 +433,68 @@ where
             }
         }
         let now = clock2.now();
-        if now >= next_status {
+        if now >= next_status || std::mem::take(&mut force_status) {
             next_status = now + 1.0;
+            if let Some(r) = s.recorder.as_mut() {
+                if let Err(e) = r.flush() {
+                    s.record_error.get_or_insert(e);
+                }
+            }
+            if let Some(e) = s.record_error.take() {
+                eprintln!("csrs-server: the recording stopped being complete: {e}");
+                s.recorder = None;
+            }
+            if let Some(m) = metrics.as_mut() {
+                let mut costs = s.take_frame_costs();
+                costs.sort_by(f64::total_cmp);
+                let (a, b) = (last_meter, s.meter);
+                last_meter = b;
+                let clients: Vec<String> = s
+                    .engine
+                    .clients()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.net.state != csrs_engine::msg::NetState::Free)
+                    .map(|(i, c)| format!("{{\"slot\":{i},\"name\":{},\"state\":\"{:?}\",\"active\":{}}}", json_str(&c.name), c.net.state, c.active))
+                    .collect();
+                let marks_json: Vec<String> = marks.drain(..).map(|(t, n)| format!("{{\"t\":{t:.3},\"note\":{}}}", json_str(&n))).collect();
+                let line = format!(
+                    "{{\"t\":{:.3},\"sv_time\":{:.3},\"frames\":{},\"frame_ms\":{{\"p50\":{:.3},\"p95\":{:.3},\"p99\":{:.3},\"max\":{:.3}}},\"max_gap_ms\":{:.1},\"in\":{{\"packets\":{},\"bytes\":{}}},\"out\":{{\"packets\":{},\"bytes\":{}}},\"entities\":{},\"clients\":[{}],\"engine_messages\":{},\"engine_errors\":{},\"marks\":[{}]}}",
+                    now - start,
+                    s.engine.time(),
+                    costs.len(),
+                    pct(&costs, 0.5),
+                    pct(&costs, 0.95),
+                    pct(&costs, 0.99),
+                    costs.last().map_or(0.0, |c| c * 1000.0),
+                    max_gap * 1000.0,
+                    b.packets_in - a.packets_in,
+                    b.bytes_in - a.bytes_in,
+                    b.packets_out - a.packets_out,
+                    b.bytes_out - a.bytes_out,
+                    s.engine.slots().iter().filter(|x| !x.free).count(),
+                    clients.join(","),
+                    messages_this_second.0,
+                    messages_this_second.1,
+                    marks_json.join(",")
+                );
+                messages_this_second = (0, 0);
+                let usage = process_usage();
+                let (cpu, rss) = match (usage, last_usage.0) {
+                    // Clock ticks are 1/100 s on Linux (USER_HZ); the share of one core over the interval.
+                    (Some((t, r)), Some((t0, _))) if now > last_usage.1 => (format!("{:.1}", (t - t0) as f64 / (now - last_usage.1)), format!("{:.1}", r as f64 / 1048576.0)),
+                    (Some((_, r)), _) => ("null".to_owned(), format!("{:.1}", r as f64 / 1048576.0)),
+                    _ => ("null".to_owned(), "null".to_owned()),
+                };
+                last_usage = (usage, now);
+                let line = format!("{},\"cpu_percent\":{cpu},\"rss_mb\":{rss}}}", &line[..line.len() - 1]);
+                if let Err(e) = writeln!(m, "{line}").and_then(|_| m.flush()) {
+                    die(&format!("metrics: {e}"));
+                }
+            } else {
+                s.frame_costs.clear();
+                marks.clear();
+            }
             // Each client in use and, once it is in the game, its player's authoritative origin and velocity (the
             // engine's record, not the quantized copy the client gets) and its last command's moves.
             let names: Vec<String> = s

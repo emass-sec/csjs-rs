@@ -4,12 +4,13 @@
 //! ([`Server::start`]; the game library hosted by `csrs-gamedll` on its C-layout store, S4 task 6c).
 
 use csrs_delta::{Encoder, NoEncoder, Tables};
-use csrs_engine::net::{NetServer, Transport};
+use csrs_engine::net::{MemoryTransport, NetServer, Transport};
 use csrs_engine::time::{Clock, HostTimer};
 use csrs_engine::{Cx, Engine, Resources, Settings};
 use csrs_game::{EntityStore, Game, NativeStore};
 
 use crate::files::DirResources;
+use crate::record::{Digest, Event, Meter, Recorder, Recording};
 use crate::ws::WsTransport;
 
 #[derive(Clone, Debug)]
@@ -38,6 +39,28 @@ pub struct Server<G, S: EntityStore = NativeStore> {
     pub game: G,
     pub net: NetServer,
     pub timer: HostTimer,
+    /// The session recording, when one is kept (`csrs-server --record`, [`crate::record`]).
+    pub recorder: Option<Recorder>,
+    /// Packets and bytes through the transport since start.
+    pub meter: Meter,
+    /// How long each frame since the last [`Server::take_frame_costs`] took to run, in seconds (the server's own work:
+    /// `NetServer::frame`, not the wait between frames).
+    pub frame_costs: Vec<f64>,
+    /// The recording's first write error (the session goes on; the recording stops being complete).
+    pub record_error: Option<std::io::Error>,
+}
+
+/// What a replay found ([`Server::replay`]).
+#[derive(Debug, Default)]
+pub struct ReplayOutcome {
+    pub frames: u64,
+    pub datagrams_in: u64,
+    pub datagrams_out: u64,
+    pub marks: Vec<(f64, String)>,
+    /// The first step whose output differed: the frame count before it, the recorded and the replayed digest.
+    pub first_difference: Option<(u64, Digest, Digest)>,
+    /// Steps whose output differed.
+    pub differing_steps: u64,
 }
 
 impl<G> Server<G>
@@ -79,7 +102,7 @@ where
         }
         engine.load_map(&mut game, &cfg.map, &bsp).map_err(|e| format!("map {}: {e:?}", cfg.map))?;
         let net = NetServer::new(tables, cfg.max_clients);
-        Ok(Server { engine, game, net, timer: HostTimer::new(now, cfg.ticrate) })
+        Ok(Server { engine, game, net, timer: HostTimer::new(now, cfg.ticrate), recorder: None, meter: Meter::default(), frame_costs: Vec::new(), record_error: None })
     }
 
     /// One pass of the host loop at wall-clock `now`: the listener polled, closed peers dropped, and a server frame
@@ -87,16 +110,83 @@ where
     pub fn step(&mut self, t: &mut WsTransport, now: f64) -> bool {
         t.poll(now);
         for p in t.take_closed() {
-            self.net.peer_closed(&mut self.engine, &mut self.game, t, p);
+            if let Some(r) = self.recorder.as_mut() {
+                if let Err(e) = r.closed(p) {
+                    self.record_error.get_or_insert(e);
+                }
+            }
+            let mut rt = Recording { inner: &mut *t, rec: self.recorder.as_mut(), meter: &mut self.meter, error: &mut self.record_error };
+            self.net.peer_closed(&mut self.engine, &mut self.game, &mut rt, p);
         }
-        match self.timer.poll(now) {
+        let ran = match self.timer.poll(now) {
             Some(f) => {
-                self.net.frame(&mut self.engine, &mut self.game, t, f);
+                if let Some(r) = self.recorder.as_mut() {
+                    if let Err(e) = r.frame(f) {
+                        self.record_error.get_or_insert(e);
+                    }
+                }
+                let began = std::time::Instant::now();
+                let mut rt = Recording { inner: &mut *t, rec: self.recorder.as_mut(), meter: &mut self.meter, error: &mut self.record_error };
+                self.net.frame(&mut self.engine, &mut self.game, &mut rt, f);
+                self.frame_costs.push(began.elapsed().as_secs_f64());
                 t.poll(now);
                 true
             }
             None => false,
+        };
+        if let Some(r) = self.recorder.as_mut() {
+            if let Err(e) = r.end_step() {
+                self.record_error.get_or_insert(e);
+            }
         }
+        ran
+    }
+
+    /// The frame costs since the last call.
+    pub fn take_frame_costs(&mut self) -> Vec<f64> {
+        std::mem::take(&mut self.frame_costs)
+    }
+
+    /// Replays a recording ([`crate::record`]) on this server, which must have been started as the recorded one was
+    /// (game, map, settings, seed, cvars): each `Closed` and `Frame` is run with the recorded inputs through a memory
+    /// transport, and what the server sends at each step is compared with the recorded digest.
+    pub fn replay(&mut self, events: &[Event]) -> ReplayOutcome {
+        let mut out = ReplayOutcome::default();
+        let mut mem = MemoryTransport::default();
+        let mut k = 0;
+        while k < events.len() {
+            match &events[k] {
+                Event::Closed(p) => self.net.peer_closed(&mut self.engine, &mut self.game, &mut mem, *p),
+                Event::Frame(f) => {
+                    while let Some(Event::Recv(p, d)) = events.get(k + 1) {
+                        mem.inbox.push_back((*p, d.clone()));
+                        out.datagrams_in += 1;
+                        k += 1;
+                    }
+                    self.net.frame(&mut self.engine, &mut self.game, &mut mem, *f);
+                    out.frames += 1;
+                }
+                // The step's end: what this server sent during it, against the recorded digest.
+                Event::Sent { count, digest } => {
+                    let mut d = Digest::default();
+                    for (to, data) in mem.outbox.drain(..) {
+                        d.add(to, &data);
+                    }
+                    out.datagrams_out += u64::from(d.count);
+                    if (*count, *digest) != (d.count, d.hash) {
+                        out.differing_steps += 1;
+                        if out.first_difference.is_none() {
+                            out.first_difference = Some((out.frames, Digest { count: *count, hash: *digest }, d));
+                        }
+                    }
+                }
+                Event::Mark { time, note } => out.marks.push((*time, note.clone())),
+                // A datagram outside a frame: a recording cut inside one.
+                Event::Recv(..) => {}
+            }
+            k += 1;
+        }
+        out
     }
 
     /// Runs until `stop` says so (checked once per frame), sleeping between frames.

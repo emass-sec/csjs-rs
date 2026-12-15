@@ -732,6 +732,11 @@ file are followed live and summarised afterwards; nothing leaves the machine.
 *Done when:* a full round on de_dust2 with two players (you, plus a probe or a second browser) produces the report,
 and one recorded session replays to the same server output.
 
+*Progress (2026-12-14, `docs/s4-results.md` 6e-9):* the tooling exists (`csrs-server --record/--replay/--metrics/--console`,
+`scripts/play-console.sh`, `play-mark.sh` into the server's console, `play-replay.sh`, `play-report.py`); a session with two
+probes (full rounds) produced the report and replayed to the same output (`e2e/s4/replay.sh`). Left: the round with you
+playing.
+
 **Afterwards (S5, S6).** Each ported feature is played this way before its stage closes; recordings that show a bug
 become regression tests; S6 adds the wasm-hosted server to the same workflow. S4-CF (branch `exp/s4-cf`, decision
 D22) points its manual playtests at this tooling.
