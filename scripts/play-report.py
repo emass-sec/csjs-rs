@@ -97,6 +97,39 @@ def main():
         print(f"- slow seconds (a gap of {SLOW_GAP_MS:.0f} ms or more, or a frame of {SLOW_FRAME_MS:.0f} ms or more): {len(slow)}"
               + "".join(f"\n    {t:.0f} s: gap {g:.1f} ms, longest frame {f:.2f} ms" for t, g, f in slow[:10]))
 
+    # Hit registration and rounds, from the game's own log lines (mp_logdetail 3: each hit is logged as
+    # `"name<uid><authid><team>" attacked "..." with "weapon" (damage "N") ...`, player.cpp:895). A bot's authid is
+    # ID_BOT (sv_client.c:804).
+    who = r'"(.+?)<(\d+)><([^>]*)><([^>]*)>"'
+    hits = [m for m in (re.search(who + " attacked " + who + r' with "([^"]+)" \(damage "(\d+)"\)', l) for l in log) if m]
+    kills = [m for m in (re.search(who + " killed " + who + r' with "([^"]+)"', l) for l in log) if m]
+    if hits or kills:
+        kind = lambda auth: "bot" if auth == "ID_BOT" else "person"
+        print()
+        print("## Combat and rounds")
+        pairs = {}
+        for m in hits:
+            k = (kind(m.group(3)), kind(m.group(7)))
+            n, d = pairs.get(k, (0, 0))
+            pairs[k] = (n + 1, d + int(m.group(10)))
+        for (a, v), (n, d) in sorted(pairs.items()):
+            print(f"- hits, {a} on {v}: {n}, damage {d}")
+        print(f"- kills: {len(kills)}; by people {sum(1 for m in kills if kind(m.group(3)) == 'person')}, of people {sum(1 for m in kills if kind(m.group(7)) == 'person')}")
+        people = sorted({m.group(1) for m in hits + kills if kind(m.group(3)) == "person"} | {m.group(5) for m in hits + kills if kind(m.group(7)) == "person"})
+        for p in people:
+            given = [m for m in hits if m.group(1) == p and kind(m.group(3)) == "person"]
+            taken = [m for m in hits if m.group(5) == p and kind(m.group(7)) == "person"]
+            weapons = {}
+            for m in given:
+                weapons[m.group(9)] = weapons.get(m.group(9), 0) + 1
+            print(f"- {p}: {len(given)} hits given ({', '.join(f'{w} {c}' for w, c in sorted(weapons.items())) or 'none'}), {len(taken)} taken; "
+                  f"{sum(1 for m in kills if m.group(1) == p)} kills, {sum(1 for m in kills if m.group(5) == p)} deaths")
+    starts = sum(1 for l in log if 'World triggered "Round_Start"' in l)
+    ends = sum(1 for l in log if 'World triggered "Round_End"' in l)
+    wins = [m.group(1) for m in (re.search(r'Team "\w+" triggered "(\w+)"', l) for l in log) if m]
+    if starts or ends:
+        print(f"- rounds: {starts} started, {ends} ended" + (f"; team wins: {', '.join(f'{w} {wins.count(w)}' for w in sorted(set(wins)))}" if wins else ""))
+
     if os.path.exists(f"{run}/replay.json"):
         print()
         print("## Replay")
