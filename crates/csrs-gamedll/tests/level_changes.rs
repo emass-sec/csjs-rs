@@ -75,13 +75,13 @@ fn rust_hosted_level_changes_match_the_c_reference() {
     let required = std::env::var_os("CSRS_REQUIRE_INPUTS").is_some();
     let (Some(lib), Some(data)) = (env_path("CSRS_GAMEDLL"), env_path("GAME_DATA")) else {
         assert!(!required, "CSRS_GAMEDLL and GAME_DATA are required (CSRS_REQUIRE_INPUTS is set)");
-        eprintln!("CSRS_GAMEDLL or GAME_DATA not set: skipped");
+        csrs_gamedll::report::skipped(module_path!(), "CSRS_GAMEDLL or GAME_DATA not set");
         return;
     };
     let log = env_path("CSRS_LEVELS_LOG").unwrap_or_else(|| root().join("e2e/s05/out/calllog-levels-v1/calllog.jsonl"));
     if !log.exists() {
         assert!(!required, "missing input: {}", log.display());
-        eprintln!("no level-change reference log at {}: skipped", log.display());
+        csrs_gamedll::report::skipped(module_path!(), &format!("no level-change reference log at {}", log.display()));
         return;
     }
     let loads = calllog::reference_loads(&log);

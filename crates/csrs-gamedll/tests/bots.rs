@@ -59,7 +59,7 @@ fn bots_navigate_buy_fight_speak_and_pursue_the_bomb_with_a_human() {
     let required = std::env::var_os("CSRS_REQUIRE_INPUTS").is_some();
     let (Some(lib), Some(data), Some(bot_data)) = (env_path("CSRS_GAMEDLL"), env_path("GAME_DATA"), env_path("CSRS_BOT_DATA")) else {
         assert!(!required, "CSRS_GAMEDLL, GAME_DATA and CSRS_BOT_DATA are required (CSRS_REQUIRE_INPUTS is set)");
-        eprintln!("CSRS_GAMEDLL, GAME_DATA or CSRS_BOT_DATA not set: skipped");
+        csrs_gamedll::report::skipped(module_path!(), "CSRS_GAMEDLL, GAME_DATA or CSRS_BOT_DATA not set");
         return;
     };
     let fs = env_path("CSRS_FS_STDIO");

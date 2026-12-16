@@ -11,7 +11,7 @@ use csrs_game_synth::{script, Synth};
 #[test]
 fn de_nuke_scenario() {
     let Some(data) = common::game_data() else {
-        eprintln!("GAME_DATA not set: skipped");
+        common::skipped(module_path!(), "GAME_DATA not set");
         return;
     };
     let bsp = std::fs::read(data.join("cstrike/maps/de_nuke.bsp")).expect("de_nuke.bsp");

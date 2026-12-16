@@ -207,13 +207,13 @@ fn rust_hosted_zbot_session_matches_the_c_reference() {
     let required = std::env::var_os("CSRS_REQUIRE_INPUTS").is_some();
     let (Some(lib), Some(data), Some(bot_data)) = (env_path("CSRS_GAMEDLL"), env_path("GAME_DATA"), env_path("CSRS_BOT_DATA")) else {
         assert!(!required, "CSRS_GAMEDLL, GAME_DATA and CSRS_BOT_DATA are required (CSRS_REQUIRE_INPUTS is set)");
-        eprintln!("CSRS_GAMEDLL, GAME_DATA or CSRS_BOT_DATA not set: skipped");
+        csrs_gamedll::report::skipped(module_path!(), "CSRS_GAMEDLL, GAME_DATA or CSRS_BOT_DATA not set");
         return;
     };
     let log = env_path("CSRS_ZBOT_LOG").unwrap_or_else(|| root().join("private/s9/zbot-ref/dust2-1/spy/calllog.jsonl"));
     if !log.exists() {
         assert!(!required, "missing input: {}", log.display());
-        eprintln!("no zBot reference log at {}: skipped", log.display());
+        csrs_gamedll::report::skipped(module_path!(), &format!("no zBot reference log at {}", log.display()));
         return;
     }
     let out = root().join("target/gamedll-zbot");
