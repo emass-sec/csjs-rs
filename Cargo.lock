@@ -163,6 +163,7 @@ dependencies = [
  "csrs-signon",
  "csrs-world",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

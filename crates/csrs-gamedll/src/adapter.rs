@@ -51,6 +51,9 @@ pub struct Config {
     /// hostage maps and bot chatter (S4 6e). `None`: the game finds none, prints so, and keeps a null pointer, which a
     /// hostage's spawn dereferences.
     pub filesystem: Option<std::path::PathBuf>,
+    /// Lend a navigation mesh that is not pinned in `refs/upstream/nav-meshes.tsv` (S4-R R6). Off by default: the
+    /// bundled loader corrupts memory on a malformed mesh. Only an explicit operator choice sets it.
+    pub allow_unpinned_nav: bool,
 }
 
 /// What an unsupported engine function does when the game calls it (section 20.2; review M1).
@@ -77,6 +80,7 @@ impl Default for Config {
             on_unsupported: OnUnsupported::Stop,
             compare_movement: false,
             filesystem: None,
+            allow_unpinned_nav: false,
         }
     }
 }

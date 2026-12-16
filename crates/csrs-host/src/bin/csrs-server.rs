@@ -4,7 +4,7 @@
 //! Usage: `csrs-server --root <game-data root> [--game-dir <folder>] [--map de_dust2] [--listen 127.0.0.1:27016] [--maxplayers 4]
 //! [--game synth | --game library --library <cs_server.so> [--fs-stdio <libcsrs_fs_stdio.so>]] [--seed N] [--seconds N] [--max-edicts N]
 //! [--cvar name=value]... [--frame-dump <path>] [--nudge t:dz[,t:dz]...] [--duel a,b]
-//! [--record <file>] [--replay <file>] [--metrics <file>] [--console <file>]`
+//! [--record <file>] [--replay <file>] [--metrics <file>] [--console <file>] [--allow-unpinned-nav]`
 //! `--listen` defaults to loopback only (S4-R A1); a container passes `--listen 0.0.0.0:27016` and publishes the port on
 //! 127.0.0.1. Do not expose the server to untrusted clients: `docs/network-exposure.md`.
 //!
@@ -110,6 +110,11 @@ fn main() {
                 let (k, x) = v.split_once('=').unwrap_or_else(|| die("--cvar needs name=value"));
                 cfg.cvars.push((k.to_owned(), x.to_owned()));
             }
+            // A flag: the bundled zBot loader is unsafe on a malformed mesh, so only pinned meshes load unless asked.
+            "--allow-unpinned-nav" => {
+                cfg.allow_unpinned_nav = true;
+                header.push(a.clone());
+            }
             "--seed" => cfg.seed = val().parse().unwrap_or_else(|_| die("bad --seed")),
             "--max-edicts" => cfg.max_edicts = Some(val().parse().unwrap_or_else(|_| die("bad --max-edicts"))),
             "--seconds" => seconds = Some(val().parse().unwrap_or_else(|_| die("bad --seconds"))),
@@ -177,7 +182,7 @@ fn library_server(lib: &std::path::Path, fs: Option<PathBuf>, files: DirResource
     let max_edicts = Server::<csrs_gamedll::CGame, csrs_gamedll::CEdictStore>::max_edicts(&files, cfg);
     // The string arena grows as the library allocates (6b-R); this is its first block.
     let mut store = csrs_gamedll::CEdictStore::new(max_edicts, 1 << 16).map_err(|e| format!("store: {e:?}"))?;
-    let game = csrs_gamedll::CGame::open(lib, &mut store, csrs_gamedll::Config { filesystem: fs, ..csrs_gamedll::Config::default() })
+    let game = csrs_gamedll::CGame::open(lib, &mut store, csrs_gamedll::Config { filesystem: fs, allow_unpinned_nav: cfg.allow_unpinned_nav, ..csrs_gamedll::Config::default() })
         .map_err(|e| format!("{}: {e:?}", lib.display()))?;
     // A failed world query stops the server, as an unimplemented engine function does (M3): a hitbox trace the engine
     // cannot answer must not read as a miss.

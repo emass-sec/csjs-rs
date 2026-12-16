@@ -57,6 +57,7 @@ mod fs;
 mod game;
 mod heap;
 mod legacy;
+mod navpin;
 mod pmove;
 mod netstate;
 mod region;

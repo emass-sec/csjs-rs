@@ -14,7 +14,8 @@
 # Each reference log needs its session's random seed in seed.txt beside it (task 6c: crates/csrs-spy/examples/
 # rng_oracle.rs recovers it; C seeds from the clock).
 # Runs, each in a fresh process:
-#   1. the gamedll unit, stand-in and probe tests on i686 (the real i386 layouts);
+#   1. the gamedll unit, stand-in and probe tests on i686 (the real i386 layouts), with the S4-R CmdStart-buffer and
+#      navigation-pin stand-ins;
 #   2. M1 (tests/map_load.rs) with MALLOC_PERTURB_=255, the standard form (malloc returns zeroed blocks, as in the
 #      reference run), then with MALLOC_PERTURB_=1 (blocks filled with 0xFE; freed memory poisoned);
 #   3. the two-map test (tests/two_maps.rs) under the same two fills;
@@ -38,7 +39,8 @@
 #  14. S4 task 9: zBot hosted (tests/bots.rs: two bots per team play a round), the improved hostages followed, rescued
 #      and killed (tests/hostages.rs with CSRS_HOSTAGE_AI and their profile), and the C reference sessions with bots
 #      and improved hostages compared call for call (tests/zbot_ref.rs: each session under ZBOT_REFS), under the same
-#      two fills, with the x87 library of the references.
+#      two fills, with the x87 library of the references; before them, S4-R R6: the pinned mesh with one byte changed
+#      is refused (tests/nav_pins_real.rs).
 # Every real-library test writes its slot table to target/coverage/m1 (CSRS_COVERAGE_DIR; scripts/coverage.py), named
 # after the test plus CSRS_COVERAGE_TAG, so a test run on several inputs (the improved hostages, each zBot session)
 # keeps one table per input.
@@ -86,7 +88,7 @@ echo "== i686: the game's file system (csrs-fs-stdio), for the hostage test"
 docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/src/target/.cargo-home -e CARGO_NET_OFFLINE=true \
   -v "$ROOT:/src" -w /src csrs-rust-i686 cargo build -q --release --target i686-unknown-linux-gnu -p csrs-fs-stdio
 echo "== i686: unit, stand-in, probe and dual-store tests"
-run "" --lib --test boundary --test probes --test dual_store
+run "" --lib --test boundary --test probes --test dual_store --test cmd_buffer --test nav_pins
 for p in 255 1; do
   echo "== M1, MALLOC_PERTURB_=$p"
   run "$p" --test map_load
@@ -118,6 +120,8 @@ for p in 255 1; do
   RUN_LIB="$SSE2" run "$p" --test head_aim
 done
 for p in 255 1; do
+  echo "== the pinned de_dust2 mesh with one byte changed is refused before the library reads it (S4-R R6), MALLOC_PERTURB_=$p"
+  RUN_BOTS="$BOTS_DIR" RUN_LIB="$SSE2" run "$p" --test nav_pins_real
   echo "== zBot hosted: two bots per team play (S4 task 9), MALLOC_PERTURB_=$p"
   RUN_BOTS="$BOTS_DIR" RUN_LIB="$SSE2" run "$p" --test bots
   echo "== the improved hostages followed, rescued and killed (S4 task 9), MALLOC_PERTURB_=$p"
