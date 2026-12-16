@@ -29,8 +29,8 @@ reasoning only; **[untested]** behaviour that no test exercises.
 
 | # | Item | Status | Implementation | Tests | Evidence |
 |---|---|---|---|---|---|
-| A1 | Network bounds (M7 part): queued replies, fragments, unfinished upgrades, closing peers; local-only default | open | | | |
-| A2 | Exposure requirements document (M7, M8, review 14) | open | | | |
+| A1 | Network bounds (M7 part): queued replies, fragments, unfinished upgrades, closing peers; local-only default | **done** | `csrs-host/src/ws.rs` (queue limit for pongs, 64 pending upgrades and a 10 s handshake deadline, a 5 s closing deadline, frames above `NET_MAX_FRAGMENT` refused at their length); `csrs-ws/src/parse.rs` `Parser::with_max_message`; `csrs-netchan/src/chan.rs` (per-stream fragment cap); `csrs-server` listens on 127.0.0.1 by default. Departures D2-D5 | `csrs-host` `ws::tests` (4), `csrs-netchan` `a_server_holds_at_most_one_message_of_fragments_per_stream` | E2 |
+| A2 | Exposure requirements document (M7, M8, review 14) | **done** | `docs/network-exposure.md`: E1-E15 mandatory before untrusted clients | (document) | E2 |
 | A3 | Valgrind on a real bot session | open | | | |
 | A4 | Required-input suite reports executed and skipped tests (M12) | open | | | |
 | A5 | `csrs-fs-stdio` corrections (L1, unsafe entry, working-directory warning) | open | | | |
@@ -39,8 +39,8 @@ reasoning only; **[untested]** behaviour that no test exercises.
 
 | Finding | Disposition | Status |
 |---|---|---|
-| M7 (rest: password, `Origin`, message limit) | Documented as mandatory before exposure (A2) | open |
-| M8 crafted map memory | Documented as mandatory before accepting maps from strangers (A2) | open |
+| M7 (rest: password, authentication, `Origin`, per-address and rate limits) | Documented as mandatory before exposure (`docs/network-exposure.md` E1-E7); the message limit is done (A1) | documented |
+| M8 crafted map memory | Documented as mandatory before accepting maps from strangers (`docs/network-exposure.md` E9) | documented |
 | M9 cached CZ objects | Owner action O2 (cloud) | owner |
 | M10 content-based release audit | Before a public release (review 12.3) | deferred |
 | M11 "nothing uploaded" | R11 | open |
@@ -58,17 +58,30 @@ require reproducing a denial of service (D35).
 | # | C behaviour | Rust behaviour | Why | Where |
 |---|---|---|---|---|
 | D1 | `SV_UserinfoChanged` (`sv_client.c`, the duplicate-name `while( 1 )`) retries a name that `Info_SetValueForKey` refuses (`..`, `\\`, `"`, or too long) for ever | When the numbered name is refused, the base name is made storable once (no `\\` or `"`, `..` collapsed to `.`, at most 120 bytes, `unnamed` if empty) and numbering continues. A name C accepts is numbered exactly as in C | A client could hang the server (H1) | `csrs-engine/src/signon.rs` |
+| D2 | `Netchan_Process` keeps every incoming fragment buffer until its stream completes (up to 8,192 per stream, each up to a datagram) | A server channel holds at most `NET_MAX_MESSAGE` bytes per stream; a stream past it is discarded. Client channels are unchanged | Fragments that never complete grew memory 1:1 with traffic (review 3.2). An honest client never sends more: the engine refuses a larger assembled message anyway | `csrs-netchan/src/chan.rs` |
+| D3 | The listener answers every ping; its queue limit counts datagrams only (`net_websocket.c:173-181`) | A pong that would take the connection's queued output past 512 KiB closes the connection | Unread pings grew memory without bound (review 3.2: 388 MB) | `csrs-host/src/ws.rs` |
+| D4 | Connections that never finish the upgrade, and closing connections, are held while bytes keep arriving or until flushed | At most 64 in the request phase, each released 10 s after accept; closing connections released after 5 s | 450 unfinished upgrades and 64 closing peers were held indefinitely, and new clients refused (review 3.2) | `csrs-host/src/ws.rs` |
+| D5 | Messages are accepted up to the WebSocket library's limit, then checked against `NET_MAX_FRAGMENT` | A frame or message above `NET_MAX_FRAGMENT` is refused as soon as its length is read | The parser buffered up to 16 MiB per connection (review M7) | `csrs-ws/src/parse.rs`, `csrs-host/src/ws.rs` |
 
 ## 5. Evidence log
 
 **E1 (R1), 2026-12-16** [ran]
 - `scripts/cargo.sh test -p csrs-game-synth --test client_safety` on the corrected code: 2 passed in 1.5 s (debug
   build). The slowest of the frames that signed on 32 clients, one after another, all named `noob..`, was under 10 ms.
-  Final names: `noob..`, `noob. (1)` ... `noob. (31)`.
+  The test asserts 32 distinct, valid names, each equal to its userinfo name, of which exactly one is `noob..` (the
+  others follow D1: `noob. (k)`, by reading the code; the names were not printed).
 - The same test file against the `bf56316` engine (`git stash push crates/csrs-engine`, `timeout -s KILL 90` inside
   the container): the consistency test **panicked**; the names test **ran until it was killed at 90 s**.
 - `scripts/cargo.sh test --workspace`: 470 passed, 0 failed, 1 ignored (462 before S4-R, plus 8 new tests of R1 and
   A1). `scripts/clippy.sh`: clean.
+
+**E2 (A1, A2), 2026-12-16** [ran]
+- `scripts/cargo.sh test -p csrs-host --lib ws::` three times: 4 passed each time (loopback sockets, host time set by
+  hand). `scripts/cargo.sh test -p csrs-netchan -p csrs-ws`: all passed.
+- The A1 tests use constants and an accessor added with the bounds, so they were not run against `bf56316`; that they
+  would fail there is **[inferred]** from the code (no deadline, no pong limit, no fragment cap existed).
+- The listen default is checked by reading only; every script already passes `--listen` and publishes ports on
+  127.0.0.1.
 
 ## 6. Proposed departures from the review's acceptance criteria
 

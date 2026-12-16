@@ -53,11 +53,19 @@ pub struct Parser {
     buf: Vec<u8>,
     /// The opcode and payload so far of a fragmented data message.
     partial: Option<(u8, Vec<u8>)>,
+    /// The largest frame or message accepted.
+    max: u64,
 }
 
 impl Parser {
     pub fn new(side: Side) -> Self {
-        Parser { side, state: State::Http, buf: Vec::new(), partial: None }
+        Self::with_max_message(side, MAX_MESSAGE)
+    }
+
+    /// A parser that refuses any frame or reassembled message above `max` bytes as soon as its length is known
+    /// (the server uses the engine's datagram limit, so a peer cannot make it buffer more).
+    pub fn with_max_message(side: Side, max: u64) -> Self {
+        Parser { side, state: State::Http, buf: Vec::new(), partial: None, max }
     }
 
     /// Feeds the next bytes of the stream and appends the events they complete.
@@ -126,8 +134,8 @@ impl Parser {
             126 | 127 => return false,
             n => (n as u64, 2),
         };
-        if len > MAX_MESSAGE {
-            return self.fail(format!("frame length {len} above {MAX_MESSAGE}"), out);
+        if len > self.max {
+            return self.fail(format!("frame length {len} above {}", self.max), out);
         }
         let key = if masked {
             if b.len() < at + 4 {
@@ -160,8 +168,8 @@ impl Parser {
                 let Some((_, acc)) = self.partial.as_mut() else {
                     return self.fail("continuation frame without a start".into(), out);
                 };
-                if acc.len() as u64 + len > MAX_MESSAGE {
-                    return self.fail(format!("message length above {MAX_MESSAGE}"), out);
+                if acc.len() as u64 + len > self.max {
+                    return self.fail(format!("message length above {}", self.max), out);
                 }
                 acc.extend_from_slice(&payload);
                 self.buf.drain(..total);
