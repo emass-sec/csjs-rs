@@ -24,7 +24,7 @@
 
 pub mod script;
 
-use csrs_game::{AbsBoxRule, ClientId, Context, EntFlags, EntityId, ForceType, Game, HullKind, MoveType, PlayerMoveState, Record, Solid, Spawned, TraceOptions, TraceResult, Vec3};
+use csrs_game::{AbsBoxRule, BotMove, ClientId, Context, EntFlags, EntityId, ForceType, Game, HullKind, MoveType, PlayerMoveState, Record, Solid, Spawned, TraceOptions, TraceResult, Vec3};
 
 /// `human_hull` (HLSDK `util.h`): a standing player's box.
 const HUMAN_HULL: HullKind = HullKind(1);
@@ -183,6 +183,9 @@ pub struct Synth {
     /// (S4-R R3: the lag-compensation tests): (post, moving client, origin of each client's player or `None`).
     pub record_origins: bool,
     pub origins_seen: Vec<(bool, ClientId, Vec<Option<Vec3>>)>,
+    /// This game's bot and the command it runs each frame, by the bot-command contract (S4-R R9). A game knows its
+    /// bots from its own list, as ReGameDLL's bot manager does (`Spawn` clears `FL_FAKECLIENT`, `player.cpp:5795`).
+    pub bot_move: Option<(ClientId, BotMove)>,
 }
 
 impl Default for Synth {
@@ -203,6 +206,7 @@ impl Default for Synth {
             forced: Vec::new(),
             record_origins: false,
             origins_seen: Vec::new(),
+            bot_move: None,
         }
     }
 }
@@ -879,6 +883,10 @@ impl<C: Context> Game<C> for Synth {
             }
             self.insert(w, Class::Point);
         }
+    }
+
+    fn bot_commands(&mut self, _cx: &mut C) -> Vec<(ClientId, BotMove)> {
+        self.bot_move.into_iter().collect()
     }
 
     fn pre_think(&mut self, cx: &mut C, c: ClientId) {

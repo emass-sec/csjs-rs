@@ -67,6 +67,15 @@ where
 {
     e.globals_time = e.time;
     e.event(game, "dll.StartFrame", None, |g, cx| g.start_frame(cx));
+    // A native game's bots, by the bot-command contract (S4-R R9, `Game::bot_commands`): where C's bot manager runs
+    // them from inside `StartFrame`. A hosted library runs its own through `RunPlayerMove`, so it is not asked.
+    if e.legacy.is_none() {
+        for (c, mv) in e.event(game, "dll.BotCommands", None, |g, cx| g.bot_commands(cx)) {
+            if let Err(why) = e.run_player_move(game, c, &mv) {
+                e.messages.push(format!("bot command for client slot {} not run: {why:?}", c.0));
+            }
+        }
+    }
     let mut i = 0;
     while i < e.num_entities {
         let client = i > 0 && i <= usize::from(e.settings.max_clients);

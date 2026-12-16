@@ -970,12 +970,15 @@ random draws are labelled by caller, because the draw sequence diverges while fe
 
 *Superseded (kept for the record):* the original approach was a `GameRules` trait plus a C-ABI adapter, with Rust and C
 entities in one world, tested first with one pure-Rust `info_target`. The review showed that test would pass without
-exposing the problem. S4-R R9 runs a limited spike with a hard case (a native entity in a grenade's blast radius beside
-a C++ player) to verify the finding; the spike is not developed further.
+exposing the problem. S4-R R9 ran a limited spike with a hard case: a native entity in a grenade's blast radius
+beside a C++ player (`experiments/mixed-grenade-spike`). The finding holds, and the failure comes earlier than
+predicted. A solid native entity crashes the game when a player looks at it (`UpdateStatusBar`). A non-solid one takes
+no damage, and the blast's search stops at it, so every later entity is skipped. The spike is not developed further.
 
-**Bots (D35):** native bots use the bot-command contract of S4-R R9: the game returns each bot's commands as data, and the
-engine runs them at C's point (inside the frame, after the round logic and before entity physics), with deterministic
-scheduling and no legacy hooks.
+**Bots (D35):** native bots use the bot-command contract of S4-R R9 (`docs/bot-commands.md`, `Game::bot_commands`): the
+game returns each bot's commands as data, and the engine runs them at C's point (inside the frame, after the round
+logic and before entity physics), with deterministic scheduling and no legacy hooks. Two differences from C's
+interleaving are recorded there.
 
 **Milestones (review section 15).** Each ends with a C comparison of its own scenario.
 

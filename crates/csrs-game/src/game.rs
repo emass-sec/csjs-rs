@@ -7,7 +7,7 @@
 
 use crate::context::{Context, Query, TraceResult};
 use crate::id::{ClientId, EntityId};
-use crate::movement::{PlayerMoveState, UserCmd};
+use crate::movement::{BotMove, PlayerMoveState, UserCmd};
 use crate::net::{self, ClientData, EntityState, PackCandidate, ViewSets, WeaponData};
 use crate::types::{ModelIndex, Vec3};
 
@@ -45,6 +45,14 @@ pub trait Game<C: Context> {
 
     // ---- simulation ----
     fn start_frame(&mut self, _cx: &mut C) {}
+    /// The bot-command contract (S4-R R9, D35; `docs/bot-commands.md`): the commands this game's bots run this frame,
+    /// in the order given, asked right after [`Game::start_frame`]. That is where C's bot manager runs its bots, from
+    /// inside `StartFrame`, after the round logic and before entity physics (`dlls/client.cpp:3965-3989`). The engine
+    /// runs each as `RunPlayerMove` does (the seed drawn first, the clock gate, `CmdStart` to `CmdEnd`), calling
+    /// this game back for the command's events. Asked only of a native game: a hosted library runs its bots itself.
+    fn bot_commands(&mut self, _cx: &mut C) -> Vec<(ClientId, BotMove)> {
+        Vec::new()
+    }
     fn think(&mut self, _cx: &mut C, _e: EntityId) {}
     /// `Touch(e, other)` with the contact (a global in C).
     fn touch(&mut self, _cx: &mut C, _e: EntityId, _other: EntityId, _contact: &TraceResult) {}

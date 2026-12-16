@@ -747,6 +747,11 @@ impl<S: EntityStore> Engine<S> {
         self.link_no_touch(index);
         true
     }
+    /// Diagnostics: the native interface between frames, outside any game event, acting as a native game would. The
+    /// S4-R R9 spike uses it to make an entity no C++ object stands behind, beside the hosted library's own.
+    pub fn with_native<R>(&mut self, f: impl FnOnce(&mut Cx<'_, S>) -> R) -> R {
+        f(&mut Cx::new(self))
+    }
     /// Diagnostics: turns player `index`'s view to `view` (pitch positive down) as the game does at a spawn
     /// (`player.cpp:4187-4188`: `angles` and `v_angle` set, `fixangle` 1), so its next frame carries `svc_setangle`.
     /// False when the slot is not in use.
