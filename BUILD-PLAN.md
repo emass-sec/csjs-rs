@@ -161,8 +161,9 @@ private until you have looked at them; commit only small, reviewed excerpts.
 | S2      | Rust pmove + parity harness                          | S1 (captures from S0.5)          | 10-15 d                | bit-identical vs C on 10,000+ recorded usercmds                                           |
 | S3      | Protocol crates                                      | captures                         | 15-25 d                | 100 % of captured packets parse and re-encode byte-identically                            |
 | S4      | Rust engine hosting unmodified ReGameDLL             | S2, S3, S0.5                     | 40-80 d                | two browsers buy, shoot, finish a round; no prediction errors in 10 min                   |
+| S4-R    | Remediation of the S4 completion review *(D35)*      | S4                               | 15-30 d [guess]        | R1-R11 of the review met by its criteria; A1-A5; matrix `docs/s4r-remediation.md`        |
 | PT      | Interactive playtesting and live diagnostics *(recurring)* | phase 1: S4 task 5c; phase 2: S4 | 3-6 d + 6-12 d [guess] | phase 1: you play the Rust server in your browser while its console, traces and metrics are watched live; phase 2: the same with ReGameDLL gameplay, markers, recordings and an end-of-session report |
-| S5      | Port the rules to Rust                               | S4                               | 80-200+ d              | per-feature identical message streams vs ReGameDLL                                        |
+| S5      | Port the rules to Rust (pure Rust, side by side; D35) | S4-R                             | 80-200+ d              | S5.6: ReGameDLL not loaded, two browsers play a full match, wasm32 tick hashes equal      |
 | S6      | WebAssembly build                                    | S5 (or the early slice, see 6.1) | 10-20 d                | wasm server plays like S4, memory measured                                                |
 | ~~S6b~~ | ~~Durable Object host~~ **dropped (D8, 2026-12-07)** | S6                               | (5-10 d)               | not attempted: no internet hosting for now                                                |
 | S7      | Rust hook API, optional wasm plugins                 | S4 (behavioural references: UA)  | 10-20 d                | Rust and wasm plugin both do "welcome" and "kick by name"; a trapping plugin is unloaded  |
@@ -712,6 +713,55 @@ isolated compatibility adapter for ReGameDLL (section 12). This is stage C of `d
 
 ---
 
+### S4-R. Remediation of the S4 completion review  *(added 2026-12-16, D35; required before S5)*
+
+Source: `docs/s4-independent-completion-review.md` (reviewed commit `bf56316`), section 13. Branch `s4/r`, from
+`s4/task-6e`. The remediation matrix, with each finding's implementation, regression tests and evidence, is
+`docs/s4r-remediation.md`. The acceptance criteria below are the review's, adopted as requirements. Any proposed
+departure from them is reported to the owner **before** it is implemented.
+
+**Required corrections**
+
+| # | Correction | Accepted when (the review's criteria) |
+|---|---|---|
+| R1 | Client-triggered hang (H1) and panic (H2) | Two tests fail on `bf56316` and pass after: (a) 64 clients with the same name containing `..` join, each ends with a distinct, valid name, each frame under 10 ms; (b) a consistency answer for the previous map drops or re-asks that client and the server continues |
+| R2 | Slots 35 `TraceModel` and 105 `NumberOfEntities` (H4) | Values equal to C's for both, in a recorded C session. The two probe maps run 60 s without an abort. One unmodified community map using each entity plays a round |
+| R3 | The lag-compensation rewind (H3) | With a target running at 250 units/s: at 0 and at 100 ms added latency, the hit, hitgroup and damage of every shot (at least 50 per case) equal C's. With `sv_unlag 0` also equal. Rewound players are restored exactly after each command. The "would rewind" message is gone |
+| R4 | The call-log comparison (H5) | Compared keys are defined per function. Any fact not compared is in the justified list, or the test fails. "Not recorded by us" is 0. One injected-fault test per compared key type. All C sessions pass again |
+| R5 | The real usercmd buffer zeroed (M1) | The Miri probe reads all bytes of the buffer passed to `CmdStart` without an error, on both architectures |
+| R6 | Navigation-mesh pins enforced (M2) | A `.nav` with one changed byte is refused before the library sees it, with a clear message. The pinned ones load. The override needs an explicit flag. The hash covers the exact bytes the legacy library is given; there is no silent fallback to an unverified file |
+| R7 | Deterministic `atan2f` in `csrs-math` (M4) | Equal to i686 glibc on at least 10 million inputs plus edge cases, on i686, x86-64 and wasm32. A rotating entity is in the three-target check |
+| R8 | The respawn/head-aim difference (M3), time-bounded | The steps of review 9.3 are run. Either the cause is fixed and C and Rust agree in 4 of 4 runs, or the first differing value and its source are written down and the owner accepts it |
+| R9 | S5 architecture and native bot interface (H6, M5) | The grenade spike of review 10.3 is run and recorded. S5 below has the decision and sub-milestones. The bot-command contract is written, and a synthetic native bot walks using it, without legacy hooks |
+| R10 | Trustworthy references (M6) | Every recording has a pinned hash, checked when read, with its engine and library named. One bot session is recorded with the SSE2 library and is equal. One includes a level change with bots. Replay refuses truncated files and stale binaries |
+| R11 | Documents corrected (H3, H4, H5, M1, M2, M4, M11) | The statements are corrected in place |
+
+**Additional work (D35)**
+- **A1, network bounds alongside R1:** limits on queued WebSocket replies, fragment reassembly, connections that never
+  finish the upgrade, and closing peers; local-only listening by default. Each limit has a test.
+- **A2, exposure requirements:** a document of the network-security work that is **mandatory before any untrusted client
+  can reach the server**: password enforcement, authentication, `Origin` handling, resource-exhaustion protection, and
+  the rest of review M7, M8 and section 14.
+- **A3:** Valgrind re-run on a real bot session.
+- **A4:** one command runs the full required-input suite and reports executed and skipped tests separately (M12).
+- **A5:** the `csrs-fs-stdio` exception is accepted with the review's corrections: a private, exclusively created
+  temporary folder (L1), its C entry marked unsafe, and the working-directory change documented.
+
+**Rules for S4-R**
+- Intentional departures from inherited C bugs, for security or correctness, are explicit: each is named in the code
+  and in `docs/s4r-remediation.md`, with the C behaviour it replaces. Reference parity does not require reproducing a
+  denial of service.
+- The original C reference and the existing captures are preserved. Tests are not weakened and unexplained
+  discrepancies are not normalized. The resource safeguards (the 8,000 MB browser guard among them) stay.
+- Verified corrections are committed one at a time. Independently verified behaviour is kept apart from inferred or
+  untested behaviour.
+- Outstanding for the owner, not closed by S4-R: the PT phase 2 manual sign-off, browser play against bots, radio
+  playback, blood effects and the session replay (review O1), and the cloud actions O2 and O3.
+- No S5 gameplay work, no merge into `stage/s4`, no push, no deployment, no Cloudflare change. Stop at the S4-R
+  completion review checkpoint.
+
+---
+
 ### PT. Interactive playtesting and live diagnostics  *(recurring workflow; added 2026-12-12)*
 
 You launch the game in your own browser on this machine and play, while I watch the running Rust server: its live
@@ -908,33 +958,57 @@ as the reference, and the gap is documented.
 
 ---
 
-### S5. Port the rules to Rust, gradually  (`csrs-rules`)
+### S5. Port the rules to Rust  (`csrs-rules`)  *(revised 2026-12-16 by D35; starts only after S4-R is accepted)*
 
-**Approach.** A `GameRules` trait plus a thin C-ABI adapter that lets the unmodified ReGameDLL keep running for classnames and features not yet
-ported. Entities of Rust and C live in one world, sharing `edict_t`/`entvars_t` and private-data ownership. **Riskiest assumption:** that this mixing works; test it
-with one trivial entity (a pure-Rust `info_target`-class entity) before porting anything real.
+**Approach (D35): pure Rust, verified side by side.** `csrs-rules` is a pure-Rust game behind the native interface
+(`csrs-game`) from its first commit. ReGameDLL is the **reference**, run in a separate process with the same engine, map,
+seed and scripted inputs, and each feature's messages and entity state are compared with it. There is no mixed world of
+Rust and C++ entities, and no C++ object-layout compatibility layer is built: ReGameDLL finds classes through private
+data, so native entities are invisible to its sphere searches and dispatch (review H6). The existing playable hybrid
+server (the Rust engine hosting the unmodified ReGameDLL) is kept working throughout S5. Scenarios are per feature, and
+random draws are labelled by caller, because the draw sequence diverges while features are missing.
 
-**Feature order [proposal, dependency order]:** player and team handling, spawns -> money and the buy menu -> weapon data, damage and spread
--> round timer and win conditions -> bomb plant/defuse -> hostages -> map entities (doors, buttons, triggers) -> extras.
+*Superseded (kept for the record):* the original approach was a `GameRules` trait plus a C-ABI adapter, with Rust and C
+entities in one world, tested first with one pure-Rust `info_target`. The review showed that test would pass without
+exposing the problem. S4-R R9 runs a limited spike with a hard case (a native entity in a grenade's blast radius beside
+a C++ player) to verify the finding; the spike is not developed further.
 
-*Added by D32 (2026-12-15), after S4 task 9 (`docs/zbot-audit.md` section 9):* **native Rust bot AI** (the `CCSBot`
-state machine, profiles, difficulty, buying, combat); **navigation** (the mesh, with upstream's hardened loader
-`2b31a76` and a fuzz target; path finding; mesh generation compared file for file with the reference's); **bot
-chatter** (the phrase database, places, radio events; the voice set delivered as audit section 8.3 decides); and the
-**Condition Zero hostage AI** (`CHostageImprov`, its states and local navigation). Each goes through the per-feature
-loop below, against ReGameDLL running the `configs/zbot` and `configs/hostage-ai` profiles. About 39,600 lines of C++ (`wc -l`
-of `dlls/bot`, `game_shared/bot`, `dlls/hostage`). The chatter's shuffle draws from libc `rand()`, so it is compared
-by behaviour unless the draw order is reproduced.
+**Bots (D35):** native bots use the bot-command contract of S4-R R9: the game returns each bot's commands as data, and the
+engine runs them at C's point (inside the frame, after the round logic and before entity physics), with deterministic
+scheduling and no legacy hooks.
+
+**Milestones (review section 15).** Each ends with a C comparison of its own scenario.
+
+| Milestone | Content | Exit check |
+|---|---|---|
+| S5.0 Gate | S4-R (R1-R11) | S4-R accepted |
+| S5.1 Skeleton | `csrs-rules` runs a map: spawn points, players, teams, joining, basic map entities. Unknown classes are listed, not fatal | An unmodified browser joins, walks and changes level for 10 minutes without a prediction error |
+| S5.2 Rounds and money | Round timer, win conditions, money, buy menu | Message streams equal C's over three scripted rounds |
+| S5.3 Weapons | Weapon data, spread, recoil, damage, armour, grenades; one weapon family at a time | Per weapon: shots, random draws, damage and money equal, for standing and moving targets |
+| S5.4 Objectives | Bomb, then the classic hostages | Plant, defuse, explode and rescue scenarios equal |
+| S5.5 Map entities | Doors, trains, buttons, triggers, breakables, `game_*` | Stock maps load with no unknown class; a chosen set of community maps plays |
+| **S5.6 Core complete** | ReGameDLL not loaded; no unsafe code in the process | Two browsers play a full match; the same build runs as wasm32 with equal tick hashes |
+| S5.7 Navigation | Hardened parser (upstream `2b31a76` matched in behaviour, not by translation; fuzz target from its first commit, pinned meshes as seeds), path finding; mesh generation last | Fuzzed; same paths as C for a fixed set of queries |
+| S5.8 Bots | Profiles, states, buying, combat, objectives | Human against bot in a browser; behaviour within agreed limits of C |
+| S5.9 Chatter | Phrases, places, radio | Same events in the same situations; compared by behaviour (C uses libc `rand()`) |
+| S5.10 Improved hostages | `CHostageImprov` and its local navigation | The `cs_office` scenario |
+
+**S5.6 is the core native Counter-Strike completion milestone.** It removes the 32-bit library, all FFI and the
+`csrs-fs-stdio` exception. Native navigation, bots, chatter and the improved hostage AI (S5.7-S5.10; about 39,600 lines
+of C++, `wc -l` of `dlls/bot`, `game_shared/bot`, `dlls/hostage`, D32) follow it and **remain project objectives**; they
+do not delay S5.6. Bots are compared by behaviour from S5.8 on: call-for-call equality would force a translation of the
+C++ design. They run against ReGameDLL with the `configs/zbot` and `configs/hostage-ai` profiles.
 
 **Per-feature loop**
-1. A scripted two-client scenario for the feature, run on pure ReGameDLL with the S0.5 spy: golden message stream.
-2. Port the feature to Rust behind the trait; run the same scenario; compare streams.
-3. Commit when identical; update the feature table in `docs/rules-status.md` (ported / mixed / C-only, lines ported out of 86.5k).
+1. A scripted scenario for the feature, run on pure ReGameDLL (with the S0.5 spy where useful): golden message stream and
+   entity state.
+2. Implement the feature in `csrs-rules`; run the same scenario on the same engine; compare.
+3. Commit when equal; update the feature table in `docs/rules-status.md` (ported / C-only, lines covered out of 86.5k).
 
-**Exit criteria** (per feature): identical user-message streams in the scripted scenario; no regression in the 10-minute two-client test.
-S5 is "done" only when ReGameDLL is no longer loaded and a full round plays on pure Rust rules.
+**Exit criteria:** each milestone's check above; no regression in the 10-minute two-client test. S5 is "done" at S5.6 for
+the core game; S5.7-S5.10 have their own checks.
 
-**Ask before continuing:** after each feature, whether to continue, reorder, or declare the pure-Rust server out of reach and stop at a hybrid.
+**Ask before continuing:** after each milestone, whether to continue, reorder, or stop.
 
 ---
 
@@ -1099,3 +1173,4 @@ Update it at every stop. A session that crashes must be resumable from this file
 | D32 | S4 provisionally accepted; bots; the final playtest (**decided 2026-12-15, owner**) | (1) The reported S4 technical exit criteria are provisionally accepted. S4 is not formally closed, and S5 does not begin, until the independent completion review is finished. (2) Uploading the radio-fix manifest `m/20261215T052114Z.json` and its required authorized assets to the existing private R2 bucket is approved, with checksums, availability and rollback verified, and the previous manifest and pointer kept (done, `docs/s4-results.md` 6e-13). (3) The final PT phase 2 manual playtest is prepared, including radio playback, blood effects and session recording (`docs/playtest-pt2.md`). (4) `s4/task-6e` is not integrated into `stage/s4` yet. (5) An audit of the bundled ReGameDLL's zBot, navigation, bot chatter and Condition Zero hostage AI against upstream, and of upstream's `bot_profiles.zip` and `host_improv.zip` against the private assets, with an integration plan that separates server-only from browser resources and uses optional staged delivery (`docs/zbot-audit.md`). The original CSJS reference configuration is preserved, with separate configurations for testing zBot and the improved hostage AI (`configs/`). ReGameDLL bot compatibility joins the remaining S4 work (task 9). Native Rust bot AI, navigation, chatter and the improved hostage AI join the S5 roadmap. Upstream versions and archive checksums are pinned (`refs/upstream/`). No additional resources go to R2 until reviewed and approved. (6) The current commits, reference captures, verification tools and test results are preserved; no pushes, no server deployments. | S4, S5, PT, A0 |
 | D33 | S4 task 9 (**decided 2026-12-15, owner**) | (1) The R2 manifest verification, rollback arrangements and the zBot and Condition Zero audit are accepted. (2) Resources from the owner's own Condition Zero installation are preferred where available; the pinned ReGameDLL archives supply missing compatibility files only where permitted. Proprietary files stay out of Git and public packages; provenance, checksums and licensing distinctions are kept. (3) Task 9 proceeds: the C reference configuration unmodified; zBot and the improved hostages validated against C; meshes generated on the reference and pinned; the upstream loader fix preserved for reference; bots, human versus bot, and optional profile delivery tested; FFI safety, deterministic verification and fail-stop kept. (4) No native AI before S5; no bot or hostage files to R2 without separate approval. |
 | D34 | Task 9 provisionally accepted; the profile upload reverted; public-release requirements (**decided 2026-12-16, owner**) | (1) Task 9 is provisionally accepted at `4383c87`. S4 is frozen pending the independent review. No integration, no S5, no push, no deployment. (2) The human-versus-bot browser test and the PT phase 2 sign-off stay outstanding; the 8 GB host memory guard is not overridden. (3) The Condition Zero profile was uploaded to R2 and, because access to the store is not authenticated, deleted again: 608 objects and its manifest. The original 4,887 objects and `m/latest.json` were kept. The local copies, the stage, the checksums, the provenance and the profile design are kept. (4) The public-release requirements in section 8 (*Public release: game assets*) apply. (5) No change to the standard R2 assets or the access configuration without separate approval. |
+| D35 | The S4 completion review and S4-R (**decided 2026-12-16, owner**) | (1) The independent completion review (`docs/s4-independent-completion-review.md`) and its decision, approve with required corrections, are accepted; the review is committed unchanged in its own commit. (2) Milestone S4-R covers R1-R11 of review section 13, with the review's measurable acceptance criteria as requirements; any proposed departure is reported before it is implemented. (3) S5 is a pure-Rust game verified side by side against ReGameDLL; the playable hybrid server is kept throughout S5. (4) The limited mixed-entity grenade spike is run to verify the review's finding; no C++ object-layout compatibility layer is developed. (5) The native bot-command contract is adopted, with deterministic scheduling and no legacy hooks. (6) The S5 roadmap follows review section 15; S5.6 is the core native Counter-Strike completion milestone, followed by native navigation, bots, chatter and the improved hostage AI, which remain objectives. (7) Navigation-mesh verification protects the exact bytes the legacy library consumes, with no silent fallback to an unverified file. (8) Intentional security and correctness departures from inherited C bugs are explicit; parity does not require reproducing a denial of service. (9) Alongside R1: bounds on network queues, fragment reassembly, incomplete handshakes and closing connections, and local-only listening by default; the remaining network-security requirements (password enforcement, authentication, origin handling, resource-exhaustion protection) are documented as mandatory before exposure to untrusted clients. (10) Valgrind re-run on a real bot session; the full required-input suite separates executed from skipped tests. (11) The `csrs-fs-stdio` exception is accepted with the review's safety corrections. (12) The C reference and existing captures are preserved; tests are not weakened; unexplained discrepancies are not normalized; resource safeguards stay; corrections are committed incrementally; a remediation matrix maps every finding to its implementation, tests and evidence. (13) The PT phase 2 manual sign-off, browser play against bots, radio playback, blood effects and session replay stay outstanding for the owner. (14) No S5 gameplay work, no merge into `stage/s4`, no push, no deployment, no Cloudflare change; stop at the S4-R completion review checkpoint. | S4-R, S5 |
