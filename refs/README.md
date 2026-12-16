@@ -99,6 +99,14 @@ denormals-are-zero), unchanged for the whole session. Neither the engine nor ReG
 | `wq-dust2-s1`, `wq-nuke-s1`, `wq-oilrig-s1`, `wq-aztec-s1`, `wq-dust2-s1-repeat` | `x87-lib+sse2-engine` | random world queries through the SSE2 engine (S4 task 2c) |
 | **`mdump-dust2`, `mdump-nuke`, `mdump-oilrig`, `mdump-aztec`** | `x87-lib+sse2-engine` | **the brush-model oracle (S4 task 3a, 2026-12-11)**: `models.bin` (format `CSRSMD01`), every brush model the SSE2 engine loaded with the original ReGameDLL, 0 anomalies each; `bsp-parity.md` (task 3d) beside it. `mdump-dust2-try1` is a superseded run (scenario without players), kept |
 
+**Pinned (S4-R R10, review M6).** The recordings the comparisons read are pinned in `refs/recordings.tsv`
+(`scripts/pin-recordings.sh`): every file with its size, SHA-256, and the C engine and game library that made it (from
+its `reference.txt`). The real-library tests read a recording only if its hash is pinned and load only the library
+that made it (`crates/csrs-gamedll/tests/calllog/mod.rs`, `read_pinned`, `assert_recorded_with`);
+`scripts/gamedll-m1.sh`, `s3-replay.sh` and `s4-replay.sh` check the folders before they start. Pins are only
+added, never rewritten: a recording made again is a new recording, under a new name. The zBot sessions
+(`private/s9/zbot-ref/`, `e2e/s4/zbot-ref.sh`) name their library in `reference.txt` (`game_library=`) from S4-R on.
+
 ## Tools
 
 - `scripts/pm-replay.sh <lib|image> <pmove-v2.bin> <out-prefix>`: replays a recording through a library with the

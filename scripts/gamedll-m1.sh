@@ -65,13 +65,17 @@ BOTHOST_DIR="${BOTHOST_DATA:-$ROOT/private/s9/game-zbot-hostages}"
 PROBE_DIR="${PROBE_DATA:-$ROOT/private/s9/probe-zbot}"
 ZREFS="${ZBOT_REFS:-$ROOT/private/s9/zbot-ref}"
 # The zBot reference sessions and the profile each ran with (reference.txt names it).
-SESSIONS="dust2-1 dust2-2 office-hostages-1 office-bots-1 probe-dust2-1 probe-dust2-2"
+SESSIONS="dust2-1 dust2-2 office-hostages-1 office-bots-1 probe-dust2-1 probe-dust2-2 dust2-sse2-1 levels-bots-1"
 for d in "$BOTS_DIR" "$HOST_DIR" "$BOTHOST_DIR" "$PROBE_DIR"; do [ -f "$d/game_init.cfg" ] || fail "no profile at $d (configs/README.md)"; done
 for z in $SESSIONS; do
   [ -f "$ZREFS/$z/spy/calllog.jsonl" ] && [ -f "$ZREFS/$z/spy/seed.txt" ] || fail "no zBot reference session $z under $ZREFS (e2e/s4/zbot-ref.sh, rng_oracle)"
 done
 case "$ROOT$BOTS_DIR$HOST_DIR$BOTHOST_DIR$PROBE_DIR$ZREFS" in *[[:space:]]*) fail "the bot inputs' paths must not hold spaces";; esac
 for l in "$LOG" "$LEVELS"; do [ -f "$(dirname "$l")/seed.txt" ] || fail "no seed.txt beside $l (rng_oracle recovers it)"; done
+# S4-R R10: every recording as pinned (refs/recordings.tsv); the tests check again what they read.
+# shellcheck disable=SC2046 # one folder per session, no spaces (checked above)
+"$ROOT/scripts/pin-recordings.sh" check "$(dirname "$LOG")" "$(dirname "$LEVELS")" $(for z in $SESSIONS; do echo "$ZREFS/$z"; done) \
+  || fail "a recording is not as pinned (refs/recordings.tsv, scripts/pin-recordings.sh)"
 [ -n "$DATA" ] && [ -d "$DATA/cstrike/maps" ] || fail "GAME_DATA must name the game data root (with cstrike/maps)"
 run() { perturb=$1; shift
   docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/src/target/.cargo-home \
@@ -135,8 +139,11 @@ for p in 255 1; do
       game-zbot) dir=$BOTS_DIR ;; game-hostage-ai) dir=$HOST_DIR ;; game-zbot-hostages) dir=$BOTHOST_DIR ;; probe-zbot) dir=$PROBE_DIR ;;
       *) fail "session $z ran with an unknown profile '$prof'" ;;
     esac
-    echo "== the C reference session $z ($prof) against the Rust-hosted game, call for call (S4 task 9), MALLOC_PERTURB_=$p"
-    COV_TAG="-$z" RUN_BOTS="$dir" RUN_ZREF="$z" run "$p" --test zbot_ref
+    # The library the session was recorded with (S4-R R10; sessions before it name none and used the x87 build); the
+    # test checks the hash against the recording's pin.
+    case $(sed -n 's/^game_library=//p' "$ZREFS/$z/reference.txt") in regamedll-sse2) zlib=$SSE2 ;; *) zlib=$LIB ;; esac
+    echo "== the C reference session $z ($prof, $(basename "$(dirname "$zlib")")) against the Rust-hosted game, call for call (S4 task 9), MALLOC_PERTURB_=$p"
+    COV_TAG="-$z" RUN_LIB="$zlib" RUN_BOTS="$dir" RUN_ZREF="$z" run "$p" --test zbot_ref
   done
 done
 # Each real-library test wrote its slot table (the last fill's); merged into docs/s4-coverage.md by scripts/coverage.py.

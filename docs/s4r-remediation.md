@@ -22,7 +22,7 @@ reasoning only; **[untested]** behaviour that no test exercises.
 | R7 | M4 | **done** | `csrs-math/src/atan2f.rs`: fdlibm's double `atan2` (FreeBSD msun, after the Rust `libm` crate's port; notices kept, `NOTICE`, `licenses/rust-libm/`) with IEEE basic operations only, rounded once, which is glibc i386's x87 result. Used by `VecToAngles`, `VecToYaw` (`csrs-gamedll/src/engfuncs.rs`) and `matrix_to_entity` (`csrs-world/src/math.rs`). The synthetic game gains a `MOVETYPE_COMPOUND` hinge on the rotating door (`csrs-game-synth`, `synth_hinge`), so the three-target run turns an entity through `atan2f`. Not changed: two test tools' aiming (`csrs-server`'s place-and-face command, `csrs-probe`), not on the game's path | `csrs-math/tests/atan2f.rs` (i686: element by element against glibc on 38x38 edge pairs and 10,485,760 pairs; every target: digests equal to glibc i386's; IEEE special cases); `experiments/synth-run` (three targets) | E6 |
 | R8 | M3 | open | | | |
 | R9 | H6, M5 | open | | | |
-| R10 | M6 | open | | | |
+| R10 | M6 | **done** | (1) `refs/recordings.tsv` pins every file of the 25 recordings the comparisons read (`scripts/pin-recordings.sh add`; only added, never rewritten), with the engine and library hashes of each folder's `reference.txt`. The real-library tests read a recording only by its pinned hash (`calllog/mod.rs` `read_pinned`, used for the call log, `seed.txt` and `console.txt`) and assert that the library they load made it (`assert_recorded_with`); `gamedll-m1.sh`, `s3-replay.sh`, `s4-replay.sh` run `pin-recordings.sh check` first. (2) `dust2-sse2-1`: a bot session recorded with the SSE2 library (`GAMELIB=` in `e2e/s4/zbot-ref.sh`, which now names the library in `reference.txt` and in the spy's label), compared with the SSE2 library. (3) `levels-bots-1`: `de_dust2`, `changelevel cs_office` with four bots (`LEVELS=`); `zbot_ref.rs` replays any number of maps (each load and its frames compared apart, split where C splits, at the level change's depth-0 `ServerDeactivate`); the host-clock inference goes on across the change, the last check before the new map found as the first start is (`Engine::set_cmd_times_reset`, C's `static lastreset`), and a run may be covered by a check before it (one bot's window cut by a five-frame gap). (4) `csrs-server --replay` refuses a recording cut short or made with other arguments (`record::replayable`); `s4-replay.sh` builds the server before replaying and stops if the build fails | `calllog_faults` `an_unpinned_or_truncated_recording_is_refused`; `csrs-host` `record` test (cut short, other arguments); `gamedll-m1.sh` sessions `dust2-sse2-1`, `levels-bots-1` | E10 |
 | R11 | H3, H4, H5, M1, M2, M4, M11 (documents) | **done** (pending your check) | Corrected in place, old text struck through: H3 `s4-exit-report.md` (lag compensation affects every player); H4 `s4-coverage.md` slots 35 and 105 ("on no stock map" understated); H5 `s4-results.md` (facts uncompared without justification); M1 `s4-results.md` 9-3 item 6 (with R5) and `STATUS.md` ("Fixed on the way: the usercmd's padding bytes"); M2 `s4-exit-report.md` and `zbot-audit.md` (with R6) and the `s4-results.md` note on pinned meshes; M4 `s4-exit-report.md`, `math-functions.md`, `s4-results.md` 9-3 item 1; M11 `s4-exit-report.md` (two rows), `STATUS.md`, `s4-results.md` 9-6, `zbot-audit.md` | (documents) | grep for each statement the review cites |
 
 ## 2. Additional work (D35)
@@ -133,6 +133,30 @@ require reproducing a denial of service (D35).
   in 20 thinks. Negative control (the platform `atan2f`, not committed): i686 differs on 2,879 ticks, wasm32 on 2,343.
 - `scripts/gamedll-m1.sh` (E5's run, with R7 in): all passed, so `VecToAngles`/`VecToYaw` answers stay equal to C.
 - `scripts/test-math.sh`: all targets passed.
+
+**E10 (R10), 2026-12-16** [ran]
+- Pins: 25 recordings (3 call-log references, 4 movement streams, 5 world-query sessions, 10 zBot sessions with the
+  two new ones, the two S3 captures' `capture.cap`, `pmove-v2.bin` and `run.txt`, the PT replay `r4`). `check` after one
+  byte appended to `dust2-1/console.txt`: "differs from its pin", exit 1; restored: "as pinned". Not recorded as hashes:
+  the engine and library of the S3 captures (their `run.txt` names the C image, `5c40287b958b`) and of `r4` (a
+  `csrs-server` recording; the recording's header holds the server's arguments, the SSE2 library among them).
+- `zbot_ref` on `dust2-1` with the x87 library: "recording ... game library 32da0f80...", passed; the same session with
+  the SSE2 library: refused ("was recorded with game library 32da0f80..., but this test loads ... c60874df...").
+- `dust2-sse2-1` (SSE2 library on both sides): load 11,132 calls, frames 220,096 calls equal in order and depth, facts
+  46,363/46,363 and 1,412,019/1,412,019.
+- `levels-bots-1`: map 0 `de_dust2` load 11,394 calls, frames 213,383 calls, facts 46,369/46,369 and
+  1,328,817/1,328,817; map 1 `cs_office` (after `changelevel`, the bots dropped and re-added by the game) load 9,334
+  calls, frames 187,313 calls, facts 41,646/41,646 and 868,285/868,285; "not recorded by us" 0. The first try found no
+  clock start for map 1: a run split by a five-frame gap between one bot's moves (frames 35-47 and 52-84, one window
+  opened by the check at frame 34); the inference now accepts a check before the run (the per-bot rule of R2 still
+  applies). The seven other sessions kept their inferred clock starts.
+- `csrs-server --replay` (fresh i686 build) of `r4`: 0 differing steps of 8,517, exit 0; of a copy cut 5 bytes short:
+  "the recording is cut short (it ends inside an event after 25684 whole ones); not replayed", exit 2.
+- `GAME_DATA=... scripts/gamedll-m1.sh`: the pin check of its 10 recordings ("as pinned"), then **"gamedll-m1: all
+  passed"**, 48 steps, both fills, eight zBot sessions call for call, "not recorded by us" 0 everywhere. Coverage table
+  regenerated (23 runs; implemented 110 of 159, unchanged).
+- `scripts/cargo.sh test --workspace --no-fail-fast`: 486 passed, 0 failed, 2 ignored (the P2 bound held this run).
+  `scripts/clippy.sh`: clean.
 
 **E9 (R2), 2026-12-16** [ran]
 - C reference: `e2e/s4r/probe-map.py` made the probe profile (private, `private/s9/probe-zbot`); `PROFILE=... PLAY=60

@@ -251,6 +251,18 @@ pub fn read(mut r: impl Read) -> io::Result<(Session, bool)> {
     Ok((Session { header, events }, truncated))
 }
 
+/// Whether a recording [`read`] back may be replayed by a server started with `header` (S4-R R10, review M6): not one
+/// cut short, and not one made with other arguments; either would compare something else than the session.
+pub fn replayable(s: &Session, truncated: bool, header: &str) -> Result<(), String> {
+    if truncated {
+        return Err(format!("the recording is cut short (it ends inside an event after {} whole ones); not replayed", s.events.len()));
+    }
+    if s.header != header {
+        return Err(format!("the recording was made with other arguments; not replayed:\n  recorded: {}\n  now:      {}", s.header.replace('\n', " "), header.replace('\n', " ")));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,9 +303,12 @@ mod tests {
                 Event::Command("bot_add_t".into()),
             ]
         );
+        assert_eq!(replayable(&s, cut, "--map de_dust2\n--seed 1"), Ok(()));
+        assert!(replayable(&s, cut, "--map de_dust2\n--seed 2").unwrap_err().contains("other arguments"));
         let (s, cut) = read(&bytes[..bytes.len() - 3]).unwrap();
         assert!(cut);
         assert_eq!(s.events.len(), 5);
+        assert!(replayable(&s, cut, "--map de_dust2\n--seed 1").unwrap_err().contains("cut short"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

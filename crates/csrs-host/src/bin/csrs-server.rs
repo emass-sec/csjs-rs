@@ -13,7 +13,8 @@
 //!   it read, the peers that closed, a digest of what each step sent, and the console's marks. Not with `--duel` or
 //!   `--nudge`, which change the game outside its inputs.
 //! - `--replay <file>` replays a recording offline, with no listener: the server starts as the arguments say (they must
-//!   be the recorded ones but for the tooling options; a difference is printed), runs the recorded frames and compares
+//!   be the recorded ones but for the tooling options; a recording made with others, or cut short, is refused: S4-R
+//!   R10), runs the recorded frames and compares
 //!   what it sends with the recorded digests. One JSON line; exit 0 when every step sent the same bytes, 1 otherwise.
 //! - `--metrics <file>` appends one JSON line per second: frames, frame cost percentiles (the server's own work per
 //!   frame) and the longest gap between frames, packets and bytes in and out in that second, entities in use, the
@@ -229,9 +230,7 @@ where
     if let Some(path) = &run.replay {
         let file = std::fs::File::open(path).unwrap_or_else(|e| die(&format!("{}: {e}", path.display())));
         let (session, truncated) = csrs_host::record::read(std::io::BufReader::new(file)).unwrap_or_else(|e| die(&format!("{}: {e}", path.display())));
-        if session.header != run.header {
-            eprintln!("csrs-server: the recording was made with other arguments:\n  recorded: {}\n  now:      {}", session.header.replace('\n', " "), run.header.replace('\n', " "));
-        }
+        csrs_host::record::replayable(&session, truncated, &run.header).unwrap_or_else(|e| die(&format!("{}: {e}", path.display())));
         let began = std::time::Instant::now();
         let o = s.replay(&session.events);
         for m in s.engine.take_messages() {

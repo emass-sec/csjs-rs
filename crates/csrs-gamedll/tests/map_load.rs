@@ -66,6 +66,7 @@ fn rust_hosted_map_load_matches_the_c_call_log() {
     for p in [&lib, &data, &reference_log] {
         assert!(p.exists(), "missing input: {}", p.display());
     }
+    calllog::assert_recorded_with(&calllog::read_pinned(&reference_log).1, &lib);
     // `MALLOC_PERTURB_=255`: glibc's `malloc` returns zeroed blocks, as the reference run's did (review 8.2).
     let zeroed_malloc = std::env::var("MALLOC_PERTURB_").is_ok_and(|v| v == "255");
     let out = root().join("target/gamedll-m1");
