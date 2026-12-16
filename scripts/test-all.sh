@@ -10,6 +10,8 @@
 #   2. the same input-needing tests with their inputs and CSRS_REQUIRE_INPUTS (a missing input fails, it cannot skip):
 #      the synthetic game on real maps, the delta and lag-compensation oracles (x86_64), then scripts/gamedll-m1.sh (i686, the real
 #      library, both malloc fills, every C reference session).
+#   3. e2e/s4r/docker-net-smoke.sh: library-probe.sh, rounds.sh and combat.sh, briefly, against the Rust server behind
+#      the capture proxy on a private Docker network (R1's local-only listen default broke all three unnoticed).
 # Needs GAME_DATA and the inputs scripts/gamedll-m1.sh lists; CSRS_DELTA_LST (a delta.lst; default
 # $GAME_DATA/cstrike/delta.lst, else $GAME_DATA/valve/delta.lst) and the oracles (experiments/delta-oracle/build.sh,
 # experiments/unlag-oracle/build.sh).
@@ -52,6 +54,9 @@ is=$?
 echo "== 2b. scripts/gamedll-m1.sh (i686, the real library)"
 GAME_DATA="$DATA" "$ROOT/scripts/gamedll-m1.sh" >"$OUT/gamedll-m1.log" 2>&1
 ms=$?
+# 3. The Docker-network e2e scripts (the Rust server behind the capture proxy), each run briefly.
+GAME_DATA="$DATA" "$ROOT/e2e/s4r/docker-net-smoke.sh" >"$OUT/docker-net-smoke.log" 2>&1
+ds=$?
 set -e
 touch "$OUT/skips-inputs.txt"
 set -- $(totals "$OUT/inputs.log"); ip=$1 if_=$2 ii=$3
@@ -64,5 +69,6 @@ in_skipped=$(wc -l <"$OUT/skips-inputs.txt")
   sed 's/^/     skipped: /' "$OUT/skips-workspace.txt"
   echo "2a. synthetic game on real maps and delta oracle (inputs required): exit $is; $ip passed, $if_ failed, $ii ignored, $in_skipped skipped"
   echo "2b. gamedll-m1 (inputs required, i686, both fills): exit $ms; $mp passed (test-binary runs over every step), $mf failed, $mi ignored"
+  echo "3. Docker-network smoke (library-probe, rounds, combat against the Rust server): exit $ds; $(grep -c ' in the game$' "$OUT/docker-net-smoke.log") clients in the game, $(grep -c 'FAIL' "$OUT/docker-net-smoke.log") failures"
 } | tee "$OUT/summary.txt"
-[ "$ws" = 0 ] && [ "$is" = 0 ] && [ "$ms" = 0 ] && [ "$in_skipped" = 0 ] || fail "a step failed or a required-input test skipped (target/test-all/)"
+[ "$ws" = 0 ] && [ "$is" = 0 ] && [ "$ms" = 0 ] && [ "$ds" = 0 ] && [ "$in_skipped" = 0 ] || fail "a step failed or a required-input test skipped (target/test-all/)"

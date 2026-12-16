@@ -8,6 +8,9 @@
 //   long frame      two animation frames more than 40 ms apart (a rendering stall: the next client command is long)
 //   long task       a main-thread task of 50 ms or more (the browser's own report, where supported)
 //   pointer lock    on and off, so spikes can be placed against lock changes
+//   mark            your own marks, with the browser's exact time: F8 at a forward jump ("mark forward"), F9 at a
+//                   turning jump ("mark turn"). Listened to only: the keys still reach the game (no binding for
+//                   them was found in the client's configuration files).
 // scripts/movelog-report.py --browser <log> matches the spikes to the server's yaw jumps.
 (() => {
   if (window.__csrsDiag) { console.log('[diag] already on'); return; }
@@ -34,6 +37,11 @@
       for (const e of list.getEntries()) console.log(`[diag] long task t=${e.startTime.toFixed(1)} ${e.duration.toFixed(0)} ms`);
     }).observe({ type: 'longtask' });
   } catch { console.log('[diag] long tasks not reported by this browser'); }
+  document.addEventListener('keydown', (e) => {
+    if (e.repeat) return;
+    if (e.code === 'F8') console.log(`[diag] mark forward t=${now()}`);
+    else if (e.code === 'F9') console.log(`[diag] mark turn t=${now()}`);
+  }, { capture: true, passive: true });
   document.addEventListener('pointerlockchange', () => console.log(`[diag] pointer lock ${document.pointerLockElement ? 'on' : 'off'} t=${now()}`));
   console.log(`[diag] on t=${now()} wall=${new Date().toISOString()} window=${innerWidth}x${innerHeight} dpr=${devicePixelRatio}`);
 })();

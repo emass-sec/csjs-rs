@@ -583,6 +583,7 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
     }
 
     fn start_frame(&mut self, cx: &mut C) {
+        crate::animtrace::frame(cx.time());
         self.simple(cx, "dll.StartFrame", self.dll.pfnStartFrame);
     }
 
@@ -700,6 +701,7 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
 
     fn pre_think(&mut self, cx: &mut C, c: ClientId) {
         if let Some(e) = cx.client_entity(c) {
+            crate::animtrace::call("dll.PlayerPreThink", ed(e), (e.index(), e.serial()), cx.time(), false, None);
             self.on_edict(cx, "dll.PlayerPreThink", e, self.dll.pfnPlayerPreThink);
         }
     }
@@ -707,6 +709,7 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
     fn post_think(&mut self, cx: &mut C, c: ClientId) {
         if let Some(e) = cx.client_entity(c) {
             self.on_edict(cx, "dll.PlayerPostThink", e, self.dll.pfnPlayerPostThink);
+            crate::animtrace::call("dll.PlayerPostThink", ed(e), (e.index(), e.serial()), cx.time(), true, None);
         }
     }
 
@@ -826,6 +829,7 @@ impl<C: Context<Store = CEdictStore>> Game<C> for CGame {
             return ClientData::default();
         };
         let lw = c_int::from(local_weapons);
+        crate::animtrace::call("dll.UpdateClientData", ed(e), (e.index(), e.serial()), q.time(), false, None);
         // SAFETY: the game's function on a live record and the adapter's structure.
         self.net_call(q, "dll.UpdateClientData", tag(e), || unsafe { f(ed(e), lw, cd) });
         // SAFETY: as above; C has returned.
@@ -919,6 +923,7 @@ pub(crate) fn ev_cmd_start(dll: &DllFunctions, cx: &mut AnyCx<'_>, c: ClientId, 
     // log below records the same bytes.
     let ucmd = UserCmdImage(usercmd_bytes(&csrs_pmove_world::c_usercmd(cmd)));
     let up = ucmd.0.as_ptr().cast::<csrs_abi::pm::UserCmd>();
+    crate::animtrace::call("dll.CmdStart", p, (e.index(), e.serial()), cx.time(), false, Some(&ucmd.0));
     // SAFETY: the game's function on a live record and a 4-aligned, fully initialized 52-byte `usercmd_t` image on
     // the stack for the call (the layout is the same on i386 and x86-64: `UserCmdImage`'s assertion).
     call_in(cx, "dll.CmdStart", tag(e), None, || unsafe { f(p, up, seed) });

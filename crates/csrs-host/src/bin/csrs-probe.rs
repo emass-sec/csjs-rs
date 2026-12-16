@@ -129,9 +129,11 @@ fn main() {
     }
     let mask = |n: u64| -> [u8; 4] { (n as u32).wrapping_mul(2654435761).to_le_bytes() };
     let mut sent = 0u64;
-    let mut send = |s: &mut TcpStream, d: Vec<u8>| {
+    // A binary frame, or with `pong` the answer to a ping (RFC 6455 5.5.3: the C engine's listener sends one after 300
+    // s and hangs up 10 s later without it, as a browser's WebSocket answers by itself).
+    let mut send = |s: &mut TcpStream, d: Vec<u8>, pong: bool| {
         sent += 1;
-        let f = frame::encode(frame::OP_BINARY, &d, Some(mask(sent)));
+        let f = frame::encode(if pong { frame::OP_PONG } else { frame::OP_BINARY }, &d, Some(mask(sent)));
         let mut at = 0;
         while at < f.len() {
             match s.write(&f[at..]) {
@@ -142,7 +144,7 @@ fn main() {
         }
     };
     for d in p.start() {
-        send(&mut s, d);
+        send(&mut s, d, false);
     }
     let start = Instant::now();
     let mut last_resend = start;
@@ -179,10 +181,11 @@ fn main() {
                         last_resend = Instant::now();
                     }
                     for r in replies {
-                        send(&mut s, r);
+                        send(&mut s, r, false);
                     }
                 }
                 Event::Control { opcode: frame::OP_CLOSE, .. } => closed = true,
+                Event::Control { opcode: frame::OP_PING, payload } => send(&mut s, payload, true),
                 Event::Error(e) => die(&format!("frame error: {e}")),
                 _ => {}
             }
@@ -211,7 +214,7 @@ fn main() {
         if due {
             last_resend = Instant::now();
             for d in p.resend() {
-                send(&mut s, d);
+                send(&mut s, d, false);
             }
         }
         times.resize(p.log.len(), now);
@@ -290,7 +293,7 @@ fn main() {
                 p.set_command(Command { msec: (dt * 1000.0).round().clamp(1.0, 255.0) as u8, viewangles, buttons: if firing { IN_ATTACK } else { 0 }, ..Command::default() });
             }
             if let Some(d) = p.tick() {
-                send(&mut s, d);
+                send(&mut s, d, false);
             }
         }
         std::thread::sleep(Duration::from_millis(1));

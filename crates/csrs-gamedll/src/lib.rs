@@ -49,6 +49,7 @@
 
 mod active;
 mod adapter;
+mod animtrace;
 mod blend;
 mod cmem;
 mod engfuncs;

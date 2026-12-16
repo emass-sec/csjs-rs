@@ -17,7 +17,8 @@
 #
 # VICTIM_ARGS (S4 6e): more csrs-probe arguments for the victim (`--face`, a purchase); SHOOTER_ARGS: the shooter's aim
 # and attack arguments in place of the two windows above (e2e/s4/head-aim.sh sets both).
-# SPY=1: the game library behind csrs-spy with its call log (private/s6d/<run>/spy/calllog.jsonl), on either server.
+# SPY=1 (C): the game library behind csrs-spy with its call log (private/s6d/<run>/spy/calllog.jsonl); ANIMTRACE=1
+# (Rust): the same records of the players' view and animation state (anim-trace.jsonl, e2e/s4r/r8-trace.py).
 # Usage: GAME_DATA=<game-data root> [SERVER=rust|c] [SECONDS_RUN=110] [BUY=8] [FIRE1=12] [FIRE2=80] e2e/s4/combat.sh <run>
 # Extra server settings: SERVER_ARGS for the Rust server (e.g. "--cvar sv_unlag=0"; the run directory is /out in its
 # container, for --movelog), C_ARGS for C (e.g. "+sv_unlag 0"). PROXY_ARGS: more csrs-capture proxy arguments (S4-R R3:
@@ -87,18 +88,15 @@ if [ "$SERVER" = c ]; then
     -game cstrike -rodir /data -dll "$DLL" -console +hostname s6d +maxplayers 4 \
     +sys_ticrate 100 +mp_freezetime 0 +mp_roundtime 1 +mp_friendlyfire 1 +mp_startmoney 16000 ${C_ARGS:-} +map de_dust2 > /dev/null
 else
-  # SPY=1 (S4-R R8): the same spy and call log as for C, loaded by csrs-server as its game library; the spy loads
-  # cs_server.so (its DT_NEEDED) from /lib.
-  LIB=/lib/cs_server.so; SPY_ARGS=""
-  if [ "${SPY:-0}" = 1 ]; then
-    mkdir -p "$OUT/spy"; LIB=/spy/libcsrs_spy.so
-    SPY_ARGS="--mount type=bind,src=$ROOT/target/i686-unknown-linux-gnu/release/libcsrs_spy.so,dst=/spy/libcsrs_spy.so,readonly -e LD_LIBRARY_PATH=/lib -e CSRS_SPY_OUT=/out/spy -e CSRS_SPY_CALLLOG=1"
-  fi
-  # shellcheck disable=SC2086 # SPY_ARGS is a list of arguments
-  docker run -d --name csrs-6d-server --network "$NET" --memory 1g -u "$(id -u):$(id -g)" $SPY_ARGS \
+  # ANIMTRACE=1 (S4-R R8): the players' view and animation state at the think, command and client-data calls, in the
+  # spy's call-log format (csrs-gamedll's animtrace), in $OUT/anim-trace.jsonl. (The spy itself, loaded as
+  # csrs-server's game library, stopped the server at the first join.)
+  TRACE_ARGS=""; [ "${ANIMTRACE:-0}" = 1 ] && TRACE_ARGS="-e CSRS_ANIM_TRACE=/out/anim-trace.jsonl"
+  # shellcheck disable=SC2086 # TRACE_ARGS is a list of arguments
+  docker run -d --name csrs-6d-server --network "$NET" --memory 1g -u "$(id -u):$(id -g)" $TRACE_ARGS \
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$SERVER_BIN,dst=/csrs-server,readonly" \
     --mount "type=bind,src=$GAMELIB,dst=/lib/cs_server.so,readonly" -v "$OUT:/out" --entrypoint /csrs-server csrs-rust-i686 \
-    --root /data --game library --library "$LIB" --map de_dust2 --listen 0.0.0.0:27016 --maxplayers 4 --max-edicts 2048 \
+    --root /data --game library --library /lib/cs_server.so --map de_dust2 --listen 0.0.0.0:27016 --maxplayers 4 --max-edicts 2048 \
     $([ "${DUEL:-0}" = 1 ] && echo --duel 3,2) --cvar hostname=s6d --cvar mp_freezetime=0 --cvar mp_roundtime=1 --cvar mp_friendlyfire=1 --cvar mp_startmoney=16000 --seconds "$((SECONDS_RUN + 15))" ${SERVER_ARGS:-} > /dev/null
 fi
 docker run -d --name csrs-6d-proxy --network "$NET" -u "$(id -u):$(id -g)" -v "$OUT:/out" \
