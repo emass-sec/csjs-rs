@@ -31,7 +31,7 @@ reasoning only; **[untested]** behaviour that no test exercises.
 |---|---|---|---|---|---|
 | A1 | Network bounds (M7 part): queued replies, fragments, unfinished upgrades, closing peers; local-only default | **done** | `csrs-host/src/ws.rs` (queue limit for pongs, 64 pending upgrades and a 10 s handshake deadline, a 5 s closing deadline, frames above `NET_MAX_FRAGMENT` refused at their length); `csrs-ws/src/parse.rs` `Parser::with_max_message`; `csrs-netchan/src/chan.rs` (per-stream fragment cap); `csrs-server` listens on 127.0.0.1 by default. Departures D2-D5 | `csrs-host` `ws::tests` (4), `csrs-netchan` `a_server_holds_at_most_one_message_of_fragments_per_stream` | E2 |
 | A2 | Exposure requirements document (M7, M8, review 14) | **done** | `docs/network-exposure.md`: E1-E15 mandatory before untrusted clients | (document) | E2 |
-| A3 | Valgrind on a real bot session | open | | | |
+| A3 | Valgrind on a real bot session | **done** | `experiments/valgrind/run.sh bots` (`BOT_DATA`: the zBot profile mounted read-only, `csrs-fs-stdio` built first); result and classification in `experiments/valgrind/README.md` | `tests/bots.rs` under memcheck | E11 |
 | A4 | Required-input suite reports executed and skipped tests (M12) | **done** | `scripts/test-all.sh`: (1) the workspace tests without private inputs, each input-needing test that skips writing itself to `$CSRS_SKIP_LOG` (`csrs_gamedll::report::skipped`, the synthetic game's `common::skipped`, the delta oracle's `skipped`), so the summary separates executed from skipped; (2a) the synthetic game on real maps and the delta oracle with their inputs and `CSRS_REQUIRE_INPUTS` (a missing input fails); (2b) `scripts/gamedll-m1.sh`. `--no-fail-fast`, so one failure hides no later skip. The game-synth and delta tests now honour `CSRS_REQUIRE_INPUTS` | the script itself (E8) | E8 |
 | A5 | `csrs-fs-stdio` corrections (L1, unsafe entry, working-directory warning) | **done** | `csrs-gamedll/src/fs.rs` `private_dir`: the folder the library is copied into is created by the call itself (mode 0700, never an existing path; the next free name from a per-process counter); the module documents that loading changes the process's working directory for the length of the call. `csrs-fs-stdio` `csrs_fs_install` is `unsafe extern "C"` with its safety contract (it stores the caller's function pointer) | `fs::tests::the_folder_is_new_private_and_never_one_that_exists` (a folder planted under the next name, holding a fake library, is skipped; both folders 0700 and empty); `tests/hostages.rs` with the improved hostages (the real library through the copied file system) | E7 |
 
@@ -133,6 +133,18 @@ require reproducing a denial of service (D35).
   in 20 thinks. Negative control (the platform `atan2f`, not committed): i686 differs on 2,879 ticks, wasm32 on 2,343.
 - `scripts/gamedll-m1.sh` (E5's run, with R7 in): all passed, so `VecToAngles`/`VecToYaw` answers stay equal to C.
 - `scripts/test-math.sh`: all targets passed.
+
+**E11 (A3), 2026-12-16** [ran]
+- `BOT_DATA=private/s9/game-zbot CSRS_GAMEDLL=<SSE2 library> GAME_DATA=... experiments/valgrind/run.sh bots`: the bot
+  test (four zBots, one headless network client, five rounds on `de_dust2`, 35,340 `RunPlayerMove` calls) **passed
+  under memcheck** in 7,037 s.
+- 13 error contexts, every one with its faulting frame and its origin in `cs_server.so` (5 in the game rules' `Think`,
+  8 in the navigation code on areas `LoadNavigationMap` allocates): upstream. 0 contexts in the adapter or the engine;
+  no invalid reads or writes. Classified by a script over `target/valgrind/bots.log` (faulting frame, then the
+  tracked origin's first frame outside valgrind), by the README's rule.
+- Definitely lost: 27 records; 26 allocated by our code and retained by rule 7 (each traced to an adapter or `CHeap`
+  field), 1 in the library (110 bytes, `BotProfileManager::Init`). Possibly lost (35 MB) not printed, not classified.
+- Made before R3: the network client's commands ran without lag compensation.
 
 **E10 (R10), 2026-12-16** [ran]
 - Pins: 25 recordings (3 call-log references, 4 movement streams, 5 world-query sessions, 10 zBot sessions with the
