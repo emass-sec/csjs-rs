@@ -26,11 +26,13 @@ pub struct Config {
     pub max_edicts: Option<usize>,
     /// Cvars set after the game's `init` and before the map loads (as `+name value` on the C server's command line).
     pub cvars: Vec<(String, String)>,
+    /// Lend navigation meshes that are not pinned (`csrs-server --allow-unpinned-nav`, S4-R R6).
+    pub allow_unpinned_nav: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { map: "de_dust2".into(), max_clients: 4, seed: 1234, ticrate: 100.0, max_edicts: None, cvars: Vec::new() }
+        Config { map: "de_dust2".into(), max_clients: 4, seed: 1234, ticrate: 100.0, max_edicts: None, cvars: Vec::new(), allow_unpinned_nav: false }
     }
 }
 

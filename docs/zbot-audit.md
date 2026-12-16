@@ -69,7 +69,10 @@ is read and that many bytes are copied into a 256-byte stack buffer (`placeName`
 bundled copy) with no bound. The area, hiding-spot and connection counts are likewise trusted. A malformed or hostile
 `.nav` file is therefore memory corruption in the server process [verified: read; not exercised]. Consequences:
 - **Only `.nav` files we generated ourselves, or whose hashes we pinned, are loaded.** None are downloaded at run
-  time, and none come from players.
+  time, and none come from players. *Corrected by S4-R R6 (2026-12-16; review M2): as first written this was a
+  practice, not a check; the scripts printed hashes into run records and nothing refused a mismatch. Since R6 the
+  adapter refuses, before the library sees it, any `.nav` whose path, size and SHA-256 are not pinned in
+  `refs/upstream/nav-meshes.tsv`, unless the operator passes `--allow-unpinned-nav` (`csrs-gamedll/src/navpin.rs`).*
 - The Rust port's loader implements upstream's hardened behaviour (`2b31a76`), not the bundled one, with a fuzz
   target. On well-formed files both behave the same, so this does not affect C-parity tests.
 - Writing nav files: `50bcd6d` only matters where `size_t` is 8 bytes. The i686 reference writes 4-byte counts, and

@@ -30,6 +30,8 @@ csrs-signon = { path = "../csrs-signon" }
 csrs-world = { path = "../csrs-world" }
 # glibc 2.36's sinf/cosf, bit for bit: the engine's AngleVectors takes them through <tgmath.h> (S4 task 9).
 csrs-math = { path = "../csrs-math" }
+# SHA-256 of navigation meshes against their pins before the library reads them (S4-R R6); already used by csrs-assets.
+sha2 = "0.10"
 
 [dev-dependencies]
 # The crate itself with `testkit`, for its integration tests (panic injection into a nested trampoline).

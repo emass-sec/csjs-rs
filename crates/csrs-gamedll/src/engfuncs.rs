@@ -1241,6 +1241,24 @@ fn lend(slot: Option<usize>, name: &str, plen: *mut c_int) -> *mut u8 {
         Some(s) => with_cx(s, None, |cx| cx.load_file(name)),
         None => active::try_cx(|cx| cx.load_file(name)).flatten(),
     };
+    // The pins are checked on the bytes that would be lent, so nothing else can reach the library (S4-R R6).
+    let bytes = bytes.filter(|b| {
+        if !crate::navpin::is_nav(name) {
+            return true;
+        }
+        match crate::navpin::check(name, b) {
+            Ok(()) => true,
+            Err(why) if adapter::with(|a| a.config.allow_unpinned_nav) == Some(true) => {
+                eprintln!("csrs-gamedll: WARNING, override: {}", why.replace("refused", "loading unpinned"));
+                true
+            }
+            Err(why) => {
+                eprintln!("csrs-gamedll: {why}");
+                report::note(why);
+                false
+            }
+        }
+    });
     let (p, n) = match bytes {
         Some(b) => {
             let p = adapter::with(|a| {

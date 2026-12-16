@@ -58,8 +58,12 @@ passes the PT phase 2 report.
   player on a high-latency link would see hits judged without rewind [inferred].
 - **`atan2f` from the platform.** It matches C on i686 (the same glibc). It is not yet in `csrs-math`, so a wasm build
   would need it ported (`docs/math-functions.md`).
-- **The `.nav` loader is the bundled, unhardened one**, inside the reference library the engine hosts. Only the pinned
-  meshes are loaded. S5's native loader takes upstream's checks.
+- **The `.nav` loader is the bundled, unhardened one**, inside the reference library the engine hosts. ~~Only the pinned
+  meshes are loaded.~~ *Corrected by S4-R R6 (2026-12-16; review M2): when this was written, nothing enforced the pins;
+  any `maps/<map>.nav` was lent to the library. Since R6 the adapter checks the path, size and SHA-256 of the exact
+  bytes it is about to lend against `refs/upstream/nav-meshes.tsv`, and refuses anything else before the library
+  sees it (the library reads it as missing), unless the operator passes `--allow-unpinned-nav`
+  (`csrs-gamedll/src/navpin.rs`; `docs/s4r-remediation.md` R6).* S5's native loader takes upstream's checks.
 - Older deviations stay as recorded in `docs/s4-results.md`. These are the partial slots, each logged
   (`docs/s4-coverage.md`), and the portal-camera merge of `SV_CheckClientPVS` (6c).
 
