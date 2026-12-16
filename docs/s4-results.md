@@ -3965,7 +3965,7 @@ Written up in `docs/zbot-audit.md`, with the pins in `refs/upstream/` and two te
 - The bundled bot, navigation, chatter and hostage code is upstream `2195b47` with two local changes (an Apple-only
   shuffle; the 4-byte nav connection count that upstream committed later as `50bcd6d`). It lacks upstream's hardened
   `.nav` loader (`2b31a76`): the bundled one trusts the file's counts and name lengths, so only our own pinned meshes
-  may be loaded.
+  may be loaded. *(Not enforced when written; enforced since S4-R R6, review M2: `csrs-gamedll/src/navpin.rs`.)*
 - `bot_profiles.zip` and `host_improv.zip` are pinned by SHA-256 (unchanged since 2016, the same at 5.30.0.814 and
   master `856e0d2`). Complete for the code: 487 of 487 chatter WAVs, 113 of 113 hostage WAVs (13 more unused), and the
   four CZ hostage models, whose sequences are all internal (no `Mod_LoadCacheFile`). None of the 623 files is in the
@@ -4137,7 +4137,7 @@ put the counter-terrorist behind a window: `func_wall` 171, `rendermode 2` with 
 glass-ignoring trace also hits (`sv_world.c:1130`). The engine was right. The improved test places the
 counter-terrorist on the hostage's other side, and the classic test is unchanged.
 
-### 9-6. Optional delivery: the profile manifest [verified, ran; nothing uploaded]
+### 9-6. Optional delivery: the profile manifest [verified, ran; ~~nothing uploaded~~ uploaded later and deleted again: S4-R R11, D34]
 
 - `csrs-assets profile <manifest> <profile-dir> <list>...` adds the profile's files that the lists name to a copy of the
   reference manifest, to its file table and to `sets.base`. Storage is decided as `plan-upload` decides it. The lists

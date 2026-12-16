@@ -23,7 +23,7 @@ reasoning only; **[untested]** behaviour that no test exercises.
 | R8 | M3 | open | | | |
 | R9 | H6, M5 | open | | | |
 | R10 | M6 | open | | | |
-| R11 | H3, H4, H5, M1, M2, M4, M11 (documents) | open | | | |
+| R11 | H3, H4, H5, M1, M2, M4, M11 (documents) | **done** (pending your check) | Corrected in place, old text struck through: H3 `s4-exit-report.md` (lag compensation affects every player); H4 `s4-coverage.md` slots 35 and 105 ("on no stock map" understated); H5 `s4-results.md` (facts uncompared without justification); M1 `s4-results.md` 9-3 item 6 (with R5) and `STATUS.md` ("Fixed on the way: the usercmd's padding bytes"); M2 `s4-exit-report.md` and `zbot-audit.md` (with R6) and the `s4-results.md` note on pinned meshes; M4 `s4-exit-report.md`, `math-functions.md`, `s4-results.md` 9-3 item 1; M11 `s4-exit-report.md` (two rows), `STATUS.md`, `s4-results.md` 9-6, `zbot-audit.md` | (documents) | grep for each statement the review cites |
 
 ## 2. Additional work (D35)
 
@@ -43,7 +43,7 @@ reasoning only; **[untested]** behaviour that no test exercises.
 | M8 crafted map memory | Documented as mandatory before accepting maps from strangers (`docs/network-exposure.md` E9) | documented |
 | M9 cached CZ objects | Owner action O2 (cloud) | owner |
 | M10 content-based release audit | Before a public release (review 12.3) | deferred |
-| M11 "nothing uploaded" | R11 | open |
+| M11 "nothing uploaded" | R11: corrected in place (see R11) | done |
 | M12 silent skips | A4 | open |
 | L1 | A5 | open |
 | L2-L11 | When the code is touched in S5 (review 14) unless fixed on the way | deferred |

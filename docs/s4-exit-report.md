@@ -47,17 +47,23 @@ passes the PT phase 2 report.
 | Preserve the upstream loader fix for reference | **done** [verified] | `refs/upstream/regamedll-extra.lock` `[nav-loader-fix]`; the patch kept privately (licensing note in 9-1) |
 | Test navigation, purchasing, combat, radio, bomb objectives, hostage interactions | **done against C** [verified] | `dust2-2`: navigation over 13,019 frames; purchases during play (5 kevlar, an assault suit, an SG 552, an MP5, an AK-47: `CreateNamedEntity` after the first frame); 5 kills; the bomb planted and a defusal begun; radio. `office-bots-1`: bots touching (8) and rescuing (4) hostages, "All_Hostages_Rescued"; purchases (4 kevlar, 3 assault suits, 2 HE grenades, a UMP45, an MP5, an M4A1). In process: `tests/bots.rs` |
 | Human versus bot | **over the network: see 9-7**; **in the browser: blocked by the host memory guard** | `e2e/s4/bots-net.sh` (headless players against bots, recorded and replayed). The browser session (`e2e/s4/browser.sh` with the bot profile and the profile manifest) is ready. It was refused three times at start because the host's free commit (6,822, 5,238 and 4,050 MB) was under the 8,000 MB floor; the guard was not overridden |
-| Optional asset delivery through the profile manifest | **done locally** [verified] | 9-6: `csrs-assets profile`, `stage --overlay --shared`, `serve --objects`. Nothing uploaded |
+| Optional asset delivery through the profile manifest | **done locally** [verified] | 9-6: `csrs-assets profile`, `stage --overlay --shared`, `serve --objects`. ~~Nothing uploaded~~ *Corrected (S4-R R11, review M11):* true when written; later the Condition Zero profile was uploaded to R2 and, because access to the store is not authenticated, deleted again (608 objects and its manifest; D34) |
 | FFI safety, deterministic verification, fail-stop | **kept** [verified] | The new slots follow section 20 of `docs/game-interface.md`; the bot paths are fail-stop where not implemented; the suite runs under both malloc fills |
-| No native AI before S5; no R2 uploads of bot or hostage assets | **kept** | No AI code in Rust; nothing uploaded |
+| No native AI before S5; no R2 uploads of bot or hostage assets | ~~**kept**~~ **broken, then reverted** | No AI code in Rust; ~~nothing uploaded~~ *Corrected (S4-R R11, review M11):* true when written; later the Condition Zero profile was uploaded to R2 and, because access to the store is not authenticated, deleted again (608 objects and its manifest; D34) |
 
 ## 4. Known deviations from C, written down
 
 - **Lag compensation is not implemented.** The engine asks the game whenever C does (9-3, item 2), so the calls match.
-  The rewind is missing, and the engine says once per session when C would rewind. With bots alone, C never rewinds. A
-  player on a high-latency link would see hits judged without rewind [inferred].
-- **`atan2f` from the platform.** It matches C on i686 (the same glibc). It is not yet in `csrs-math`, so a wasm build
-  would need it ported (`docs/math-functions.md`).
+  The rewind is missing, and the engine says once per session when C would rewind. With bots alone, C never rewinds. ~~A
+  player on a high-latency link would see hits judged without rewind [inferred].~~ *Corrected (S4-R R11, review H3):*
+  not only on a high-latency link. C rewinds by the player's latency **plus the interpolation time**
+  (`sv_pmove.c:680-875`); with the defaults (`cl_lc 1`, `ex_interp 0.1`, `sv_unlag 1`, and ReGameDLL always allowing it)
+  even a player with no latency is rewound about 100 ms, about 25 units for a target at 250 units/s, more than a head
+  box. Every human player's shots at moving targets can be judged differently from C [read; the size inferred]. S4-R R3.
+- **`atan2f` from the platform.** It matches C on i686 (the same glibc). ~~It is not yet in `csrs-math`, so a wasm build
+  would need it ported (`docs/math-functions.md`).~~ *Corrected (S4-R R11, review M4):* not only a wasm build: the native
+  x86-64 build differed from the i686 reference too (the review measured about 16% of random inputs). Fixed by S4-R R7:
+  the engine calls `csrs_math::atan2f` (`docs/math-functions.md` section 6).
 - **The `.nav` loader is the bundled, unhardened one**, inside the reference library the engine hosts. ~~Only the pinned
   meshes are loaded.~~ *Corrected by S4-R R6 (2026-12-16; review M2): when this was written, nothing enforced the pins;
   any `maps/<map>.nav` was lent to the library. Since R6 the adapter checks the path, size and SHA-256 of the exact
