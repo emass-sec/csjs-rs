@@ -11,6 +11,9 @@ C="$ROOT/scripts/cargo.sh"
 M="src=$GAME_DATA,dst=/data,readonly"
 fail=0
 step() { echo "== $*"; "$@" || { echo "FAILED: $*"; fail=1; }; }
+# S4-R R10: the captures as pinned (refs/recordings.tsv).
+"$ROOT/scripts/pin-recordings.sh" check "$ROOT"/private/s3/cap1/capture.cap "$ROOT"/private/s3/cap1/spy/pmove-v2.bin \
+  "$ROOT"/private/s3/cap2/capture.cap "$ROOT"/private/s3/cap2/spy/pmove-v2.bin
 for cap in cap2 cap1; do
   P=""; [ $cap = cap1 ] && P="--prefix"
   step "$C" run -q --release -p csrs-netchan --example verify_capture -- private/s3/$cap/capture.cap $P

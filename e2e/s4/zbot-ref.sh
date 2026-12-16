@@ -11,7 +11,8 @@
 # GAME_DATA, GAMELIB (default target/refs/regamedll-x87/cs_server.so) and ENGINE (default
 # target/refs/engine-sse2/xash), the pair of the M1 reference (calllog-dust2-v3), MAP (default de_dust2), PLAY
 # (seconds of play after the bots are added, default 30), BOTS (console lines, default two bot_add_t, two bot_add_ct;
-# set and empty: no bots, for the improved hostages: PROFILE=private/s9/game-hostage-ai MAP=cs_office BOTS=).
+# set and empty: no bots, for the improved hostages: PROFILE=private/s9/game-hostage-ai MAP=cs_office BOTS=), LEVELS
+# (S4-R R10: maps to change to in turn, `changelevel` typed after each PLAY seconds, each played PLAY seconds too).
 # Needs the spy (scripts/build-spy.sh). started.txt holds the Unix time at start, for rng_oracle's --around.
 set -euo pipefail
 {
@@ -25,6 +26,8 @@ data=${GAME_DATA:-$HOME/code/csjs/website/public/game-data}
 profile=$(realpath "${PROFILE:-$repo/private/s9/game-zbot}")
 gamelib=$(realpath "${GAMELIB:-$repo/target/refs/regamedll-x87/cs_server.so}")
 engine=$(realpath "${ENGINE:-$repo/target/refs/engine-sse2/xash}")
+# The library's build, named in reference.txt and the spy's label (S4-R R10: the x87 or the SSE2 build).
+libname=$(basename "$(dirname "$gamelib")")
 map=${MAP:-de_dust2}
 play=${PLAY:-30}
 spy=$repo/target/i686-unknown-linux-gnu/release
@@ -38,8 +41,8 @@ for e in "$profile"/*; do
   mounts+=(--mount "type=bind,src=$e,dst=/csjs/cstrike/$(basename "$e"),readonly")
 done
 {
-  printf 'map=%s\nplay=%s\nprofile=%s\n' "$map" "$play" "$(basename "$profile")"
-  printf 'game_library_sha256=%s\nengine_sha256=%s\n' "$(sha256sum "$gamelib" | cut -c1-64)" "$(sha256sum "$engine" | cut -c1-64)"
+  printf 'map=%s\nplay=%s\nprofile=%s\nlevels=%s\n' "$map" "$play" "$(basename "$profile")" "${LEVELS:-}"
+  printf 'game_library=%s\ngame_library_sha256=%s\nengine_sha256=%s\n' "$libname" "$(sha256sum "$gamelib" | cut -c1-64)" "$(sha256sum "$engine" | cut -c1-64)"
   printf 'nav_sha256=%s\n' "$(sha256sum "$profile/maps/$map.nav" 2>/dev/null | cut -c1-64)"
 } > "$out/reference.txt"
 cname=csrs-zbot-ref-$$
@@ -48,7 +51,7 @@ trap 'exit 130' INT TERM
 date +%s > "$out/started.txt"
 # The command line of the M1 reference (e2e/s05/scenario.sh) with the bot test's round settings.
 docker run -d -i --name "$cname" --network none --memory 2g "${mounts[@]}" \
-  -e CSRS_SPY_OUT=/out -e CSRS_SPY_CALLLOG=1 -e CSRS_SPY_REFERENCE=zbot-x87-lib+sse2-engine \
+  -e CSRS_SPY_OUT=/out -e CSRS_SPY_CALLLOG=1 -e CSRS_SPY_REFERENCE="zbot-${libname#regamedll-}-lib+sse2-engine" \
   --user "$(id -u):$(id -g)" --entrypoint /csjs/xash csjs-public-server \
   -game cstrike -rodir /data -dll /spy/libcsrs_spy.so -console \
   +maxplayers 8 +mp_freezetime 2 +mp_roundtime 2 +mp_timelimit 0 +mp_limitteams 0 +mp_autoteambalance 0 \
@@ -65,6 +68,10 @@ if [ -n "$BOTS" ]; then
   for l in "${lines[@]}"; do console "$l"; done
 fi
 sleep "$play"
+for m in ${LEVELS:-}; do
+  console "changelevel $m"
+  sleep "$play"
+done
 console "quit"
 timeout 60 docker wait "$cname" >/dev/null || echo "the server did not quit in 60 s" >&2
 docker logs "$cname" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$out/server.log" || true

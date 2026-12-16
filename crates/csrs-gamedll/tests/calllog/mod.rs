@@ -242,9 +242,49 @@ pub fn c_result(name: &str, r: &serde_json::Value) -> Option<String> {
 /// Unix time `seed.txt` next to the log holds, as `rng_oracle` (`crates/csrs-spy/examples/rng_oracle.rs`) recovered
 /// it from the log's own draws. `None` without that file.
 pub fn reference_seed(log: &Path) -> Option<i32> {
-    let t = std::fs::read_to_string(log.with_file_name("seed.txt")).ok()?;
+    let seed = log.with_file_name("seed.txt");
+    let t = if seed.exists() { read_pinned(&seed).0 } else { return None };
     let t: i64 = t.trim().parse().ok()?;
     Some((t as i32).wrapping_neg())
+}
+
+/// A recording file's pin (S4-R R10, review M6): its row in `refs/recordings.tsv` (`scripts/pin-recordings.sh`), with
+/// the C engine and game library that made it, as SHA-256 (or "unrecorded").
+pub struct Pin {
+    pub path: String,
+    pub engine: String,
+    pub library: String,
+}
+
+fn sha256_hex(b: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// A recording file's text, read only if it is pinned: found in `refs/recordings.tsv` by its SHA-256 and size, so
+/// whatever path it is mounted at; with its pin. A file that is not a pinned recording (changed, truncated, or never
+/// pinned) stops the test.
+pub fn read_pinned(file: &Path) -> (String, Pin) {
+    let bytes = std::fs::read(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    let sum = sha256_hex(&bytes);
+    let pins = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../refs/recordings.tsv")).expect("refs/recordings.tsv");
+    let row: Vec<&str> = pins
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| l.split('\t').collect::<Vec<_>>())
+        .find(|f| f.len() == 5 && f[2] == sum && f[1] == bytes.len().to_string())
+        .unwrap_or_else(|| {
+            panic!("{} ({} bytes, sha256 {sum}) is not a pinned recording (refs/recordings.tsv, scripts/pin-recordings.sh)", file.display(), bytes.len())
+        });
+    let text = String::from_utf8(bytes).unwrap_or_else(|_| panic!("{}: not UTF-8", file.display()));
+    (text, Pin { path: row[0].to_owned(), engine: row[3].to_owned(), library: row[4].to_owned() })
+}
+
+/// The game library a test loads is the one that made its recording (review M6: the references came from the x87
+/// library, live sessions use the SSE2 one; a comparison against the other build proves nothing about either).
+pub fn assert_recorded_with(pin: &Pin, library: &Path) {
+    let lib = sha256_hex(&std::fs::read(library).unwrap_or_else(|e| panic!("{}: {e}", library.display())));
+    assert_eq!(lib, pin.library, "{} was recorded with game library {}, but this test loads {} (sha256 {lib})", pin.path, pin.library, library.display());
 }
 
 /// One map load of a reference log: the map, the game's time at the `ServerDeactivate` that began it (`None` for
@@ -285,8 +325,16 @@ pub fn reference_session(path: &Path) -> Vec<Load> {
     loads(path, true)
 }
 
+/// [`reference_session`] of a log already read (and its pin checked) with [`read_pinned`].
+pub fn session_of(text: &str) -> Vec<Load> {
+    loads_of(text, true)
+}
+
 fn loads(path: &Path, keep_last_frames: bool) -> Vec<Load> {
-    let text = std::fs::read_to_string(path).expect("reference call log");
+    loads_of(&read_pinned(path).0, keep_last_frames)
+}
+
+fn loads_of(text: &str, keep_last_frames: bool) -> Vec<Load> {
     let mut loads: Vec<Load> = Vec::new();
     // `true` while reading a load; `false` between a load's baselines and the next level change, when calls go to
     // the last load's frames.

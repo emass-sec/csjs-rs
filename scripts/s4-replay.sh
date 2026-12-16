@@ -21,6 +21,9 @@ SESSION="${1:-$ROOT/private/s6e/replay/r4}"
 fail=0
 step() { echo "== $*"; "$@" || { echo "FAILED: $*"; fail=1; }; }
 cd "$ROOT" || exit 1
+# S4-R R10: every recording read below as pinned (refs/recordings.tsv).
+"$ROOT/scripts/pin-recordings.sh" check "$O/calllog-dust2-v3" "$O/calllog-oilrig-v3" "$O"/sse2full-cov-* "$O"/wq-*-s1-bones "$SESSION" \
+  || { echo "s4-replay: a recording is not as pinned (refs/recordings.tsv)"; exit 1; }
 # Each map with its SSE2 movement coverage stream, as in S4 4h (483,034 queries in all; de_airstrip has none).
 for row in de_airstrip:airstrip: de_aztec:aztec:shallow-water de_dust2:dust2:basics de_nuke:nuke:ladders as_oilrig:oilrig:oilrig; do
   map="${row%%:*}"; rest="${row#*:}"; rec="${rest%%:*}"; cov="${rest#*:}"
@@ -46,6 +49,11 @@ step "$C" run -q --release -p csrs-spy --example follow_oracle -- e2e/s05/out/ca
 step env GAME_DATA="$GAME_DATA/cstrike" "$ROOT/scripts/s3-replay.sh"
 step env GAME_DATA="$GAME_DATA" "$ROOT/scripts/gamedll-m1.sh"
 if [ -f "$SESSION/session.rec" ]; then
+  # S4-R R10 (review M6): built now, so the replay never runs a stale server.
+  docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/src/target/.cargo-home \
+    -e CARGO_NET_OFFLINE=true -v "$ROOT:/src" -w /src csrs-rust-i686 \
+    cargo build -q --release --target i686-unknown-linux-gnu -p csrs-host --bin csrs-server -p csrs-fs-stdio \
+    || { echo "FAILED: the server build; no replay"; exit 1; }
   BIN="$ROOT/target/i686-unknown-linux-gnu/release"
   GAMELIB="$(realpath "$ROOT/target/refs/regamedll-sse2/cs_server.so")"
   # The session's own arguments (e2e/s4/replay.sh's).

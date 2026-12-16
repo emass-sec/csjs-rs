@@ -84,6 +84,7 @@ fn rust_hosted_level_changes_match_the_c_reference() {
         csrs_gamedll::report::skipped(module_path!(), &format!("no level-change reference log at {}", log.display()));
         return;
     }
+    calllog::assert_recorded_with(&calllog::read_pinned(&log).1, &lib);
     let loads = calllog::reference_loads(&log);
     let maps: Vec<&str> = loads.iter().map(|l| l.map.as_str()).collect();
     eprintln!("levels: the reference loads {maps:?}");

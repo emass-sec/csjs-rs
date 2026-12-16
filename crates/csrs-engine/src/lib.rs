@@ -662,6 +662,12 @@ impl<S: EntityStore> Engine<S> {
             cl.cmd_clock = k;
         }
     }
+    /// Sets the host time of the last clock check (`SV_CheckCmdTimes`' `static lastreset`, `sv_main.c:250`), for a host
+    /// replaying a recording whose host frames between two maps are not in it (C checks in every host frame, a level
+    /// change's included; S4-R R10, `tests/zbot_ref.rs`).
+    pub fn set_cmd_times_reset(&mut self, t: f64) {
+        self.cmd_times_reset = t;
+    }
     /// Sets `sv_fps` as the console would; the next frame clamps it.
     pub fn set_sv_fps(&mut self, v: f32) {
         self.settings.sv_fps = v;

@@ -160,3 +160,16 @@ fn a_different_sequence_is_caught() {
     caught("a call renamed", |g| g[3].name = "eng.TraceLine".into());
     caught("a call at another depth", |g| g[3].depth = 1);
 }
+
+/// S4-R R10 (review M6): a recording that is not pinned, as one cut short or changed would be, is not read.
+#[test]
+fn an_unpinned_or_truncated_recording_is_refused() {
+    let dir = std::env::temp_dir().join(format!("csrs-pin-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("calllog.jsonl");
+    std::fs::write(&f, "{\"k\":\"call\",\"fn\":\"eng.Time\"}\n{\"k\":\"ca").unwrap();
+    let err = std::panic::catch_unwind(|| calllog::read_pinned(&f).1.path).expect_err("an unpinned file is refused");
+    let msg = err.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(msg.contains("is not a pinned recording") && msg.contains("sha256"), "{msg}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
