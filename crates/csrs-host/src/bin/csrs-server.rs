@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `csrs-server`: the Rust engine with a game, serving a map over WebSocket.
 //!
-//! Usage: `csrs-server --root <game-data root> [--game-dir <folder>] [--map de_dust2] [--listen 0.0.0.0:27016] [--maxplayers 4]
+//! Usage: `csrs-server --root <game-data root> [--game-dir <folder>] [--map de_dust2] [--listen 127.0.0.1:27016] [--maxplayers 4]
 //! [--game synth | --game library --library <cs_server.so> [--fs-stdio <libcsrs_fs_stdio.so>]] [--seed N] [--seconds N] [--max-edicts N]
 //! [--cvar name=value]... [--frame-dump <path>] [--nudge t:dz[,t:dz]...] [--duel a,b]
 //! [--record <file>] [--replay <file>] [--metrics <file>] [--console <file>]`
+//! `--listen` defaults to loopback only (S4-R A1); a container passes `--listen 0.0.0.0:27016` and publishes the port on
+//! 127.0.0.1. Do not expose the server to untrusted clients: `docs/network-exposure.md`.
 //!
 //! **Play-session tooling (S4 PT phase 2).**
 //! - `--record <file>` keeps the session's recording ([`csrs_host::record`]): each frame's host times, the datagrams
@@ -67,7 +69,8 @@ fn main() {
     let mut root: Option<PathBuf> = None;
     let mut game_dir: Option<PathBuf> = None;
     let mut fs_stdio: Option<PathBuf> = None;
-    let mut listen: SocketAddr = "0.0.0.0:27016".parse().unwrap();
+    // Local only unless asked (S4-R A1): the server has no password check, authentication or `Origin` check yet.
+    let mut listen: SocketAddr = "127.0.0.1:27016".parse().unwrap();
     let mut cfg = Config::default();
     let mut game = "synth".to_owned();
     let mut seconds: Option<f64> = None;
