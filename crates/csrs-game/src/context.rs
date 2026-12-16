@@ -92,6 +92,10 @@ pub trait Query {
     fn ent(&self, e: EntityId) -> Option<&Rec<Self>>;
     /// The world (slot 0).
     fn world(&self) -> EntityId;
+    /// `pfnNumberOfEntities` (`sv_game.c:3837-3848`): how many of the engine's entity slots are in use (not free), the
+    /// world and the client slots included. ReGameDLL compares it with `maxEntities` before a map-placed weapon may
+    /// respawn (`FlWeaponTryRespawn`).
+    fn number_of_entities(&self) -> usize;
     /// A client's player entity.
     fn client_entity(&self, c: ClientId) -> Option<EntityId>;
     /// The client's network address as the C engine writes it (`NET_AdrToString`: `a.b.c.d:port`, `loopback`), for
@@ -246,6 +250,12 @@ pub trait Context: Query {
     /// monster clipping when `e` has `FL_MONSTERCLIP`. `None` when `e` is not a valid edict (C then answers 0 and
     /// leaves the result unwritten).
     fn trace_monster_hull(&mut self, e: EntityId, from: Vec3, to: Vec3, o: TraceOptions) -> Option<TraceResult>;
+    /// `TraceModel` (`sv_game.c:2170-2210`): the world's clipping hull `hull` (0-3; out of range, 0) moved from `from`
+    /// to `to` against `e` alone, nothing else in the world; an entity with a brush model is clipped as a `SOLID_BSP`
+    /// pusher whatever its own solid and movetype. `simple_box` is `globals->trace_flags`' `FTRACE_SIMPLEBOX` (studio
+    /// models). Nothing hit: no hit entity. `None` when `e` is not a valid entity (C then leaves the result unwritten).
+    /// The game counts the players inside a brush volume with it (`game_zone_player`).
+    fn trace_model(&mut self, e: EntityId, from: Vec3, to: Vec3, hull: HullKind, simple_box: bool) -> Option<TraceResult>;
     /// `TraceTexture` (`pfnTraceTexture` -> `SV_TraceSurface`, `sv_game.c:2219-2225`, `sv_world.c:1393-1437`): the
     /// name of the texture on the face a line from `from` to `to` hits on the brush entity `e` (its hull 0 offset,
     /// rotated into its frame when it has angles). `None` for a stale handle, an entity that is not a brush model, or

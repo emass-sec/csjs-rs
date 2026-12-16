@@ -547,6 +547,13 @@ pub(crate) fn copy_trace_to_globals(c: &csrs_game::TraceResult, hit: *mut Edict)
     });
 }
 
+/// `globals->trace_flags = 0`, as `SV_ConvertTrace` ends ("always reset config flags when trace is finished",
+/// `sv_game.c:289-290`).
+pub(crate) fn clear_trace_flags() {
+    // SAFETY: the adapter's own globals, written between C calls.
+    with(|a| unsafe { (*a.globals()).trace_flags = 0 });
+}
+
 /// `globals->cdAudioTrack`, read and set to 0 (`SV_PutClientInServer`, `sv_client.c:1366-1371`).
 pub(crate) fn take_cd_audio_track() -> c_int {
     // SAFETY: the adapter's own globals, between C calls.

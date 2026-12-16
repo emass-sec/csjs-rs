@@ -511,6 +511,8 @@ eng_hook!(e_random_long, 90, (lo: c_int, hi: c_int) -> c_int, |j| { j.i("lo", lo
 eng_hook!(e_random_float, 91, (lo: f32, hi: f32) -> f32, |j| { j.f("lo", lo).f("hi", hi); }, |r, rv| { r.f("r", rv); });
 eng_hook!(e_set_view, 92, (c: CE, v: CE), |j| { j.raw("client", &eref(c)).raw("view", &eref(v)); }, |r, rv| {});
 eng_hook!(e_time, 93, () -> f32, |j| {}, |r, rv| { r.f("r", rv); });
+// S4-R R2: the count of entities in use, which the game compares with `maxEntities` before a map-placed weapon respawns.
+eng_hook!(e_number_of_entities, 105, () -> c_int, |j| {}, |r, rv| { r.i("r", rv); });
 eng_hook!(e_load_file, 95, (name: S, len: *mut c_int) -> *mut u8, |j| { j.s("name", cstr(name)); }, |r, rv| {
     if rv.is_null() {
         r.raw("r", "null");
@@ -639,6 +641,7 @@ fn typed_hook(slot: usize) -> Option<usize> {
         96 => e_free_file as _,
         99 => e_get_game_dir as _,
         102 => e_set_client_maxspeed as _,
+        105 => e_number_of_entities as _,
         106 => e_get_info_key_buffer as _,
         107 => e_info_key_value as _,
         108 => e_set_key_value as _,

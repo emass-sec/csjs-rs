@@ -2836,12 +2836,68 @@ unsafe extern "C" fn TraceHull(v1: *const f32, v2: *const f32, fNoMonsters: c_in
         }
     })
 }
-unsafe extern "C" fn TraceModel(_v1: *const f32, _v2: *const f32, _hull: c_int, _e: *mut Edict, ptr: *mut CTrace) {
-    // SAFETY: as above.
-    unsupported_then::<35, ()>(|| unsafe { zero_n(ptr, 1) })
+/// `pfnTraceModel` (`sv_game.c:2170-2210`, S4-R R2): the world's clipping hull moved against one entity alone
+/// ([`csrs_game::Context::trace_model`]). C writes only the game's `TraceResult` (`SV_ConvertTrace`, which clears
+/// `globals->trace_flags` when there is a result to write); unlike `TraceHull` it does not copy the trace to the
+/// globals. An entity that is not a valid edict leaves everything untouched; a null vector is refused as for the
+/// other traces (C would read through it).
+unsafe extern "C" fn TraceModel(v1: *const f32, v2: *const f32, hullNumber: c_int, pent: *mut Edict, ptr: *mut CTrace) {
+    // SAFETY: vectors from the game.
+    let (start, end) = unsafe { (vec3(v1), vec3(v2)) };
+    typed(35, None, None, (), || {
+        if report::logging() {
+            // The spy's keys: `s`, `e` (the points), `hull`, `ent`; the result as `r.tr.*`.
+            report::fact("a.s", start.map_or_else(|| "null".into(), report::vec3));
+            report::fact("a.e", end.map_or_else(|| "null".into(), report::vec3));
+            report::fact("a.hull", hullNumber.to_string());
+            let _ = active::try_cx(|cx| report::fact("a.ent", edict_text(cx, pent)));
+        }
+        let Some(e) = entity(35, pent) else { return };
+        let (Some(start), Some(end)) = (start, end) else {
+            report::bad_arg(35, "a null vector");
+            return;
+        };
+        let simple_box = adapter::trace_flags() & 1 != 0;
+        let r = region::current();
+        let done = with_cx(35, None, |cx| {
+            let t = cx.trace_model(e, start, end, csrs_game::HullKind(hullNumber), simple_box)?;
+            let hit = t.hit.map_or(ptr::null_mut(), |h| r.ptr(usize::from(h.index())));
+            if report::logging() {
+                trace_facts(cx, &t, hit);
+            }
+            Some((t, hit))
+        });
+        let Some((t, hit)) = done else { return };
+        if ptr.is_null() {
+            return;
+        }
+        // SAFETY: the game's `TraceResult`.
+        unsafe {
+            ptr.write_unaligned(CTrace {
+                fAllSolid: c_int::from(t.all_solid),
+                fStartSolid: c_int::from(t.start_solid),
+                fInOpen: c_int::from(t.in_open),
+                fInWater: c_int::from(t.in_water),
+                flFraction: t.fraction,
+                vecEndPos: t.end,
+                flPlaneDist: t.plane_dist,
+                vecPlaneNormal: t.plane_normal,
+                pHit: hit,
+                iHitgroup: t.hitgroup,
+            })
+        };
+        adapter::clear_trace_flags();
+    })
 }
 /// `pfnTraceTexture` (`sv_game.c:2219-2225`): NULL for an entity that is not a valid edict (`SV_IsValidEdict`), else
 /// `SV_TraceTexture`'s texture name, in the adapter's answer buffer ([`adapter::Adapter::texture_name`]).
+/// `pfnNumberOfEntities` (`sv_game.c:3837-3848`, S4-R R2): the entity slots in use ([`csrs_game::Query::number_of_entities`]).
+unsafe extern "C" fn NumberOfEntities() -> c_int {
+    typed_r(105, None, None, 0, |r| r.to_string(), || {
+        active::with_query!(105, 0, |cx| c_int::try_from(cx.number_of_entities()).unwrap_or(c_int::MAX))
+    })
+}
+
 unsafe extern "C" fn TraceTexture(pTextureEntity: *mut Edict, v1: *const f32, v2: *const f32) -> *const c_char {
     // SAFETY: vectors from the game (null is refused by `vec3`).
     let (a, b) = unsafe { (vec3(v1), vec3(v2)) };
@@ -3031,7 +3087,7 @@ table! {
     93 pfnTime = Time, 94 pfnCrosshairAngle, 95 pfnLoadFileForMe = LoadFileForMe, 96 pfnFreeFile = FreeFile,
     97 pfnEndSection, 98 pfnCompareFileTime, 99 pfnGetGameDir = GetGameDir, 100 pfnCvar_RegisterVariable,
     101 pfnFadeClientVolume, 102 pfnSetClientMaxspeed = SetClientMaxspeed, 103 pfnCreateFakeClient = CreateFakeClient, 104 pfnRunPlayerMove = RunPlayerMove,
-    105 pfnNumberOfEntities, 106 pfnGetInfoKeyBuffer = GetInfoKeyBuffer, 107 pfnInfoKeyValue = InfoKeyValue,
+    105 pfnNumberOfEntities = NumberOfEntities, 106 pfnGetInfoKeyBuffer = GetInfoKeyBuffer, 107 pfnInfoKeyValue = InfoKeyValue,
     108 pfnSetKeyValue = SetKeyValue, 109 pfnSetClientKeyValue = SetClientKeyValue, 110 pfnIsMapValid = IsMapValid, 111 pfnStaticDecal = StaticDecal,
     112 pfnPrecacheGeneric = PrecacheGeneric, 113 pfnGetPlayerUserId = GetPlayerUserId, 114 pfnBuildSoundMsg,
     115 pfnIsDedicatedServer = IsDedicatedServer, 116 pfnCVarGetPointer = CVarGetPointer, 117 pfnGetPlayerWONId = GetPlayerWONId,
@@ -3051,7 +3107,7 @@ table! {
 }
 
 /// The slots whose entry is an out-parameter stub (reports and stops, or zero-fills), not an implementation.
-const OUT_PARAM_STUBS: [usize; 8] = [32, 35, 37, 38, 77, 85, 86, 139];
+const OUT_PARAM_STUBS: [usize; 7] = [32, 37, 38, 77, 85, 86, 139];
 
 /// Which slots have a trampoline, for the coverage table.
 pub(crate) fn implemented() -> [bool; SLOTS] {
@@ -3113,11 +3169,12 @@ mod tests {
         let (t, implemented) = build();
         // SAFETY: our own table.
         let t = unsafe { &*t.as_ptr() };
-        assert!(t.pfnTraceModel.is_some() && t.pfnEngineFprintf.is_some(), "stubs fill every unimplemented slot");
+        assert!(t.pfnTraceToss.is_some() && t.pfnEngineFprintf.is_some(), "stubs fill every unimplemented slot");
         assert!(super::implemented()[41], "ClientCommand is implemented (M3 playtest)");
         assert!(super::implemented()[45], "PointContents is implemented (M3: the C4 and grenades)");
-        assert!(implemented[67] && implemented[35], "the table marks every non-generic entry");
-        assert!(!super::implemented()[35], "an out-parameter stub is not an implementation");
+        assert!(implemented[67] && implemented[32], "the table marks every non-generic entry");
+        assert!(!super::implemented()[32], "an out-parameter stub is not an implementation");
+        assert!(super::implemented()[35] && super::implemented()[105], "TraceModel and NumberOfEntities are implemented (S4-R R2)");
         assert!(super::implemented()[34], "TraceHull is implemented (M3: the knife, second playtest)");
         assert!(super::implemented()[31], "TraceLine is implemented (task 6c)");
         assert_eq!(LOG_NAMES[1], "eng.PrecacheSound");
@@ -3130,18 +3187,18 @@ mod tests {
         let (t, _) = build();
         // SAFETY: our own table.
         let t = unsafe { &*t.as_ptr() };
-        let before = report::snapshot().unsupported[35];
+        let before = report::snapshot().unsupported[32];
         // The trace result as plain bytes (so its padding is initialized too), aligned for the C layout, all 0xFF.
         #[repr(C, align(8))]
         struct Buf([u8; core::mem::size_of::<CTrace>()]);
         let mut buf = Buf([0xFF; core::mem::size_of::<CTrace>()]);
         // SAFETY: the stub writes only the trace result, every byte of it, through this pointer.
-        unsafe { t.pfnTraceModel.unwrap()(ptr::null(), ptr::null(), 0, ptr::null_mut(), buf.0.as_mut_ptr().cast::<CTrace>()) };
+        unsafe { t.pfnTraceToss.unwrap()(ptr::null_mut(), ptr::null_mut(), buf.0.as_mut_ptr().cast::<CTrace>()) };
         assert!(buf.0.iter().all(|&b| b == 0), "out-parameters zero-filled");
         // SAFETY: the generic stub ignores its arguments.
         let r = unsafe { t.pfnGetEntityIllum.unwrap()(ptr::null_mut()) };
         assert_eq!(r, 0);
-        assert_eq!(report::snapshot().unsupported[35], before + 1);
+        assert_eq!(report::snapshot().unsupported[32], before + 1);
     }
 
     /// Run in a child process (`abort` cannot be caught): the parent test re-runs this binary with a filter and an

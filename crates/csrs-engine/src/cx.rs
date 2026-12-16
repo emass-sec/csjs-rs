@@ -72,6 +72,9 @@ macro_rules! query_impl {
             fn world(&self) -> EntityId {
                 self.e.id_of(0)
             }
+            fn number_of_entities(&self) -> usize {
+                self.e.slots().iter().filter(|s| !s.free).count()
+            }
             fn client_entity(&self, c: ClientId) -> Option<EntityId> {
                 self.e.entity_at(c.entity_index())
             }
@@ -416,6 +419,21 @@ impl<S: EntityStore> Context for Cx<'_, S> {
             None => return Some(TraceResult { fraction: 1.0, end: to, ..TraceResult::default() }),
         };
         Some(self.trace("TraceMonsterHull", r, to))
+    }
+
+    fn trace_model(&mut self, e: EntityId, from: Vec3, to: Vec3, hull: HullKind, simple_box: bool) -> Option<TraceResult> {
+        // `SV_IsValidEdict` first: a free slot or a stale handle leaves the result unwritten.
+        let i = self.e.resolve(e)?;
+        let flags = if simple_box { FTRACE_SIMPLEBOX } else { 0 };
+        let r = match self.e.world.as_ref() {
+            Some(w) => w.trace_model(&StoreView { engine: &*self.e }, from, to, hull.0, i as u32, flags),
+            None => return Some(TraceResult { fraction: 1.0, end: to, ..TraceResult::default() }),
+        };
+        match r {
+            Ok(Some(t)) => Some(self.trace("TraceModel", Ok(t), to)),
+            Ok(None) => None,
+            Err(err) => Some(self.trace("TraceModel", Err(err), to)),
+        }
     }
 
     fn trace_texture(&mut self, e: EntityId, from: Vec3, to: Vec3) -> Option<Vec<u8>> {
