@@ -32,7 +32,10 @@ clock-gate refusals, the origin and velocity after the packet, the life state, a
 | Browser rendering stalls and accumulated mouse input | Rendering stalls show up as long commands (above), and none came while moving. Accumulated mouse input shows up as **view jumps** (next row) | verified |
 | Lag-compensation rewind and restore | Players moved 248,816 and 257,796 times. Every one was put back, and none was left where the game put it. The restore check (R3) never fired | verified |
 
-### The view jumps
+The two symptoms are investigated separately below (D38): the turning speed-up is in the recording; the forward
+displacement is not.
+
+### Turning acceleration: the view jumps
 
 Single commands turn the view by 45 to 75 degrees in the middle of a smooth turn. A normal command turns it by 1 to 6
 degrees. The jump goes the same way as the turn, and the turn then carries on at its old rate, from the new direction
@@ -45,26 +48,42 @@ degrees. The jump goes the same way as the turn, and the turn then carries on at
 - The angles are the client's own. The server takes the angles from the command and cannot change them
   (`client.rs` `plan_move`, as `SV_ParseClientMove`, `sv_client.c:3341-3437`) [verified].
 
-**Likely cause [inferred]:** Chromium on Windows sometimes reports a false pointer-lock `movementX` of about half
-the window width. Other people have reported this (sources below). The browser client asks for pointer lock without
-`unadjustedMovement` (the Emscripten runtime's `requestPointerLock()`). That option uses raw input and is described
-as avoiding these jumps. A false delta of half the window, at the client's sensitivity, fits a turn of about 60 degrees.
-The cause is still a hypothesis: the recording has no browser-side timing, so the jumps cannot be matched to mouse
-events.
+**Cause: not established.** The angles come from the client, so the jump is made on the client side of the network:
+in the browser's mouse input, in the browser client's handling of it, or in how the two interact. Nothing yet tells
+these apart, and no cause is attributed (D38). Hypotheses, each with the comparison that would test it:
 
-**The forward teleport [open]:** no position jump was found. With the dead and observer camera filtered out, no packet
-moved faster than 320 units/s, and every start-of-packet jump over 8 units was a respawn. Three candidates remain,
-none confirmed:
-- a prediction correction on the client (not visible to the server);
-- a long client frame while moving (none in this session);
-- the view jump itself, felt as motion while running.
+| Hypothesis | Evidence for it | What would confirm or refute it |
+|---|---|---|
+| H1. The browser reports a false pointer-lock movement (a `movementX` of about half the window) | Reports by others of such values in Chromium and Firefox (sources below); half the window at the client's sensitivity fits about 60 degrees [inferred]; the client asks for pointer lock without `unadjustedMovement` | `browser-diag.js` logs a `movement spike` within a frame or two of each jump, on both servers; a browser without the issue shows no jumps |
+| H2. The browser client turns one frame's movement into too large a turn (mouse handling, filtering or accumulation in the Emscripten build) | None yet | Jumps with no matching `movement spike` (the browser's own values are normal, the client's angle is not) |
+| H3. Something in the session setup: two browsers on one machine, focus or pointer-lock changes | Both people played on one machine | Jumps at `pointer lock on/off` lines or focus changes; a one-browser session without jumps |
+| H4. The server | Refuted for the angles: the server copies them from the command [verified] | (not needed) |
+
+Same server, different browser (H1 against H2 and H3), and same browser, different server (the C reference: jumps
+should appear there too if the cause is client-side) are the comparisons that count. The recording here has no
+browser-side timing, so none of these can be checked from it.
+
+### Forward displacement
+
+**Not in the server's data [verified]:** with the dead and observer camera filtered out, no packet moved faster than
+320 units/s, and every start-of-packet jump over 8 units was a respawn. Candidates, none confirmed:
+- F1. A prediction correction on the client: the client drew itself somewhere the server then disagreed with. The
+  client shows it only on screen (`cl_showerror 1` with `developer 1`: "prediction error" or "player teleported",
+  `cl_pmove.c:210-222`, a notify line, not the console log), so it needs your eye or an offline replay of the
+  client's prediction from the capture (not built: the capture has the commands and the server's states, and the
+  movement port could replay them).
+- F2. A rendering stall while moving: the next frame draws all the motion at once. None in this session (long
+  commands came while standing); `browser-diag.js` logs `long frame` lines with exact times.
+- F3. The view jump itself, felt as a lurch while running (if F-marks coincide with T-marks and yaw jumps).
+A forward mark (F8, below) with no yaw jump, no long frame and no server-side position jump near it points to F1.
 
 ## Comparison sessions and diagnostic mode
 
 These tools were added to measure the client side, at almost no cost to play:
-- `e2e/s4r/browser-diag.js`: paste it into each browser's DevTools console. It only listens. It logs `[diag]` lines
-  for pointer-lock movement over a quarter of the window, rAF gaps over 40 ms, long tasks and pointer-lock changes.
-  `play-browser.sh` keeps them in the browser's console log.
+- `e2e/s4r/browser-diag.js`: paste it into each browser's DevTools console. It only listens and changes nothing in
+  the client or the page. It logs `[diag]` lines for pointer-lock movement over a quarter of the window, rAF gaps over
+  40 ms, long tasks and pointer-lock changes, and your marks with the browser's exact time: F8 at a forward jump,
+  F9 at a turning jump (D38). `play-browser.sh` keeps them in the browser's console log.
 - `scripts/play-pt2.sh` options:
   - `SERVER=c`: the original image, with the same zBot profile and settings, no hibernation and the game log on.
   - `UNLAG=0|1`: lag compensation off or on.
@@ -73,15 +92,18 @@ These tools were added to measure the client side, at almost no cost to play:
 - `verify_capture --movelog`: decodes a capture into the same move-log fields, plus server-to-client datagram
   times, for either server.
 - `movelog-report.py --browser <log>`: places each `[diag]` line on the server's clock. It matches each movement
-  spike to the nearest view jump within 1 s, and each long frame to the nearest long command.
+  spike to the nearest view jump within 1 s, and each long frame to the nearest long command. For each mark it lists,
+  apart, the yaw jumps, long commands and browser events from 3 s before to 0.5 s after it (checked on a synthetic
+  log: a turn mark 0.36 s after the session's known 62-degree jump at 228.2 s finds it).
 
 Checked: the C and Rust (`UNLAG=0`) comparison sessions were smoke-tested with a headless probe through the proxy.
 - C: 8 bots split 4 and 4, hits logged, the capture decoded.
 - Rust: the replay matched with 0 differing steps, and the live and replayed move logs were byte-identical.
 - The `--browser` matching was checked on a synthetic `[diag]` line placed at a known jump.
 
-The steps are in `docs/playtest-pt2.md`, "Movement anomaly: comparison sessions". If the spikes match the jumps,
-the fix belongs in the browser client: ask for `unadjustedMovement`, where supported. That client is outside this
+The steps are in `docs/playtest-pt2.md`, "Movement anomaly: comparison sessions". Only if the spikes match the jumps
+on both servers, and a browser without such spikes shows no jumps, would the cause be placed in the browser's input
+(H1); a fix (asking for `unadjustedMovement`, where supported) would then belong to the browser client, outside this
 repo's S4-R scope, and the decision is the owner's.
 
 ## Sources (read 2026-12-16)

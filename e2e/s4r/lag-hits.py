@@ -91,12 +91,46 @@ def main(runs):
                 groups[g] = groups.get(g, 0) + n
         rate = f'{hits / live:.2f}' if live else '-'
         print(f'== {server:4} rtt {rtt:3} ms sv_unlag {unlag}: runs {len(rs)}, shots at the live victim {live}, hits {hits} (rate {rate}), '
-              f'while moving {sum(st["moving"] for _, st in rs)}, kills {sum(st["kills"] for _, st in rs)}, hitgroups {dict(sorted(groups.items()))}')
+              f'while moving {sum(st["moving"] for _, st in rs)}, kills {sum(st["kills"] for _, st in rs)}, hitgroups {dict(sorted(groups.items()))}, '
+              f'health taken {sum(sum(st["taken"]) for _, st in rs)}')
         for name, st in rs:
             lc = f', rewind moved/back/left/inexact {st["lc"]}, server-measured latency ms per client {st["lat"]}' if st['lc'] else ''
             print(f'   {name}: shots {st["shots"]} (live {st["live"]}), hits {st["hits"]}, health taken {st["taken"]}{lc}')
 
 
+def diff_ci(h1, n1, h2, n2):
+    """The difference of two hit rates and its 95% interval (normal approximation; rough for small counts or rates
+    near 0 or 1, so read it as a guide, not a test)."""
+    p1, p2 = h1 / n1, h2 / n2
+    se = (p1 * (1 - p1) / n1 + p2 * (1 - p2) / n2) ** 0.5
+    return p1 - p2, 1.96 * se
+
+
+def summary(runs):
+    """Per round trip: C against Rust with the rewind on and off, and the rewind's effect (on minus off) per server."""
+    pooled = {}
+    for run in runs:
+        key, st = run_stats(run)
+        h, n = pooled.get(key, (0, 0))
+        pooled[key] = (h + st['hits'], n + st['live'])
+    print('\n== summary: hit rate (hits/shots at the live victim); differences with a rough 95% interval')
+    for rtt in sorted({k[1] for k in pooled}):
+        cells = []
+        for unlag in (1, 0):
+            c, r = pooled.get(('C', rtt, unlag)), pooled.get(('Rust', rtt, unlag))
+            if c and r and c[1] and r[1]:
+                d, e = diff_ci(c[0], c[1], r[0], r[1])
+                cells.append(f'sv_unlag {unlag}: C {c[0]}/{c[1]} Rust {r[0]}/{r[1]}, C-Rust {d:+.2f} +-{e:.2f}')
+        for server in ('C', 'Rust'):
+            on, off = pooled.get((server, rtt, 1)), pooled.get((server, rtt, 0))
+            if on and off and on[1] and off[1]:
+                d, e = diff_ci(on[0], on[1], off[0], off[1])
+                cells.append(f'{server} rewind effect {d:+.2f} +-{e:.2f}')
+        print(f'rtt {rtt:3} ms: ' + '; '.join(cells))
+
+
 if __name__ == '__main__':
     assert [hitgroup(x) for x in (8, 10, 11, 13, 14, 43)] == ['leg', 'chest/arm', 'chest/arm', 'stomach', 'stomach', 'head']
+    assert abs(diff_ci(9, 10, 1, 10)[0] - 0.8) < 1e-9
     main(sys.argv[1:])
+    summary(sys.argv[1:])
