@@ -166,6 +166,9 @@ pub struct MoveDiag {
     pub rewound: u32,
     pub restored: u32,
     pub left: u32,
+    /// Players put back whose origin, absmin or absmax then differs, in any bit, from before the rewind (R3: exact
+    /// restoration; must stay 0).
+    pub mismatch: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -317,6 +320,8 @@ pub struct Engine<S: EntityStore> {
     /// Counters the move log reads: commands run, refused by the clock gate, and the rewind's players moved, put
     /// back and left where the game put them. Always counted (plain integers); read only by the log.
     pub(crate) move_diag: MoveDiag,
+    /// Fault injection for the restoration check's negative control ([`Engine::inject_unlag_restore_fault`]).
+    pub(crate) unlag_restore_fault: bool,
     pub(crate) clients: Vec<Client>,
     pub(crate) world_errors: Vec<String>,
     pub(crate) force_retouch: f32,
@@ -488,6 +493,7 @@ impl<S: EntityStore> Engine<S> {
             unlag: unlag::Unlag::default(),
             move_log: None,
             move_diag: MoveDiag::default(),
+            unlag_restore_fault: false,
             clients,
             world_errors: Vec::new(),
             force_retouch: 0.0,
@@ -1605,6 +1611,12 @@ impl<S: EntityStore> Engine<S> {
         self.move_log = on.then(Vec::new);
     }
 
+    /// Test hook (R3 negative control): every rewound player is put back 1/8 unit off along x, which the move log's
+    /// restoration check must report. Never set outside tests.
+    pub fn inject_unlag_restore_fault(&mut self) {
+        self.unlag_restore_fault = true;
+    }
+
     /// The move log's lines since the last call.
     pub fn take_move_log(&mut self) -> Vec<String> {
         self.move_log.as_mut().map(std::mem::take).unwrap_or_default()
@@ -1614,7 +1626,7 @@ impl<S: EntityStore> Engine<S> {
     /// new commands (each new command's `msec`, pitch and yaw, oldest first), how many runs the plan made (backups
     /// replayed included), how many ran and how many the clock gate refused, the origin before and after, the
     /// velocity after, the newest command's movement and buttons, the player's `deadflag` and observer mode
-    /// (`iuser1`), and the rewind's counters.
+    /// (`iuser1`), the rewind's counters, and the client's latency as the server measures it (`cl->latency`).
     #[allow(clippy::too_many_arguments)]
     fn log_move(&mut self, ci: usize, i: usize, mv: &client::ClientMove, plan: &client::MovePlan, net_drop: i32, seq: u32, o0: Vec3) {
         let new = &mv.cmds[mv.cmds.len() - usize::from(mv.numcmds)..];
@@ -1629,9 +1641,9 @@ impl<S: EntityStore> Engine<S> {
         let last = new.last().copied().unwrap_or_default();
         let d = self.move_diag;
         let line = format!(
-            "{{\"t\":{:.4},\"sv\":{:.4},\"c\":{ci},\"seq\":{seq},\"drop\":{net_drop},\"nb\":{},\"nc\":{},\"ms\":[{}],\"ang\":[{}],\"runs\":{},\"ran\":{},\"refused\":{},\"o0\":[{:.2},{:.2},{:.2}],\"o1\":[{:.2},{:.2},{:.2}],\"v1\":[{:.1},{:.1},{:.1}],\"fm\":{},\"sm\":{},\"b\":{},\"dead\":{dead},\"obs\":{obs},\"lc\":[{},{},{}]}}",
+            "{{\"t\":{:.4},\"sv\":{:.4},\"c\":{ci},\"seq\":{seq},\"drop\":{net_drop},\"nb\":{},\"nc\":{},\"ms\":[{}],\"ang\":[{}],\"runs\":{},\"ran\":{},\"refused\":{},\"o0\":[{:.2},{:.2},{:.2}],\"o1\":[{:.2},{:.2},{:.2}],\"v1\":[{:.1},{:.1},{:.1}],\"fm\":{},\"sm\":{},\"b\":{},\"dead\":{dead},\"obs\":{obs},\"lc\":[{},{},{},{}],\"lat\":{:.4}}}",
             self.realtime, self.time, mv.numbackup, mv.numcmds, ms.join(","), ang.join(","), plan.runs.len(), d.ran, d.refused,
-            o0[0], o0[1], o0[2], o1[0], o1[1], o1[2], v1[0], v1[1], v1[2], last.forwardmove, last.sidemove, last.buttons, d.rewound, d.restored, d.left
+            o0[0], o0[1], o0[2], o1[0], o1[1], o1[2], v1[0], v1[1], v1[2], last.forwardmove, last.sidemove, last.buttons, d.rewound, d.restored, d.left, d.mismatch, self.clients[ci].net.latency
         );
         if let Some(log) = self.move_log.as_mut() {
             log.push(line);

@@ -45,6 +45,10 @@ fn vec_eq(a: Vec3, b: Vec3) -> bool {
     a[0] == b[0] && a[1] == b[1] && a[2] == b[2]
 }
 
+fn same_bits(a: Vec3, b: Vec3) -> bool {
+    (0..3).all(|k| a[k].to_bits() == b[k].to_bits())
+}
+
 /// `SV_UnlagCheckTeleport` (`sv_pmove.c:670-678`).
 fn teleported(old: Vec3, new: Vec3) -> bool {
     (0..3).any(|k| (old[k] - new[k]).abs() > 64.0)
@@ -302,9 +306,15 @@ where
             e.move_diag.rewound += 1;
         }
         if let Some(o) = put_back(l, e.rec(k + 1).origin()) {
+            let (want, mins, maxs) = (l.oldpos, l.mins, l.maxs);
+            let o = if e.unlag_restore_fault { [o[0] + 0.125, o[1], o[2]] } else { o };
             e.rec_mut(k + 1).set_origin(o);
             e.link_no_touch(k + 1);
             e.move_diag.restored += 1;
+            let r = e.rec(k + 1);
+            if !same_bits(r.origin(), want) || !same_bits(r.absmin(), mins) || !same_bits(r.absmax(), maxs) {
+                e.move_diag.mismatch += 1;
+            }
         } else if l.active && l.moving {
             // The game moved the rewound player during the command: it stays where the game put it (as in C).
             e.move_diag.left += 1;

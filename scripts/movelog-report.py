@@ -144,7 +144,7 @@ def main():
             continue
         lc = [r["lc"] for r in rows]
         left = [(r["t"], r["lc"][2]) for r in rows if r["lc"][2]]
-        print(f"- rewind: players moved {sum(x[0] for x in lc)}, put back {sum(x[1] for x in lc)}, left where the game put them {sum(x[2] for x in lc)}"
+        print(f"- rewind: players moved {sum(x[0] for x in lc)}, put back {sum(x[1] for x in lc)}, left where the game put them {sum(x[2] for x in lc)}, put back not bit-exact {sum(x[3] for x in lc if len(x) > 3)}"
               + ("; at " + ", ".join(f"{t:.1f}" for t, _ in left[:20]) if left else ""))
     report_s2c(s2c)
     if browsers:

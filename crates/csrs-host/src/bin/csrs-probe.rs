@@ -4,7 +4,7 @@
 //!
 //! Usage: `csrs-probe --connect host:port --delta <delta.lst> [--seconds 20] [--out run.jsonl] [--name probe]
 //! [--walk] [--root <game-data root>] [--cmd <text>]... [--cmd-at <s>:<text>]... [--attack <s0>:<s1>]...
-//! [--aim body|head[:<s0>]...] [--face <degrees>[:<s0>]...]`
+//! [--aim body|head[:<s0>]...] [--face <degrees>[:<s0>]...] [--interp <ms>] [--strafe]`
 //!
 //! Writes one JSON line per server message (`seq`, `frag`, `name`, `debug`), then a summary line. With `--walk`
 //! the probe walks once it is in the game: forward, then turning, then backward, then standing, in 2-second steps.
@@ -19,6 +19,14 @@
 //! is 20 units up on a standing player). `--aim head:120` switches to that target height from that second on.
 //! `--face 90:20` (S4 6e; instead of `--walk` and `--aim`) stands level and faces the nearest other player turned by
 //! that many degrees (counter-clockwise seen from above; 0 faces it, 180 turns its back) from that second on.
+//! `--interp 100` (S4-R R3) makes `--aim` interpolation-aware, as the real client draws other players: each packet's
+//! entity origins are kept with the packet's server time (`svc_time`); the client clock runs on from the newest packet
+//! (held between the two newest packet times, as `cl.time` is) and the target is aimed at where it was `<ms>` before
+//! that clock, interpolated between the two packets around that time. Every command also carries `lerp_msec <ms>`,
+//! which the server's rewind reads. Without it the probe aims at the newest origin read and sends `lerp_msec 0`.
+//! `--strafe` (S4-R R3; with `--face`) moves sideways while it faces: right at full speed for a second, left for a
+//! second, then stands for a second, over and over (seconds since it was in the game), so facing the shooter it
+//! crosses the shooter's line of sight.
 //! Without `--walk` or `--aim` the probe stands and keeps the view the server last set (`svc_setangle`), firing
 //! during the `--attack` windows.
 
@@ -35,6 +43,8 @@ use csrs_ws::parse::{Event, Parser, Side};
 const IN_FORWARD: u16 = 1 << 3;
 const IN_BACK: u16 = 1 << 4;
 const IN_ATTACK: u16 = 1 << 0;
+const IN_MOVELEFT: u16 = 1 << 9;
+const IN_MOVERIGHT: u16 = 1 << 10;
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -49,6 +59,8 @@ fn main() {
     let mut face: Vec<(f64, f32)> = Vec::new();
     // The view angles of the last `--face`/`--aim` command (kept when no target can be read).
     let mut last_view = [0.0f32; 3];
+    let mut interp_ms: i16 = 0;
+    let mut strafe = false;
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| die(&format!("{a} needs a value")));
         match a.as_str() {
@@ -74,6 +86,8 @@ fn main() {
                 let (deg, from) = v.split_once(':').map_or((v.as_str(), "0"), |(d, t)| (d, t));
                 face.push((from.parse().unwrap_or_else(|_| die("bad --face time")), deg.parse().unwrap_or_else(|_| die("bad --face degrees"))));
             }
+            "--strafe" => strafe = true,
+            "--interp" => interp_ms = val().parse().unwrap_or_else(|_| die("bad --interp")),
             "--cmd" => cmds.push(val()),
             "--cmd-at" => {
                 let v = val();
@@ -139,6 +153,9 @@ fn main() {
     let mut closed = false;
     let mut last_origin: Option<[f32; 3]> = None;
     let mut path = 0.0f32;
+    // `--interp`: (server time, players' origins) per packet read, oldest first; where the log was scanned to.
+    let mut history: History = Default::default();
+    let (mut scanned, mut newest_at) = (0usize, Instant::now());
     while start.elapsed().as_secs_f64() < seconds && !closed {
         let mut events = Vec::new();
         loop {
@@ -169,6 +186,20 @@ fn main() {
                 Event::Error(e) => die(&format!("frame error: {e}")),
                 _ => {}
             }
+        }
+        if interp_ms > 0 {
+            if let Some(t) = p.log[scanned..].iter().rev().find_map(|r| match r.msg {
+                csrs_msg::svc::Svc::Time(t) => Some(f64::from(t)),
+                _ => None,
+            }) {
+                let players = p.entities().into_iter().filter(|e| (1..=32).contains(&e.number)).map(|e| (e.number, e.origin)).collect();
+                history.push_back((t, players));
+                newest_at = Instant::now();
+                while history.len() > 64 {
+                    history.pop_front();
+                }
+            }
+            scanned = p.log.len();
         }
         let now = start.elapsed().as_secs_f64();
         // The client machine's resend timer (`CL_CheckForResend`): 2 s during the bandwidth test, else 6 s.
@@ -235,15 +266,22 @@ fn main() {
                 // No target this tick (the clientdata or the entity list not read yet, as around a respawn's full
                 // update): keep the last view, as a real client does; snapping to yaw 0 here made the victim's gait
                 // after a respawn depend on that timing (s4-results 6e-10).
-                let viewangles = aim_at(&p, 0.0).map_or(last_view, |a| [0.0, a[1] + turn, 0.0]);
+                let viewangles = aim_at(&p, 0.0, None).map_or(last_view, |a| [0.0, a[1] + turn, 0.0]);
                 last_view = viewangles;
-                p.set_command(Command { msec: (dt * 1000.0).round().clamp(1.0, 255.0) as u8, viewangles, buttons: if firing { IN_ATTACK } else { 0 }, ..Command::default() });
+                let (sidemove, side) = match (strafe, ((now - t0) as u32) % 3) {
+                    (true, 0) => (250.0, IN_MOVERIGHT),
+                    (true, 1) => (-250.0, IN_MOVELEFT),
+                    _ => (0.0, 0),
+                };
+                let buttons = side | if firing { IN_ATTACK } else { 0 };
+                p.set_command(Command { msec: (dt * 1000.0).round().clamp(1.0, 255.0) as u8, viewangles, sidemove, buttons, ..Command::default() });
             } else if let (false, Some(t0)) = (aim.is_empty(), active_at) {
                 let firing = attack.iter().any(|&(a, b)| (a..b).contains(&(now - t0)));
                 let dz = aim.iter().rev().find(|(from, _)| now - t0 >= *from).map_or(aim[0].1, |a| a.1);
-                let viewangles = aim_at(&p, dz).unwrap_or(last_view);
+                let seen = (interp_ms > 0).then(|| (&history, newest_at.elapsed().as_secs_f64(), f64::from(interp_ms) / 1000.0));
+                let viewangles = aim_at(&p, dz, seen).unwrap_or(last_view);
                 last_view = viewangles;
-                p.set_command(Command { msec: (dt * 1000.0).round().clamp(1.0, 255.0) as u8, viewangles, buttons: if firing { IN_ATTACK } else { 0 }, ..Command::default() });
+                p.set_command(Command { msec: (dt * 1000.0).round().clamp(1.0, 255.0) as u8, viewangles, buttons: if firing { IN_ATTACK } else { 0 }, lerp_msec: interp_ms, ..Command::default() });
             } else {
                 // Standing: the view the server last set (`svc_setangle`, as the client's `CL_ParseSetAngle` does), with
                 // the attack windows.
@@ -295,9 +333,32 @@ fn main() {
     }
 }
 
+/// `--interp`: (server time, players' numbers and origins) per packet read, oldest first.
+type History = std::collections::VecDeque<(f64, Vec<(i32, [f32; 3])>)>;
+/// (packets kept, seconds since the newest arrived, interpolation time): see `--interp`.
+type Seen<'a> = (&'a History, f64, f64);
+
+/// Where player `n` is drawn with interpolation: the client clock is the newest packet's time plus the time since it
+/// arrived, held between the two newest packet times; the target is where it was `interp` before that, interpolated
+/// between the packets around it (the oldest kept if none is older).
+fn drawn(n: i32, (h, since, interp): Seen) -> Option<[f32; 3]> {
+    let newest = h.back()?.0;
+    let oldest_clock = if h.len() > 1 { h[h.len() - 2].0 } else { newest };
+    let t = (newest + since).clamp(oldest_clock, newest) - interp;
+    let at = |k: usize| h[k].1.iter().find(|(m, _)| *m == n).map(|(_, o)| *o);
+    let after = h.iter().position(|(pt, _)| *pt >= t).unwrap_or(h.len() - 1);
+    if after == 0 {
+        return at(0);
+    }
+    let (t0, t1) = (h[after - 1].0, h[after].0);
+    let (a, b) = (at(after - 1)?, at(after)?);
+    let f = if t1 > t0 { ((t - t0) / (t1 - t0)).clamp(0.0, 1.0) as f32 } else { 1.0 };
+    Some([a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1]), a[2] + f * (b[2] - a[2])])
+}
+
 /// The view angles from the probe's eye to `dz` units above the nearest other player's origin (`--aim`), as the
-/// engine reads them (pitch positive down).
-fn aim_at(p: &Probe, dz: f32) -> Option<[f32; 3]> {
+/// engine reads them (pitch positive down); with `seen`, at that player's interpolated origin (`--interp`).
+fn aim_at(p: &Probe, dz: f32, seen: Option<Seen>) -> Option<[f32; 3]> {
     let me = p.player_number()?;
     let (o, v) = (p.clientdata_origin()?, p.clientdata_view_ofs()?);
     let eye = [o[0] + v[0], o[1] + v[1], o[2] + v[2]];
@@ -306,7 +367,11 @@ fn aim_at(p: &Probe, dz: f32) -> Option<[f32; 3]> {
         .into_iter()
         .filter(|e| (1..=32).contains(&e.number) && e.number != me && e.modelindex != 0)
         .min_by(|a, b| dist2(a.origin, eye).total_cmp(&dist2(b.origin, eye)))?;
-    let (dx, dy, dz) = (target.origin[0] - eye[0], target.origin[1] - eye[1], target.origin[2] + dz - eye[2]);
+    let origin = match seen {
+        Some(s) => drawn(target.number, s)?,
+        None => target.origin,
+    };
+    let (dx, dy, dz) = (origin[0] - eye[0], origin[1] - eye[1], origin[2] + dz - eye[2]);
     Some([-dz.atan2((dx * dx + dy * dy).sqrt()).to_degrees(), dy.atan2(dx).to_degrees(), 0.0])
 }
 
@@ -325,4 +390,21 @@ fn dist2(a: [f32; 3], b: [f32; 3]) -> f32 {
 fn die(msg: &str) -> ! {
     eprintln!("csrs-probe: {msg}");
     std::process::exit(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drawn_interpolates_interp_behind_the_client_clock() {
+        let h: std::collections::VecDeque<_> = [(1.0, vec![(2, [0.0, 0.0, 0.0])]), (1.1, vec![(2, [10.0, 0.0, 0.0])]), (1.2, vec![(2, [20.0, 0.0, 0.0])])].into();
+        // The clock held at the newest packet (1.2), 0.15 behind: halfway between the first two packets.
+        assert_eq!(drawn(2, (&h, 0.5, 0.15)), Some([5.0, 0.0, 0.0]));
+        // A clock below the second newest packet is held there (1.1): 0.05 behind it, halfway again.
+        assert_eq!(drawn(2, (&h, -0.5, 0.05)), Some([5.0, 0.0, 0.0]));
+        // Older than every packet: the oldest.
+        assert_eq!(drawn(2, (&h, 0.0, 1.0)), Some([0.0, 0.0, 0.0]));
+        assert_eq!(drawn(3, (&h, 0.0, 0.1)), None);
+    }
 }

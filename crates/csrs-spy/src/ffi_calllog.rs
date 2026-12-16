@@ -363,6 +363,25 @@ unsafe fn ent_state(e: *const Edict) -> String {
     o.obj()
 }
 
+/// S4-R R8: a player's view and animation state (the fields the respawn trace compares), at the think and command
+/// calls and when its client's frame is built.
+unsafe fn anim_state(e: *const Edict) -> String {
+    let Some(ed) = e.as_ref() else { return "null".into() };
+    let v = &ed.v;
+    let mut o = J::default();
+    o.v3("org", Some(v.origin))
+        .v3("ang", Some(v.angles))
+        .v3("vang", Some(v.v_angle))
+        .i("fix", v.fixangle)
+        .i("seq", v.sequence)
+        .i("gait", v.gaitsequence)
+        .f("frame", v.frame)
+        .i("bl0", v.blending[0])
+        .f("hp", v.health)
+        .i("dead", v.deadflag);
+    o.obj()
+}
+
 unsafe fn trace(j: &mut J, t: *const TraceResult) {
     let Some(t) = t.as_ref() else {
         j.raw("tr", "null");
@@ -835,8 +854,8 @@ unsafe extern "C" fn d_server_deactivate() {
     exit(&J::default());
     end_of_session();
 }
-dll!(d_player_pre_think, 23, (e: E), |j| { j.raw("e", &eref(e)); }, |r, rv| {});
-dll!(d_player_post_think, 24, (e: E), |j| { j.raw("e", &eref(e)); }, |r, rv| {});
+dll!(d_player_pre_think, 23, (e: E), |j| { j.raw("e", &eref(e)).raw("an", &anim_state(e)); }, |r, rv| {});
+dll!(d_player_post_think, 24, (e: E), |j| { j.raw("e", &eref(e)); }, |r, rv| { r.raw("an", &anim_state(e)); });
 dll!(d_parms_new_level, 26, (), |j| {}, |r, rv| {});
 dll!(d_parms_change_level, 27, (), |j| {}, |r, rv| {});
 dll!(d_get_game_description, 28, () -> S, |j| {}, |r, rv| { r.s("r", cstr(rv)); });
@@ -862,7 +881,7 @@ dll!(d_pm_init, 35, (pm: *mut u8), |j| {}, |r, rv| {
 });
 dll!(d_pm_find_texture_type, 36, (name: *mut c_char) -> c_char, |j| { j.s("name", cstr(name)); }, |r, rv| { r.i("r", rv as u8); });
 dll!(d_setup_visibility, 37, (view: E, client: E, pvs: *mut *mut u8, pas: *mut *mut u8), |j| { j.raw("view", &eref(view)).raw("client", &eref(client)); }, |r, rv| {});
-dll!(d_update_client_data, 38, (e: CE, sw: c_int, cd: *mut u8), |j| { j.raw("e", &eref(e)).i("sendweapons", sw); }, |r, rv| {});
+dll!(d_update_client_data, 38, (e: CE, sw: c_int, cd: *mut u8), |j| { j.raw("e", &eref(e)).i("sendweapons", sw).raw("an", &anim_state(e)); }, |r, rv| {});
 dll!(d_add_to_full_pack, 39, (st: *mut u8, index: c_int, ent: E, host: E, hostflags: c_int, player: c_int, pset: *mut u8) -> c_int, |j| {
     j.i("index", index).raw("ent", &eref(ent)).raw("host", &eref(host)).i("hostflags", hostflags).i("player", player);
 }, |r, rv| { r.i("r", rv); });
@@ -876,7 +895,7 @@ dll!(d_create_baseline, 40, (player: c_int, index: c_int, base: *mut u8, ent: E,
 dll!(d_register_encoders, 41, (), |j| {}, |r, rv| {});
 dll!(d_get_weapon_data, 42, (e: E, wd: *mut u8) -> c_int, |j| { j.raw("e", &eref(e)); }, |r, rv| { r.i("r", rv); });
 dll!(d_cmd_start, 43, (e: CE, cmd: *const u8, seed: c_uint), |j| {
-    j.raw("e", &eref(e)).i("seed", seed);
+    j.raw("e", &eref(e)).i("seed", seed).raw("an", &anim_state(e));
     if !cmd.is_null() {
         j.hex("cmd", bytes(cmd, USERCMD_SIZE));
     }

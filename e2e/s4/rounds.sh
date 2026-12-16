@@ -29,7 +29,7 @@ ENGINE="$(realpath "${ENGINE:-$ROOT/target/refs/engine-sse2/xash}")"
 docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/src/target/.cargo-home \
   -e CARGO_NET_OFFLINE=true -v "$ROOT:/src" -w /src csrs-rust-i686 \
   cargo build -q --release -p csrs-host --bin csrs-server --target i686-unknown-linux-gnu
-"$ROOT/scripts/cargo.sh" build -q --release -p csrs-host --bin csrs-probe -p csrs-capture
+"$ROOT/scripts/cargo.sh" build -q --release -p csrs-host -p csrs-capture --bin csrs-probe --bin csrs-capture
 SERVER_BIN="$ROOT/target/i686-unknown-linux-gnu/release/csrs-server"
 PROBE="$ROOT/target/release/csrs-probe"
 mkdir -p "$OUT"
