@@ -14,12 +14,16 @@
 # same flag is inferred to work, not tested here), else google-chrome, chromium or chromium-browser. The profile is
 # its own (Windows: %LOCALAPPDATA%\csrs-play-browser; Linux: ~/.cache/csrs-play-browser), so it runs beside your
 # usual browser and keeps its IndexedDB game-file cache between sessions. Nothing in the client changes.
-# Usage: scripts/play-browser.sh [save] [url]     (default url http://localhost:8080/play)
+# More players on this machine: PLAY_PROFILE=<name> gives a profile of its own (csrs-play-browser-<name>), so a second
+# browser process with its own game-file cache and its own console log (browser-<name>-<time>.log). One terminal each.
+# Usage: [PLAY_PROFILE=p2] scripts/play-browser.sh [save] [url]     (default url http://localhost:8080/play)
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/private/play-logs"; mkdir -p "$OUT"
 SAVE=""; [ "${1:-}" = save ] && { SAVE=1; shift; }
 URL="${1:-http://localhost:8080/play}"
+SUFFIX="${PLAY_PROFILE:+-$PLAY_PROFILE}"
+case "$SUFFIX" in *[!A-Za-z0-9-]*) echo "PLAY_PROFILE: letters, digits and - only" >&2; exit 2 ;; esac
 EDGE="/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
 
 if [ -n "${BROWSER:-}" ]; then EXE="$BROWSER"
@@ -32,14 +36,14 @@ case "$EXE" in
   /mnt/[a-z]/*)  # a Windows browser: a Windows profile path for it, the same folder through /mnt for the copies
     LOCAL="$(cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r')"
     [ -n "$LOCAL" ] || { echo "could not read %LOCALAPPDATA% through cmd.exe" >&2; exit 1; }
-    PROFILE_ARG="$LOCAL\\csrs-play-browser"; PROFILE="$(wslpath -u "$PROFILE_ARG")" ;;
-  *) PROFILE="${XDG_CACHE_HOME:-$HOME/.cache}/csrs-play-browser"; PROFILE_ARG="$PROFILE" ;;
+    PROFILE_ARG="$LOCAL\\csrs-play-browser$SUFFIX"; PROFILE="$(wslpath -u "$PROFILE_ARG")" ;;
+  *) PROFILE="${XDG_CACHE_HOME:-$HOME/.cache}/csrs-play-browser$SUFFIX"; PROFILE_ARG="$PROFILE" ;;
 esac
 LOG="$PROFILE/chrome_debug.log"
 
 keep() {  # copy the profile's log under a name from its last change, once per content
   [ -s "$LOG" ] || return 0
-  dest="$OUT/browser-$(date -r "$LOG" +%Y%m%d-%H%M%S).log"
+  dest="$OUT/browser$SUFFIX-$(date -r "$LOG" +%Y%m%d-%H%M%S).log"
   if [ -e "$dest" ] && cmp -s "$LOG" "$dest"; then return 0; fi
   cp "$LOG" "$dest" && echo "browser console kept: ${dest#"$ROOT"/} ($(grep -c 'CONSOLE' "$dest" || true) console lines)"
 }

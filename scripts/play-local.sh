@@ -36,7 +36,12 @@
 # with bot_enable 1, the bot data and the pinned meshes; configs/README.md), and ASSET_OBJECTS (local) a second staged
 # tree whose objects the asset server serves when STAGE lacks them: STAGE=csrs-a0-stage-zbot (the profile manifest,
 # with the chatter) and ASSET_OBJECTS=csrs-a0-stage. Add bots during the session with scripts/play-console.sh
-# "bot_join_after_player 0", then "bot_add_t" or "bot_add_ct".
+# "bot_join_after_player 0", then "bot_add_t" or "bot_add_ct". scripts/play-pt2.sh sets all of this for a bot session.
+# PLAY_MAXPLAYERS (rust): the server's player slots (default 4); bots and people share them.
+# The host memory safeguard (e2e/lib/guard.sh, docs/headless-browser-memory.md): the session does not start when the
+# Windows host has less than HOST_START_MB (8000) MB of free commit, and the server is stopped when it falls under
+# HOST_FLOOR_MB (3000) or the VM's under WATCH_FLOOR_MB (2000). The host sampler runs for PLAY_MAX_S seconds (default
+# 14400, four hours); after that the watchdog fails closed and stops the server.
 set -euo pipefail
 MODE="${1:?usage: scripts/play-local.sh <zip|local|r2> [map]}"; MAP="${2:-de_dust2}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -80,16 +85,24 @@ mkdir -p "$RUN_DIR"
   if [ "$MODE" = local ]; then echo "staged manifest: $(tr -d '\n ' < "$STAGE/m/latest.json" 2>/dev/null || true)"; fi
   if [ "$SERVER" = rust ]; then echo "server binary built $(stat -c '%y' "$LIB_SERVER")"; fi
   if [ -n "${PLAY_GAME_DIR:-}" ]; then echo "profile folder $(basename "$PLAY_GAME_DIR")"; fi
+  if [ -n "${PLAY_CVARS:-}" ]; then echo "settings: ${PLAY_CVARS}; player slots ${PLAY_MAXPLAYERS:-4}"; fi
   if [ -n "${ASSET_OBJECTS:-}" ]; then echo "shared objects from $(basename "$ASSET_OBJECTS")"; fi
 } > "$RUN_DIR/run.txt"
 ln -sfn "$RUN_DIR" "$ROOT/private/play-logs/latest"
 : > "$RUN_DIR/console.txt"
 echo "diagnostics: ${RUN_DIR#"$ROOT"/}"
+# The memory safeguard, before anything starts (it exits here below HOST_START_MB).
+OUT="$RUN_DIR"
+# shellcheck source=../e2e/lib/guard.sh
+. "$ROOT/e2e/lib/guard.sh"
+guard_host_start "${PLAY_MAX_S:-14400}"
+echo "host free commit at start: ${h:-not measured} MB (start needs $HOST_START_MB; the server stops under $HOST_FLOOR_MB)"
 
 PIDS=()
 LOGGER=""
 cleanup() {
   trap - EXIT INT TERM
+  guard_stop_samplers
   docker stop -t 2 csrs-play-server >/dev/null 2>&1 || true
   # The log stream ends with the container; then the exit state, before the container goes.
   [ -n "$LOGGER" ] && { wait "$LOGGER" 2>/dev/null || true; }
@@ -106,12 +119,13 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 if [ "$SERVER" = rust ]; then
-  PLAY_ARGS="--root /data --map $MAP --maxplayers 4 --max-edicts 2048 --game library --library /lib/cs_server.so \
+  PLAY_ARGS="--root /data --map $MAP --maxplayers ${PLAY_MAXPLAYERS:-4} --max-edicts 2048 --game library --library /lib/cs_server.so \
     --fs-stdio /lib/libcsrs_fs_stdio.so --cvar mp_logdetail=3 ${PLAY_CVARS:-}"
   GAME_DIR_MOUNT=()
   if [ -n "${PLAY_GAME_DIR:-}" ]; then
     GAME_DIR_MOUNT=(--mount "type=bind,src=$(realpath "$PLAY_GAME_DIR"),dst=/game,readonly")
     PLAY_ARGS="$PLAY_ARGS --game-dir /game"
+    realpath "$PLAY_GAME_DIR" > "$RUN_DIR/game-dir.txt"  # scripts/play-replay.sh mounts it again
   fi
   docker rm -f csrs-play-server >/dev/null 2>&1 || true
   # shellcheck disable=SC2086 # PLAY_CVARS is a list of arguments
@@ -134,6 +148,7 @@ else
 fi
 docker logs -f csrs-play-server > "$RUN_DIR/server.log" 2>&1 &
 LOGGER=$!
+guard_watch_start csrs-play-server
 
 if [ "$MODE" = local ]; then
   [ -f "$STAGE/m/latest.json" ] || { echo "no staged tree in $STAGE (csrs-assets stage)" >&2; exit 1; }

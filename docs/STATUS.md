@@ -4,6 +4,10 @@ Updated: 2026-12-16, session 33 (**S4-R at its completion review checkpoint (D35
 Work on branch `s4/r`. Not merged into `stage/s4`; nothing pushed; nothing deployed; no Cloudflare change.
 **The matrix is `docs/s4r-remediation.md`**: every finding of the review, its correction, tests and evidence (E1-E13).
 
+**D36 (2026-12-16):** P1 and P2 are approved; P3 stays outstanding; P4 is provisionally accepted, and direct comparison
+of moving-target combat against C stays required. R9 is accepted; R8 stays open. **The interactive PT phase 2 session
+is prepared:** `scripts/play-pt2.sh`, runbook `docs/playtest-pt2.md`. It waits for the owner.
+
 Session 33 (S4-R, D35):
 - **Done:** R1, R4-R7, R10, A1-A5. R9 and R11 are done, pending your check.
 - **Partial:** R2 (P3: the community-map round needs a map from you) and R3 (P4: the oracle plus the synthetic end-to-end
