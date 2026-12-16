@@ -349,6 +349,7 @@ impl CGame {
         if p.is_null() {
             return false;
         }
+        let class_name = class;
         let class = class.map(CText::new);
         let (k, v) = (CText::new(key), CText::new(value));
         let mut kvd = KeyValueData {
@@ -360,7 +361,10 @@ impl CGame {
         let kp = ptr::addr_of_mut!(kvd);
         // SAFETY: the game's KeyValue on a live record and a `KeyValueData` that outlives the call.
         self.call_arg(cx, "dll.KeyValue", tag(e), Some(&format!("{key}={value}")), || unsafe { f(p, kp) });
-        report::set_fact(report::last_exited(), "r.handled", kvd.fHandled.to_string());
+        let at = report::last_exited();
+        report::set_fact(at, "r.handled", kvd.fHandled.to_string());
+        // `szClassName`, as the spy writes it: the text, or null (S4-R R4: compared, not dropped).
+        report::set_fact(at, "a.cls", class_name.unwrap_or("null").to_owned());
         kvd.fHandled != 0
     }
 
