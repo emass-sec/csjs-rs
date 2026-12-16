@@ -623,3 +623,18 @@ pub(crate) mod testkit {
     #[inline(always)]
     pub(crate) fn fire(_slot: usize) {}
 }
+
+/// A real-library test that ends without running because an input is missing (S4-R A4, review M12): says so on
+/// stderr and appends `test<TAB>why` to `$CSRS_SKIP_LOG` when set, so `scripts/test-all.sh` counts it as skipped rather
+/// than passed. Callers assert first that `CSRS_REQUIRE_INPUTS` is not set.
+pub fn skipped(test: &str, why: &str) {
+    eprintln!("{test}: {why}: skipped");
+    if let Some(path) = std::env::var_os("CSRS_SKIP_LOG") {
+        use std::io::Write;
+        // One write per line, so tests skipping at once on other threads do not interleave (O_APPEND).
+        let line = format!("{test}\t{why}\n");
+        let f = std::fs::OpenOptions::new().create(true).append(true).open(path);
+        assert!(f.and_then(|mut f| f.write_all(line.as_bytes())).is_ok(), "CSRS_SKIP_LOG could not be written");
+    }
+}
+

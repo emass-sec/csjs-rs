@@ -32,7 +32,7 @@ reasoning only; **[untested]** behaviour that no test exercises.
 | A1 | Network bounds (M7 part): queued replies, fragments, unfinished upgrades, closing peers; local-only default | **done** | `csrs-host/src/ws.rs` (queue limit for pongs, 64 pending upgrades and a 10 s handshake deadline, a 5 s closing deadline, frames above `NET_MAX_FRAGMENT` refused at their length); `csrs-ws/src/parse.rs` `Parser::with_max_message`; `csrs-netchan/src/chan.rs` (per-stream fragment cap); `csrs-server` listens on 127.0.0.1 by default. Departures D2-D5 | `csrs-host` `ws::tests` (4), `csrs-netchan` `a_server_holds_at_most_one_message_of_fragments_per_stream` | E2 |
 | A2 | Exposure requirements document (M7, M8, review 14) | **done** | `docs/network-exposure.md`: E1-E15 mandatory before untrusted clients | (document) | E2 |
 | A3 | Valgrind on a real bot session | open | | | |
-| A4 | Required-input suite reports executed and skipped tests (M12) | open | | | |
+| A4 | Required-input suite reports executed and skipped tests (M12) | **done** | `scripts/test-all.sh`: (1) the workspace tests without private inputs, each input-needing test that skips writing itself to `$CSRS_SKIP_LOG` (`csrs_gamedll::report::skipped`, the synthetic game's `common::skipped`, the delta oracle's `skipped`), so the summary separates executed from skipped; (2a) the synthetic game on real maps and the delta oracle with their inputs and `CSRS_REQUIRE_INPUTS` (a missing input fails); (2b) `scripts/gamedll-m1.sh`. `--no-fail-fast`, so one failure hides no later skip. The game-synth and delta tests now honour `CSRS_REQUIRE_INPUTS` | the script itself (E8) | E8 |
 | A5 | `csrs-fs-stdio` corrections (L1, unsafe entry, working-directory warning) | **done** | `csrs-gamedll/src/fs.rs` `private_dir`: the folder the library is copied into is created by the call itself (mode 0700, never an existing path; the next free name from a per-process counter); the module documents that loading changes the process's working directory for the length of the call. `csrs-fs-stdio` `csrs_fs_install` is `unsafe extern "C"` with its safety contract (it stores the caller's function pointer) | `fs::tests::the_folder_is_new_private_and_never_one_that_exists` (a folder planted under the next name, holding a fake library, is skipped; both folders 0700 and empty); `tests/hostages.rs` with the improved hostages (the real library through the copied file system) | E7 |
 
 ## 3. Every other finding
@@ -44,7 +44,7 @@ reasoning only; **[untested]** behaviour that no test exercises.
 | M9 cached CZ objects | Owner action O2 (cloud) | owner |
 | M10 content-based release audit | Before a public release (review 12.3) | deferred |
 | M11 "nothing uploaded" | R11: corrected in place (see R11) | done |
-| M12 silent skips | A4 | open |
+| M12 silent skips | A4 | done |
 | L1 | A5 | done |
 | L2-L11 | When the code is touched in S5 (review 14) unless fixed on the way | deferred |
 | O1 manual session | Owner | owner |
@@ -74,6 +74,11 @@ require reproducing a denial of service (D35).
   the container): the consistency test **panicked**; the names test **ran until it was killed at 90 s**.
 - `scripts/cargo.sh test --workspace`: 470 passed, 0 failed, 1 ignored (462 before S4-R, plus 8 new tests of R1 and
   A1). `scripts/clippy.sh`: clean.
+- *Later (2026-12-16, during A4):* the names test's frame-time bound is **flaky in debug builds**. Under load it failed
+  once at 12.6 ms; alone, 1 of 5 runs failed (13.6 ms). Its slowest frames are the late joins (28-32 clients), 8-15 ms
+  in a debug build against a 2.7 ms median: real work that grows with the client count, not one-off jitter. In an
+  optimized build (the server's) the slowest frame was 1.6-1.8 ms in three runs (median 0.5 ms). The test is
+  unchanged; a change to how the bound is measured is proposed as P2 (section 6) and waits for your decision.
 
 **E2 (A1, A2), 2026-12-16** [ran]
 - `scripts/cargo.sh test -p csrs-host --lib ws::` three times: 4 passed each time (loopback sockets, host time set by
@@ -129,6 +134,16 @@ require reproducing a denial of service (D35).
 - `scripts/gamedll-m1.sh` (E5's run, with R7 in): all passed, so `VecToAngles`/`VecToYaw` answers stay equal to C.
 - `scripts/test-math.sh`: all targets passed.
 
+**E8 (A4), 2026-12-16** [ran]
+- `GAME_DATA=... scripts/test-all.sh` (first run, without `--no-fail-fast`): step 2a 7 passed, 0 skipped; step 2b
+  (`gamedll-m1.sh`, both fills) 81 test-binary passes, "all passed"; step 1 failed on the R1 frame-time bound (12.6 ms
+  under load: E1's note), and cargo stopped at that binary, so only 2 skips were reported. That is why the script now
+  passes `--no-fail-fast`.
+- Step 1 again with `--no-fail-fast`: 485 passed, 0 failed, 2 ignored, of which **5 skipped** for missing inputs and
+  listed (the 3 synthetic-game real-map tests, 2 delta-oracle tests); **480 executed**. `csrs-gamedll`'s real-library
+  tests are compiled for i686 only, so they never appear in this count; they run in step 2b, where skipping fails.
+- `scripts/clippy.sh`: clean.
+
 **E7 (A5), 2026-12-16** [ran]
 - `scripts/cargo.sh test -p csrs-gamedll --lib fs::`: 2 passed; `-p csrs-fs-stdio`: 1 passed (the entry called through
   `unsafe`).
@@ -144,4 +159,5 @@ Reported to the owner before being taken as final (D35).
 
 | # | Criterion | Proposal | Why |
 |---|---|---|---|
+| P2 | R1(a): "each frame under 10 ms" | Measure the bound on an optimized build (the server's), keeping 10 ms; in debug builds keep every other assertion and a hang guard (for example 1 s) | In a debug build the late frames take 8-15 ms of real work (median 2.7 ms), so the test fails intermittently; optimized, the slowest is 1.8 ms. The defect the bound guards (a frame that never returns) is caught either way. Not implemented; the test is unchanged until you decide |
 | P1 | R1(a): 64 clients with the same name join | 32 clients, the protocol maximum | `MAX_CLIENTS` is 32 (`common/xash3d_types.h:21`); the client refuses a server announcing more (`csrs-signon/src/client.rs:334-336`, from `cl_parse.c`), so 64 cannot join. The test joins them one at a time, because the duplicate check only looks at spawned players (as in C) |

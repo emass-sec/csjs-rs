@@ -50,7 +50,7 @@ fn a_pinned_mesh_with_one_changed_byte_is_refused_before_the_real_library_reads_
     let required = std::env::var_os("CSRS_REQUIRE_INPUTS").is_some();
     let (Some(lib), Some(data), Some(bot_data)) = (env_path("CSRS_GAMEDLL"), env_path("GAME_DATA"), env_path("CSRS_BOT_DATA")) else {
         assert!(!required, "CSRS_GAMEDLL, GAME_DATA and CSRS_BOT_DATA are required (CSRS_REQUIRE_INPUTS is set)");
-        eprintln!("CSRS_GAMEDLL, GAME_DATA or CSRS_BOT_DATA not set: skipped");
+        csrs_gamedll::report::skipped(module_path!(), "CSRS_GAMEDLL, GAME_DATA or CSRS_BOT_DATA not set");
         return;
     };
     let res = DirResources::open(&data).expect("game data").with_game_dir(&bot_data);

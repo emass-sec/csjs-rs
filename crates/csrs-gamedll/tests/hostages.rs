@@ -81,7 +81,7 @@ fn hostages_follow_are_rescued_and_can_be_killed() {
     let required = std::env::var_os("CSRS_REQUIRE_INPUTS").is_some();
     let (Some(lib), Some(data)) = (env_path("CSRS_GAMEDLL"), env_path("GAME_DATA")) else {
         assert!(!required, "CSRS_GAMEDLL and GAME_DATA are required (CSRS_REQUIRE_INPUTS is set)");
-        eprintln!("CSRS_GAMEDLL or GAME_DATA not set: skipped");
+        csrs_gamedll::report::skipped(module_path!(), "CSRS_GAMEDLL or GAME_DATA not set");
         return;
     };
     // `CSRS_BOT_DATA` (S4 task 9): a private profile folder over the game data (`configs/README.md`): the improved

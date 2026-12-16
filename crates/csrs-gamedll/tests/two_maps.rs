@@ -78,7 +78,7 @@ fn the_real_library_through_two_maps_and_back() {
     let required = std::env::var_os("CSRS_REQUIRE_INPUTS").is_some();
     let (Some(lib), Some(data)) = (env_path("CSRS_GAMEDLL"), env_path("GAME_DATA")) else {
         assert!(!required, "CSRS_GAMEDLL and GAME_DATA are required (CSRS_REQUIRE_INPUTS is set)");
-        eprintln!("CSRS_GAMEDLL or GAME_DATA not set: skipped");
+        csrs_gamedll::report::skipped(module_path!(), "CSRS_GAMEDLL or GAME_DATA not set");
         return;
     };
     let second = std::env::var("CSRS_SECOND_MAP").unwrap_or_else(|_| "de_dust2".into());

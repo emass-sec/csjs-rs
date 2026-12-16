@@ -15,7 +15,7 @@ use common::FnGame;
 #[test]
 fn trace_texture_names_the_face_a_line_hits() {
     let Some(data) = common::game_data() else {
-        eprintln!("GAME_DATA not set: skipped");
+        common::skipped(module_path!(), "GAME_DATA not set");
         return;
     };
     let mut e = Engine::new(NativeStore::new(1365), common::settings(2), 7);

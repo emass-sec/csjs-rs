@@ -155,7 +155,24 @@ impl<'a> Game<Cx<'a, NativeStore>> for FnGame {
     fn player_move(&mut self, _cx: &mut Cx<'a, NativeStore>, _c: ClientId, _mv: &mut PlayerMoveState) {}
 }
 
-/// The game data folder for the real-map tests, or `None` to skip them.
+/// The game data folder for the real-map tests, or `None` to skip them. With `CSRS_REQUIRE_INPUTS` set, a missing
+/// folder fails instead (S4-R A4).
 pub fn game_data() -> Option<std::path::PathBuf> {
-    std::env::var_os("GAME_DATA").map(std::path::PathBuf::from).filter(|p| p.join("cstrike/maps").is_dir())
+    let d = std::env::var_os("GAME_DATA").map(std::path::PathBuf::from).filter(|p| p.join("cstrike/maps").is_dir());
+    assert!(d.is_some() || std::env::var_os("CSRS_REQUIRE_INPUTS").is_none(), "GAME_DATA is required (CSRS_REQUIRE_INPUTS is set)");
+    d
+}
+
+/// A test that ends without running because an input is missing: stderr, and a line in `$CSRS_SKIP_LOG` when set
+/// (`scripts/test-all.sh` counts it as skipped, not passed; S4-R A4).
+#[allow(dead_code)]
+pub fn skipped(test: &str, why: &str) {
+    eprintln!("{test}: {why}: skipped");
+    if let Some(path) = std::env::var_os("CSRS_SKIP_LOG") {
+        use std::io::Write;
+        let f = std::fs::OpenOptions::new().create(true).append(true).open(path);
+        // One write per line, so tests skipping at once on other threads do not interleave (O_APPEND).
+        let line = format!("{test}\t{why}\n");
+        assert!(f.and_then(|mut f| f.write_all(line.as_bytes())).is_ok(), "CSRS_SKIP_LOG could not be written");
+    }
 }

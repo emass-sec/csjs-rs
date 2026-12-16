@@ -28,9 +28,28 @@ fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/synthetic-delta.lst")
 }
 
-/// The real delta.lst if one is available.
+/// The real delta.lst if one is available. With `CSRS_REQUIRE_INPUTS` set, a missing one fails instead (S4-R A4).
 fn real_delta_lst() -> Option<PathBuf> {
-    std::env::var_os("CSRS_DELTA_LST").map(PathBuf::from).or_else(|| Some(PathBuf::from("/data/delta.lst"))).filter(|p| p.is_file())
+    let p = std::env::var_os("CSRS_DELTA_LST").map(PathBuf::from).or_else(|| Some(PathBuf::from("/data/delta.lst"))).filter(|p| p.is_file());
+    assert!(p.is_some() || !required(), "a real delta.lst is required (CSRS_DELTA_LST; CSRS_REQUIRE_INPUTS is set)");
+    p
+}
+
+fn required() -> bool {
+    std::env::var_os("CSRS_REQUIRE_INPUTS").is_some()
+}
+
+/// A test that ends without running because an input is missing: stderr, and a line in `$CSRS_SKIP_LOG` when set
+/// (`scripts/test-all.sh` counts it as skipped, not passed; S4-R A4).
+fn skipped(why: &str) {
+    eprintln!("{why}; skipped");
+    if let Some(path) = std::env::var_os("CSRS_SKIP_LOG") {
+        use std::io::Write;
+        let f = std::fs::OpenOptions::new().create(true).append(true).open(path);
+        // One write per line, so tests skipping at once on other threads do not interleave (O_APPEND).
+        let line = format!("csrs-delta oracle\t{why}\n");
+        assert!(f.and_then(|mut f| f.write_all(line.as_bytes())).is_ok(), "CSRS_SKIP_LOG could not be written");
+    }
 }
 
 struct Oracle {
@@ -43,10 +62,13 @@ impl Oracle {
     fn start(flavour: &str) -> Option<Oracle> {
         let path = root().join("target/delta-oracle").join(format!("oracle-{flavour}"));
         if !path.is_file() {
-            eprintln!("delta oracle {} not built; skipped (experiments/delta-oracle/build.sh)", path.display());
+            assert!(!required(), "the delta oracle {} is required (experiments/delta-oracle/build.sh; CSRS_REQUIRE_INPUTS is set)", path.display());
+            skipped(&format!("delta oracle {} not built (experiments/delta-oracle/build.sh)", path.display()));
             return None;
         }
-        let mut child = Command::new(path).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().ok()?;
+        let child = Command::new(&path).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
+        assert!(child.is_ok() || !required(), "the delta oracle {} did not start: {:?}", path.display(), child.as_ref().err());
+        let mut child = child.ok()?;
         let stdin = child.stdin.take()?;
         let stdout = BufReader::new(child.stdout.take()?);
         Some(Oracle { _child: child, stdin, stdout })
@@ -471,7 +493,7 @@ fn oracle_differential_synthetic() {
 /// positions; checked here on the server's real tables (no oracle needed).
 #[test]
 fn real_delta_lst_has_origin_at_the_same_indices_in_both_entity_tables() {
-    let Some(p) = real_delta_lst() else { return eprintln!("no real delta.lst; skipped") };
+    let Some(p) = real_delta_lst() else { return skipped("no real delta.lst") };
     let t = rust_tables(&p);
     let idx = |id: TableId| ["origin[0]", "origin[1]", "origin[2]"].map(|n| t[id].find(n));
     eprintln!("origin indices: entity {:?}, player {:?}", idx(TableId::EntityState), idx(TableId::EntityStatePlayer));
@@ -483,6 +505,6 @@ fn real_delta_lst_has_origin_at_the_same_indices_in_both_entity_tables() {
 fn oracle_differential_real_delta_lst() {
     match real_delta_lst() {
         Some(p) => run(&p, 4000, 0x5eed_0002),
-        None => eprintln!("no real delta.lst (CSRS_DELTA_LST or /data/delta.lst); skipped"),
+        None => skipped("no real delta.lst (CSRS_DELTA_LST or /data/delta.lst)"),
     }
 }

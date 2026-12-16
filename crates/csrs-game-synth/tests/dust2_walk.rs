@@ -18,7 +18,7 @@ use csrs_game_synth::{Synth, CRATE_MODEL, CT_MODEL, MISSILE_MODEL, PLAYER_MODEL}
 #[test]
 fn the_player_steps_onto_the_crate_instead_of_into_it() {
     let Some(data) = common::game_data() else {
-        eprintln!("GAME_DATA not set: skipped");
+        common::skipped(module_path!(), "GAME_DATA not set");
         return;
     };
     // One 10 ms command per frame, and three per 50 ms as the browser client packs them.
