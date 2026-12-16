@@ -868,7 +868,8 @@ The manifest records which kind each component is. Nothing moves from the first 
    Record the results in `docs/licensing.md` and add any new entries to `NOTICE` and `licenses/<component>/`.
 7. *Valve assets.* Confirm that no archive, pack or image layer contains proprietary Valve game files. The reference image
    mounts game data at run time (`-rodir /data`) instead of containing it. Check this anyway, and keep assets out of every
-   public artifact.
+   public artifact. The check follows section 8, *Public release: game assets* (D34): by content, not by file name, and
+   covering Turtle Rock Studios' Condition Zero content as well as Valve's.
 8. *Results.* Write `docs/ua-results.md` and update `STATUS.md`, then stop and ask.
 
 **S7 link.** The archived Metamod-P and AMX Mod X sources, and the offline-rebuilt reference server, are S7's **behavioural
@@ -984,6 +985,40 @@ and updated risk tags. Keep claims tagged.
 **Licensing bookkeeping.** The upstream archive (UA) gets its own audit before anything in it is distributed (UA.6). After each stage: SPDX headers present, NOTICE lists any file mirroring HLSDK structs or derived from LGPL/GPL references, the Valve SDK
 license text stays at `licenses/valve-hl1-sdk/LICENSE`. Nothing distributed here may be sold ("free only" from the SDK terms).
 
+**Public release: game assets** *(D34, 2026-12-16; binding on any future public release, with UA.6's licence audit)*.
+The source is public. The games' files are not ours to distribute.
+1. **No proprietary game assets anywhere public.** No Valve or Turtle Rock Studios content (Half-Life,
+   Counter-Strike, Condition Zero: maps, models, sounds, sprites, WADs, bot databases, chatter, hostage models and
+   voices, navigation meshes made from their maps, configuration copied from their installations) may be in Git history
+   (any branch or tag), release archives, container images, or any other package distributed publicly.
+   Names, sizes, hashes and provenance records may be published; the bytes may not.
+2. **Users bring their own files.** The release provides import and preparation tools that run on files the user supplies
+   from their own installation, and builds everything else locally. That covers: finding the game folders; checking files
+   against published hashes; building manifests and stages (`csrs-assets`); generating navigation meshes on the user's
+   own reference server (`e2e/s4/navgen.sh`); and assembling the private profile folders. The tools do not download game
+   content from anywhere.
+3. **The optional profiles stay optional.** zBot (bot chatter) and the improved hostages (models, voices) stay separate
+   rule lists (`crates/csrs-assets/rules/profile-*.txt`). Each builds a profile manifest on top of the standard one,
+   and the profiles share objects with it. A normal session never downloads profile files (only the standard pointer
+   is read). Server-only files (`rules/server-only.txt`: bot databases, meshes, `.cfg`) never enter a browser manifest.
+4. **Audit by content, not by name.** Before a release, the whole Git history (every reachable and unreachable object,
+   every branch and tag) and every generated artifact (archives, container image layers, wasm and native binaries,
+   generated manifests and docs) are scanned for proprietary content. The scan does not trust file extensions:
+   - every blob, layer file and archive member is hashed and compared with the hash lists of the user's own
+     installation and of the pinned archives (`refs/upstream/*members.tsv`);
+   - files are recognised by content (magic numbers of BSP, WAD, MDL, SPR, WAV, ZIP, gzip; RIFF headers), including
+     inside compressed and nested archives;
+   - embedded data is looked for in binaries (large high-entropy blobs, known asset hashes in data sections).
+   `scripts/hygiene.sh` covers only staged files and known patterns; the release audit is a separate, recorded step
+   with its own report.
+5. **Authenticated access for the personal asset store.** The existing R2 store is personal. Its access is to be
+   planned so that only the owner (and people they name) can fetch the files, instead of anyone with a URL. Options to
+   weigh: Cloudflare Access on the asset host (an identity check, and a service token for the test scripts); or a
+   Worker that checks a signed token before reading R2. The plan must cover: the browser client's asset loader
+   (credentials or tokens on `fetch`, CORS with credentials); the cache rules; the test scripts' and probes' access;
+   and the rollback. Nothing changes on the standard R2 assets or the access configuration without separate approval.
+   Until then, no additional proprietary files go to R2 (the Condition Zero profile upload was reverted under D34).
+
 **Dependencies.** Prefer small, well-known crates (`sha2`, `flate2`, `serde_json`, `tokio`, `tokio-tungstenite`, `libloading`, `libm`, `cc`). Record the license of each new
 dependency in a table in `docs/dependencies.md`. LGPL crates (`xash3d-protocol`, `dem`, `xash3d-sdk`) are references, not dependencies, unless you decide otherwise (D1).
 
@@ -1062,3 +1097,5 @@ Update it at every stop. A session that crashes must be resumable from this file
 | D30 | M2 complete; M3 begins (**decided 2026-12-13, owner**) | (1) M2 is complete at `5a50f66`. (2) The `kill` client command stays. (3) The event, round lifecycle, prediction, networking and safety results of 6c part 5 are accepted; the diagnostic tools and the harness safeguards stay. (4) The Chromium memory investigation is deferred: the findings stay documented, routine short headless sessions use 4000 MB, 8000 MB stays an optional experimental setting; reopened if normal hardware-accelerated browser play degrades the same way or the issue prevents meaningful testing. (5) The spawn command encoding case and the small Valgrind retained-allocation variation stay documented as nonblocking. (6) Task 6c is integrated into `stage/s4` (fast-forward, `5a50f66`). (7) M3 next: `pfnTraceTexture`, weapon firing, combat, damage, hit registration, weapon prediction and multiplayer play, with strict C-reference parity, native Rust architecture, the FFI safety invariants and fail-stop on unsupported engine functions; prepare for interactive manual playtesting with live diagnostics once combat works. Local commits only; stop at the M3 review checkpoint. | M3 (`docs/s4-results.md` 6d) |
 | D31 | M3 complete; the remaining S4 work (**decided 2026-12-14, owner**) | (1) M3 is complete at `8e498f8` after the third manual playtest: over 20 minutes and five round transitions with no stop, no disconnection, responsive movement and no noticeable prediction corrections; the restored buy-menu art and menu sounds, knife swings at empty space, HE, flashbang and smoke grenades, the bomb's plant and explosion, and positional audio confirmed. The crates' restoration and defusing with and without a kit were not tested by hand. (2) Radio voices cut short: investigated against the C server (channel, encoding, interruptions, duplicates, assets); nonblocking for M3, an outstanding S4 compatibility issue. (3) Uploading the updated asset manifest and its required assets to the existing private R2 bucket is approved, with integrity and completeness verified and the previous manifest kept for rollback; this does not extend to deploying the Rust server or making the repository public. (4) The M3 work is integrated into `stage/s4`, ancestry verified and commits preserved. (5) The remaining S4 requirements of this plan follow; same model; stop at the S4 completion review before S5. | M3, S4 (`docs/s4-results.md` 6e) |
 | D32 | S4 provisionally accepted; bots; the final playtest (**decided 2026-12-15, owner**) | (1) The reported S4 technical exit criteria are provisionally accepted. S4 is not formally closed, and S5 does not begin, until the independent completion review is finished. (2) Uploading the radio-fix manifest `m/20261215T052114Z.json` and its required authorized assets to the existing private R2 bucket is approved, with checksums, availability and rollback verified, and the previous manifest and pointer kept (done, `docs/s4-results.md` 6e-13). (3) The final PT phase 2 manual playtest is prepared, including radio playback, blood effects and session recording (`docs/playtest-pt2.md`). (4) `s4/task-6e` is not integrated into `stage/s4` yet. (5) An audit of the bundled ReGameDLL's zBot, navigation, bot chatter and Condition Zero hostage AI against upstream, and of upstream's `bot_profiles.zip` and `host_improv.zip` against the private assets, with an integration plan that separates server-only from browser resources and uses optional staged delivery (`docs/zbot-audit.md`). The original CSJS reference configuration is preserved, with separate configurations for testing zBot and the improved hostage AI (`configs/`). ReGameDLL bot compatibility joins the remaining S4 work (task 9). Native Rust bot AI, navigation, chatter and the improved hostage AI join the S5 roadmap. Upstream versions and archive checksums are pinned (`refs/upstream/`). No additional resources go to R2 until reviewed and approved. (6) The current commits, reference captures, verification tools and test results are preserved; no pushes, no server deployments. | S4, S5, PT, A0 |
+| D33 | S4 task 9 (**decided 2026-12-15, owner**) | (1) The R2 manifest verification, rollback arrangements and the zBot and Condition Zero audit are accepted. (2) Resources from the owner's own Condition Zero installation are preferred where available; the pinned ReGameDLL archives supply missing compatibility files only where permitted. Proprietary files stay out of Git and public packages; provenance, checksums and licensing distinctions are kept. (3) Task 9 proceeds: the C reference configuration unmodified; zBot and the improved hostages validated against C; meshes generated on the reference and pinned; the upstream loader fix preserved for reference; bots, human versus bot, and optional profile delivery tested; FFI safety, deterministic verification and fail-stop kept. (4) No native AI before S5; no bot or hostage files to R2 without separate approval. |
+| D34 | Task 9 provisionally accepted; the profile upload reverted; public-release requirements (**decided 2026-12-16, owner**) | (1) Task 9 is provisionally accepted at `4383c87`. S4 is frozen pending the independent review. No integration, no S5, no push, no deployment. (2) The human-versus-bot browser test and the PT phase 2 sign-off stay outstanding; the 8 GB host memory guard is not overridden. (3) The Condition Zero profile was uploaded to R2 and, because access to the store is not authenticated, deleted again: 608 objects and its manifest. The original 4,887 objects and `m/latest.json` were kept. The local copies, the stage, the checksums, the provenance and the profile design are kept. (4) The public-release requirements in section 8 (*Public release: game assets*) apply. (5) No change to the standard R2 assets or the access configuration without separate approval. |
