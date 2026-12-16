@@ -106,6 +106,9 @@ enum Class {
     KillMe,
     Spawner { left: u32 },
     Child { born: u64, higher: bool, seen: bool },
+    /// Glued to a rotating door (`MOVETYPE_COMPOUND`), so the cross-target runs cover `SV_Physics_Compound`'s matrix
+    /// path and its `atan2f` (`Matrix4x4_ConvertToEntity`; S4-R R7). The yaw it last saw, as bits.
+    Hinge { last: u32 },
     Player,
 }
 
@@ -150,6 +153,8 @@ pub struct Stats {
     /// the game about its own removals, R5): must stay 0. Notifications for slots the game never used (empty
     /// client slots at a map change) are normal.
     pub double_freed: u32,
+    /// Thinks in which a hinge's angles had changed since the last one: the door turned it.
+    pub hinge_turns: u32,
 }
 
 /// The synthetic game.
@@ -579,8 +584,20 @@ impl<C: Context> Game<C> for Synth {
                     d.pos1 = origin;
                     d.pos2 = add(origin, scale(dir, travel));
                 }
+                let rotating = d.rotating;
                 if let Some(s) = self.slot_mut(e) {
                     s.class = Class::Door(d);
+                }
+                if rotating {
+                    // A point 32 units out from the door's origin along x, carried round as the door turns.
+                    if let Some(h) = self.spawn_helper(cx, "synth_hinge", Class::Hinge { last: 0 }, add(origin, [32.0, 0.0, 0.0]), 0.1) {
+                        if let Some(r) = cx.ent_mut(h) {
+                            r.set_solid(Solid::NOT);
+                            r.set_movetype(MoveType::COMPOUND);
+                            r.set_aiment(Some(e));
+                            r.set_effects(r.effects() | EF_NODRAW);
+                        }
+                    }
                 }
             }
             Class::Trigger => {
@@ -745,6 +762,18 @@ impl<C: Context> Game<C> for Synth {
                 }
                 if let Some(s) = self.slot_mut(e) {
                     s.class = Class::Child { born, higher, seen: true };
+                }
+            }
+            Class::Hinge { last } => {
+                let (yaw, t) = (cx.ent(e).map_or(0, |r| r.angles()[1].to_bits()), (cx.time() + 0.1) as f32);
+                if yaw != last {
+                    self.stats.hinge_turns += 1;
+                }
+                if let Some(s) = self.slot_mut(e) {
+                    s.class = Class::Hinge { last: yaw };
+                }
+                if let Some(r) = cx.ent_mut(e) {
+                    r.set_nextthink(t);
                 }
             }
             _ => {}

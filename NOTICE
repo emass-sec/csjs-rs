@@ -95,6 +95,20 @@ Limited; experiments/math-parity tests it. The license text is at
 licenses/arm-optimized-routines/LICENSE and in crates/csrs-math/LICENSE.
 https://github.com/ARM-software/optimized-routines
 
+fdlibm atan2, through FreeBSD msun and the Rust libm crate
+----------------------------------------------------------
+crates/csrs-math/src/atan2f.rs is a translation of FreeBSD msun's
+e_atan2.c and s_atan.c (fdlibm), following the Rust libm crate's port
+(version 0.2.16, MIT license; its license text, which also carries the
+fdlibm and musl notices, is at licenses/rust-libm/LICENSE.txt). The fdlibm
+notice, kept in the source file:
+  Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+  Developed at SunSoft, a Sun Microsystems, Inc. business.
+  Permission to use, copy, modify, and distribute this
+  software is freely granted, provided that this notice
+  is preserved.
+https://github.com/rust-lang/compiler-builtins (libm)
+
 Game files and trademarks
 -------------------------
 This repository contains no Half-Life or Counter-Strike game files. Obtain your

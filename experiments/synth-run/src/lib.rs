@@ -44,7 +44,7 @@ pub fn run(map_name: &str, bsp: &[u8], materials: Option<&[u8]>, ticks: u32, see
     let s = &g.stats;
     let o = e.store().get(usize::from(p.index())).map_or([0.0; 3], |r| r.origin());
     let summary = format!(
-        "entities {} spawned {} removed_in_spawn {} thinks {} touches {} door_moves {} blocked {} freed_notes {} child {}/{} child_violations {} move_errors {} stale {} world_errors {} sounds {} player_bits {:08x}{:08x}{:08x}",
+        "entities {} spawned {} removed_in_spawn {} thinks {} touches {} door_moves {} blocked {} freed_notes {} child {}/{} child_violations {} hinge_turns {} move_errors {} stale {} world_errors {} sounds {} player_bits {:08x}{:08x}{:08x}",
         e.slots().iter().filter(|x| !x.free).count(),
         s.spawned,
         s.removed_in_spawn,
@@ -56,6 +56,7 @@ pub fn run(map_name: &str, bsp: &[u8], materials: Option<&[u8]>, ticks: u32, see
         s.child_same_frame,
         s.child_next_frame,
         s.child_order_violations,
+        s.hinge_turns,
         s.move_errors,
         s.stale_resolved,
         e.world_errors().len(),

@@ -19,7 +19,7 @@ reasoning only; **[untested]** behaviour that no test exercises.
 | R4 | H5 | **done** | `csrs-gamedll/tests/calllog/mod.rs`: the global `COVERED` list is gone; `main_arg_keys` defines per function the keys the argument column is built from (the same branches as `c_arg`), and `part_of_column` decides per key whether it is part of a column; such a fact counts only when that column was compared on that call (an edict `a.e` only when it equals the edict column); a column recorded only by the reference fails ("not recorded by us" asserted 0); every other reference-only key must be in `JUSTIFIED` or the test fails. The adapter now logs `KeyValue`'s `a.cls`, `SetKeyValue`'s `a.val`, `TraceHull`'s `a.s` and `a.e`, `FreeFile`'s `a.name` (null for a null buffer), and spells `SetClientKeyValue`'s and `SetPhysicsKeyValue`'s `a.val` and `TraceTexture`'s `a.e` as the spy does; `SetPhysicsKeyValue`'s key is its argument column. Two keys justified: `MessageBegin`/`MessageEnd` `a.name`, the spy's own label for the type number | `tests/calllog_faults.rs` (7 tests: the control passes; wrong and missing values for the edict, argument and answer columns and for `a.`, `r.`, `r.st.` and time facts; every column missing; the review's `TraceHull`, `TraceTexture`, `SetPhysicsKeyValue`, `SetKeyValue` and `ModelIndex` cases; sequence faults); M1, the level changes and the four zBot sessions in `scripts/gamedll-m1.sh` | E5 |
 | R5 | M1 | **done** | `csrs-gamedll/src/game.rs` `ev_cmd_start`: the buffer is a 4-aligned 52-byte image built by `usercmd_bytes` (every byte written, padding zero); the log records the same bytes | `csrs-gamedll/tests/cmd_buffer.rs` (in `experiments/miri/run.sh` through the crate) | E3 |
 | R6 | M2 | **done** | `csrs-gamedll/src/navpin.rs` (pins compiled from `refs/upstream/nav-meshes.tsv`: path, size, SHA-256); `engfuncs.rs` `lend()` checks the exact bytes about to be lent and refuses an unpinned `.nav` (the library reads it as missing; a note and a stderr line name it); `Config::allow_unpinned_nav`, `csrs-server --allow-unpinned-nav` | `navpin::tests` (2: pinned bytes pass; one changed byte, another path or size refused), `tests/nav_pins.rs` (2: stand-in), `tests/nav_pins_real.rs` (real library, required inputs), `tests/bots.rs` (the pinned mesh loads) | E4 |
-| R7 | M4 | open | | | |
+| R7 | M4 | **done** | `csrs-math/src/atan2f.rs`: fdlibm's double `atan2` (FreeBSD msun, after the Rust `libm` crate's port; notices kept, `NOTICE`, `licenses/rust-libm/`) with IEEE basic operations only, rounded once, which is glibc i386's x87 result. Used by `VecToAngles`, `VecToYaw` (`csrs-gamedll/src/engfuncs.rs`) and `matrix_to_entity` (`csrs-world/src/math.rs`). The synthetic game gains a `MOVETYPE_COMPOUND` hinge on the rotating door (`csrs-game-synth`, `synth_hinge`), so the three-target run turns an entity through `atan2f`. Not changed: two test tools' aiming (`csrs-server`'s place-and-face command, `csrs-probe`), not on the game's path | `csrs-math/tests/atan2f.rs` (i686: element by element against glibc on 38x38 edge pairs and 10,485,760 pairs; every target: digests equal to glibc i386's; IEEE special cases); `experiments/synth-run` (three targets) | E6 |
 | R8 | M3 | open | | | |
 | R9 | H6, M5 | open | | | |
 | R10 | M6 | open | | | |
@@ -116,6 +116,18 @@ require reproducing a denial of service (D35).
   `dust2-2` 46,363 + 4,641,078, `office-hostages-1` 23,438 + 147,151, `office-bots-1` 54,088 + 4,320,176 facts, all
   equal; "not recorded by us" 0 everywhere. No value differed: the past result stands, as the review found.
 - `scripts/cargo.sh test --workspace`: 484 passed, 0 failed, 2 ignored. `scripts/clippy.sh`: clean.
+
+**E6 (R7), 2026-12-16** [ran]
+- `crates/csrs-math/tests/atan2f.rs --release -- --include-ignored`: i686 element by element against glibc's `atan2f`
+  on 38x38 edge pairs and 10,485,760 pairs: 0 differences. x86_64, i686 and wasm32 (Emscripten under Node): the
+  digests equal glibc i386's recorded digests (fast set and full set). The reference vectors are the recorded digests
+  `GLIBC_FAST` and `GLIBC_FULL`, produced by glibc, not by this crate.
+- The constants are written as `f64::from_bits` of fdlibm's hex values; each was checked equal to the decimal it
+  replaced, and the digests were re-run after the change.
+- `experiments/synth-run` (3,000 ticks, seed 7): x86_64, i686 and wasm32 equal on 3,001 tick hashes; the hinge turned
+  in 20 thinks. Negative control (the platform `atan2f`, not committed): i686 differs on 2,879 ticks, wasm32 on 2,343.
+- `scripts/gamedll-m1.sh` (E5's run, with R7 in): all passed, so `VecToAngles`/`VecToYaw` answers stay equal to C.
+- `scripts/test-math.sh`: all targets passed.
 
 ## 6. Proposed departures from the review's acceptance criteria
 
