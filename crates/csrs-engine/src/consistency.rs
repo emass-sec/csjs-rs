@@ -142,16 +142,22 @@ impl<S: EntityStore> Engine<S> {
         let mut bad = None;
         let mut count = 0;
         for r in replies {
+            let i = match *r {
+                Reply::Hash { index, .. } | Reply::Bounds { index, .. } => index as usize,
+            };
+            // `idx >= sv.num_resources` or not `RES_CHECKFILE` ends the answer (`sv_custom.c:99-106`); an answer
+            // for another map's list lands here and is then short, so the client is dropped.
+            if !self.resource_checked.get(i).copied().unwrap_or(false) {
+                break;
+            }
             match *r {
-                Reply::Hash { index, value } => {
-                    let i = index as usize;
+                Reply::Hash { value, .. } => {
                     // Only the first four bytes, as a little-endian word (`LittleLongSW` is a no-op on the engine's targets).
                     if self.resource_md5.get(i).map_or(true, |h| value.to_le_bytes() != h[..4]) {
                         bad = Some(i);
                     }
                 }
-                Reply::Bounds { index, bounds } => {
-                    let i = index as usize;
+                Reply::Bounds { bounds, .. } => {
                     let Some(res) = self.resource_list.get(i).and_then(|r| r.reserved) else { break };
                     let f = |b: &[u8], k: usize| f32::from_le_bytes([b[4 * k], b[4 * k + 1], b[4 * k + 2], b[4 * k + 3]]);
                     let (cmins, cmaxs) = (&bounds[..12], &bounds[12..]);

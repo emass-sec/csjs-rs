@@ -295,8 +295,19 @@ impl<S: EntityStore> Engine<S> {
                 break;
             }
             let name2 = format!("{name1} ({dupc})");
+            let Some(next) = info::set_value_for_key(&ui, "name", &name2, info::MAX_INFO_STRING) else {
+                // Departure from C (docs/s4r-remediation.md, D1): C retries the refused name for ever, so two
+                // players named `noob..` hang the server. The base is made storable once, and numbering goes on.
+                let fit = storable_name(&name1);
+                if fit == name1 {
+                    debug_assert!(false, "a storable base name was refused: {name1:?}");
+                    break;
+                }
+                name1 = fit;
+                continue;
+            };
             dupc += 1;
-            ui = set(&ui, "name", &name2);
+            ui = next;
             cl_name = name2;
         }
         let n = &mut self.clients[ci].net;
@@ -719,9 +730,40 @@ pub(crate) fn hull_bytes(h: &csrs_world::pm::PlayerHulls) -> [u8; 24] {
     out
 }
 
+/// A name base that `Info_SetValueForKey` accepts with a ` (NNN)` suffix: no `\\`, `"` or `..`, and short enough
+/// (127 bytes with the suffix, cut on a character boundary); `unnamed` if nothing is left.
+fn storable_name(name: &str) -> String {
+    let mut s: String = name.chars().filter(|&c| c != '\\' && c != '"').collect();
+    while s.contains("..") {
+        s = s.replace("..", ".");
+    }
+    let mut end = s.len().min(120);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+    if s.is_empty() {
+        "unnamed".to_owned()
+    } else {
+        s
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storable_names_are_accepted_with_any_suffix() {
+        for raw in ["noob..", "a...b", "\"q\"", "..", &"x".repeat(127), &"é".repeat(63)] {
+            let base = storable_name(raw);
+            assert!(info::set_value_for_key("", "name", &format!("{base} (999)"), info::MAX_INFO_STRING).is_some(), "{raw:?} -> {base:?}");
+            assert_eq!(storable_name(&base), base, "idempotent");
+        }
+        assert_eq!(storable_name("noob.."), "noob.");
+        assert_eq!(storable_name(".."), ".");
+        assert_eq!(storable_name("\"\""), "unnamed");
+    }
 
     #[test]
     fn download_safety() {
