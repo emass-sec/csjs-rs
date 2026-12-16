@@ -25,6 +25,26 @@ fn offsets(id: StructId) -> &'static HashMap<String, usize> {
     &all[id as usize]
 }
 
+/// What lag compensation reads of a sent entity state (S4-R R3, `SV_SetupMoveInterpolant`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StateFields {
+    pub number: i32,
+    pub origin: Vec3,
+    pub health: i32,
+    pub effects: i32,
+}
+
+/// [`StateFields`] of an `entity_state_t` image.
+pub(crate) fn entity_fields(img: &[u8]) -> StateFields {
+    let o = offsets(StructId::EntityState);
+    let i32_at = |name: &str| {
+        let k = o[name];
+        i32::from_le_bytes(img[k..k + 4].try_into().unwrap())
+    };
+    let f = |name: &str| f32::from_bits(i32_at(name) as u32);
+    StateFields { number: i32_at("number"), origin: [f("origin[0]"), f("origin[1]"), f("origin[2]")], health: i32_at("health"), effects: i32_at("effects") }
+}
+
 /// A byte image being filled.
 struct Img {
     id: StructId,

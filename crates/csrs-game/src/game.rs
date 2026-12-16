@@ -95,8 +95,8 @@ pub trait Game<C: Context> {
     fn cmd_end(&mut self, _cx: &mut C, _c: ClientId) {}
     /// `AllowLagCompensation` (`SV_ShouldUnlagForPlayer`, `sv_pmove.c:136-154`): whether the game allows the engine's
     /// lag compensation. The engine asks where C asks, during a command (S4 task 9): for each client edict copied into
-    /// the movement lists, for a network client before its command, and again after it when C would rewind. This
-    /// engine does not rewind (no lag compensation yet); it reports where C would.
+    /// the movement lists, for a network client before its command, and again after it when the setup rewound
+    /// (S4-R R3: the engine rewinds the other players for the command, `csrs-engine`'s `unlag` module).
     fn allow_lag_compensation(&mut self, _cx: &mut C) -> bool {
         true
     }

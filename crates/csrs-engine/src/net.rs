@@ -502,7 +502,7 @@ impl NetServer {
             return;
         }
         let Some(conn) = self.conns[ci].as_mut() else { return };
-        e.client_message_begin(c, conn.chan.incoming_acknowledged);
+        e.client_message_begin(c, conn.chan.incoming_acknowledged, conn.chan.outgoing_sequence);
         conn.sv.begin();
         let seq = conn.chan.incoming_sequence;
         loop {

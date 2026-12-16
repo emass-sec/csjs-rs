@@ -329,9 +329,10 @@ impl<S: EntityStore> Engine<S> {
         }
     }
 
-    /// The start of `SV_ExecuteClientMessage` (`sv_client.c:3683-3696`): the acknowledged frame's ping time, and no
-    /// delta until the message asks for one. `incoming_acknowledged`: the netchan's.
-    pub fn client_message_begin(&mut self, c: ClientId, incoming_acknowledged: u32) {
+    /// The start of `SV_ExecuteClientMessage` (`sv_client.c:3683-3696`): the acknowledged frame's ping time, the
+    /// client's latency, and no delta until the message asks for one. `incoming_acknowledged`, `outgoing_sequence`: the
+    /// netchan's.
+    pub fn client_message_begin(&mut self, c: ClientId, incoming_acknowledged: u32, outgoing_sequence: u32) {
         let ci = usize::from(c.0);
         let realtime = self.realtime;
         let backup = self.update_backup();
@@ -340,6 +341,7 @@ impl<S: EntityStore> Engine<S> {
         }
         let n = &mut self.clients[ci].net;
         n.incoming_acknowledged = incoming_acknowledged;
+        n.outgoing_sequence = outgoing_sequence;
         if n.frames.is_empty() {
             return;
         }
@@ -353,6 +355,9 @@ impl<S: EntityStore> Engine<S> {
         if realtime - started < 2.0 && f.ping_time > 0.0 {
             f.ping_time = 0.0;
         }
+        let latency = self.calc_client_time(ci);
+        let n = &mut self.clients[ci].net;
+        n.latency = latency;
         n.delta_sequence = -1;
     }
 

@@ -8,10 +8,11 @@
 #      reported as skipped, not as passed. (csrs-gamedll's real-library tests are compiled for i686 only, so they are
 #      not in this count at all; they run in step 2b);
 #   2. the same input-needing tests with their inputs and CSRS_REQUIRE_INPUTS (a missing input fails, it cannot skip):
-#      the synthetic game on real maps and the delta oracle (x86_64), then scripts/gamedll-m1.sh (i686, the real
+#      the synthetic game on real maps, the delta and lag-compensation oracles (x86_64), then scripts/gamedll-m1.sh (i686, the real
 #      library, both malloc fills, every C reference session).
 # Needs GAME_DATA and the inputs scripts/gamedll-m1.sh lists; CSRS_DELTA_LST (a delta.lst; default
-# $GAME_DATA/cstrike/delta.lst, else $GAME_DATA/valve/delta.lst) and the oracle (experiments/delta-oracle/build.sh).
+# $GAME_DATA/cstrike/delta.lst, else $GAME_DATA/valve/delta.lst) and the oracles (experiments/delta-oracle/build.sh,
+# experiments/unlag-oracle/build.sh).
 # Usage: GAME_DATA=<game data root> scripts/test-all.sh      Writes target/test-all/ (logs, the skip list, the summary).
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -23,6 +24,7 @@ DELTA="${CSRS_DELTA_LST:-}"
 [ -n "$DELTA" ] || for d in "$DATA/cstrike/delta.lst" "$DATA/valve/delta.lst"; do [ -f "$d" ] && DELTA="$d" && break; done
 [ -n "$DELTA" ] && [ -f "$DELTA" ] || fail "no delta.lst (CSRS_DELTA_LST)"
 for f in oracle-x87 oracle-sse2; do [ -f "$ROOT/target/delta-oracle/$f" ] || fail "no target/delta-oracle/$f (experiments/delta-oracle/build.sh)"; done
+for f in oracle-x87 oracle-sse2; do [ -f "$ROOT/target/unlag-oracle/$f" ] || fail "no target/unlag-oracle/$f (experiments/unlag-oracle/build.sh)"; done
 rm -rf "$OUT"; mkdir -p "$OUT"
 
 # The totals of libtest's "test result:" lines in a log: passed failed ignored.
@@ -44,7 +46,7 @@ docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME
   -e CARGO_NET_OFFLINE=true -e CSRS_REQUIRE_INPUTS=1 -e CSRS_SKIP_LOG=/src/target/test-all/skips-inputs.txt \
   -e GAME_DATA=/data -e CSRS_DELTA_LST=/delta/delta.lst \
   -v "$ROOT:/src" -v "$DATA:/data:ro" -v "$(dirname "$DELTA"):/delta:ro" -w /src rust:1-bookworm \
-  sh -c "cargo test --no-fail-fast -p csrs-game-synth --test real_map --test combat --test dust2_walk && cargo test --no-fail-fast -p csrs-delta --test oracle" \
+  sh -c "cargo test --no-fail-fast -p csrs-game-synth --test real_map --test combat --test dust2_walk && cargo test --no-fail-fast -p csrs-delta --test oracle && cargo test --no-fail-fast -p csrs-engine --test unlag_oracle" \
   >"$OUT/inputs.log" 2>&1
 is=$?
 echo "== 2b. scripts/gamedll-m1.sh (i686, the real library)"

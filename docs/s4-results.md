@@ -4095,7 +4095,8 @@ each fix is checked by the comparison above:
 2. **`AllowLagCompensation`.** C's `SV_ShouldUnlagForPlayer` asks the game at four places
    (`sv_pmove.c:53-56`, `:136-154`, `:238-245`, `SV_SetupMoveInterpolant`). The engine now asks it at the same places,
    through a fourth nested event (`NestedEvent::AllowLagCompensation`). The rewind itself is still not implemented. The
-   engine says so once when C would rewind (`sv_unlag`, the client's `cl_lc`); with bots, C never does.
+   engine says so once when C would rewind (`sv_unlag`, the client's `cl_lc`); with bots, C never does. *Update
+   (S4-R R3):* the rewind is implemented and the message removed (`docs/s4r-remediation.md`, R3).
 3. **A `SOLID_NOT` link.** It returns before touches when `skin >= CONTENTS_EMPTY` (`sv_world.c:664-665`). Weapons that
    follow their owner touched the buy zone in ours.
 4. **The find services start at slot 1** (`sv_game.c:1475-1492`, `:1553-1560`). With no start edict ours started at
