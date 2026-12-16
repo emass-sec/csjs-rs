@@ -4090,7 +4090,8 @@ each fix is checked by the comparison above:
    the float functions. `VectorAngles` is all float; `VecToYaw` is `atan2f`, then double; `AngleVectors` is
    `sinf`/`cosf`; `Matrix4x4_ConvertToEntity` is `atan2f`/`sqrtf`, then double. The adapter (`VecToAngles`, `VecToYaw`,
    `MakeVectors`, `AngleVectors`) and `csrs-world` (`matrix_to_entity`) did these in double. `f32::atan2` is glibc's
-   `atan2f` here: both images carry glibc 2.36-9+deb12u14.
+   `atan2f` here: both images carry glibc 2.36-9+deb12u14. *(S4-R R7: replaced by `csrs_math::atan2f`, equal to it on
+   i686 and the same on every target.)*
 2. **`AllowLagCompensation`.** C's `SV_ShouldUnlagForPlayer` asks the game at four places
    (`sv_pmove.c:53-56`, `:136-154`, `:238-245`, `SV_SetupMoveInterpolant`). The engine now asks it at the same places,
    through a fourth nested event (`NestedEvent::AllowLagCompensation`). The rewind itself is still not implemented. The

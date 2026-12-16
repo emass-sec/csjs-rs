@@ -1076,3 +1076,18 @@ No web sources were used.
   image with the reference engine and library through the spy; `rng_oracle` on each session; `zbot_ref.rs`,
   `hostages.rs` (classic and improved), `bots.rs` and `scripts/gamedll-m1.sh` in the `csrs-rust-i686` image;
   `csrs-assets profile`, `stage --overlay --shared` and `serve --objects` locally (no upload).
+
+## S4-R remediation (read and run 2026-12-16)
+
+- **Read:** `docs/s4-independent-completion-review.md` (the review, accepted unchanged); Xash3D `sv_client.c`
+  (`SV_UserinfoChanged`), `sv_custom.c:99-106` (consistency answers), `net_websocket.c:173-181`, `common/xash3d_types.h:21`,
+  `public/xash3d_mathlib.h:21`, `public/matrixlib.c:379-400`, `sv_move.c:210-226`; ReGameDLL `dlls/maprules.cpp:433-455`,
+  `dlls/weapons.cpp:543-598`, `dlls/multiplay_gamerules.cpp:4229`; `csrs-spy/src/record.rs` (`name_of`) and
+  `ffi_calllog.rs` (the spy's keys).
+- **Read:** the Rust `libm` crate 0.2.16 from the offline cargo registry (`src/math/atan2.rs`, `src/math/atan.rs`, both
+  "origin: FreeBSD /usr/src/lib/msun/src/e_atan2.c, s_atan.c" with the SunSoft notice; `LICENSE.txt`, MIT, copied to
+  `licenses/rust-libm/`). https://github.com/rust-lang/compiler-builtins (libm).
+- **Ran:** `crates/csrs-math/tests/atan2f.rs` on i686, x86_64 and wasm32 (Emscripten, Node); `experiments/synth-run`
+  (three targets, and a negative control with the platform `atan2f`); `scripts/gamedll-m1.sh`; the four zBot sessions
+  and the level changes through `zbot_ref.rs` and `level_changes.rs`; Miri (`cmd_buffer`); `scripts/cargo.sh`,
+  `scripts/clippy.sh`, `scripts/test-math.sh`.

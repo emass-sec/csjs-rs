@@ -2565,7 +2565,7 @@ unsafe extern "C" fn StaticDecal(origin: *const f32, decalIndex: c_int, entityIn
 
 /// `pfnVecToYaw` → `SV_VecToYaw` (`sv_move.c:210-226`): 0 for a null vector or one with no x and y; otherwise the
 /// `atan2` of the two floats, which `<tgmath.h>` makes `atan2f` (`public/xash3d_mathlib.h:21`), in degrees in double,
-/// truncated to an `int`, then made positive. `f32::atan2` is the same libm call (glibc's `atan2f`) in this process.
+/// truncated to an `int`, then made positive. `csrs_math::atan2f` gives glibc i386's `atan2f` on every target (S4-R R7).
 unsafe extern "C" fn VecToYaw(rgflVector: *const f32) -> f32 {
     // SAFETY: a vector from the game.
     let v = unsafe { vec3(rgflVector) };
@@ -2591,12 +2591,12 @@ pub fn vector_angles(v: Option<Vec3>) -> Vec3 {
     let (pitch, yaw) = if f[1] == 0.0 && f[0] == 0.0 {
         (if f[2] > 0.0 { 90.0 } else { 270.0 }, 0.0)
     } else {
-        let mut yaw = deg(f[1].atan2(f[0]));
+        let mut yaw = deg(csrs_math::atan2f(f[1], f[0]));
         if yaw < 0.0 {
             yaw += 360.0;
         }
         let tmp = (f[0] * f[0] + f[1] * f[1]).sqrt();
-        let mut pitch = deg(f[2].atan2(tmp));
+        let mut pitch = deg(csrs_math::atan2f(f[2], tmp));
         if pitch < 0.0 {
             pitch += 360.0;
         }
@@ -2610,7 +2610,7 @@ pub fn vec_to_yaw(v: Option<Vec3>) -> f32 {
     if v[1] == 0.0 && v[0] == 0.0 {
         return 0.0;
     }
-    let mut yaw = (f64::from(v[1].atan2(v[0])) * 180.0 / core::f64::consts::PI) as i32 as f32;
+    let mut yaw = (f64::from(csrs_math::atan2f(v[1], v[0])) * 180.0 / core::f64::consts::PI) as i32 as f32;
     if yaw < 0.0 {
         yaw += 360.0;
     }

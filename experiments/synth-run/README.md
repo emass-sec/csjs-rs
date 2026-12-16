@@ -18,6 +18,17 @@ GAME_DATA=<your game-data directory> experiments/synth-run/run.sh       # TICKS=
 ```
 Output in `out/{x86_64,i686,wasm32}.tsv` (gitignored): tick hashes and a summary of counts, nothing from the map.
 
+**Result (2026-12-16, 3000 ticks, seed 7, S4-R R7)** [verified, ran]:
+- The synthetic game now glues a `MOVETYPE_COMPOUND` hinge (`synth_hinge`) to the map's rotating door, so the run
+  covers `SV_Physics_Compound`'s matrix path and its `atan2f` (`csrs-world` `matrix_to_entity`, now
+  `csrs_math::atan2f`).
+- i686: equal to x86_64 (3001 tick hashes); wasm32: equal to x86_64 (3001 tick hashes).
+- Summary (identical on all three): 171 entities at the end (the hinge); 211 spawned, 51 removed during `Spawn`; 360
+  thinks (the hinge thinks every 0.1 s); 17,820 touches; 34 door moves, 0 blocked; children 1 of 1; **20 hinge turns**
+  (thinks in which the hinge's yaw had changed); 0 movement errors; 0 world errors; 59 sounds; `player_bits` unchanged.
+- Negative control: with `matrix_to_entity` back on the platform's `f32::atan2` (temporarily, not committed), i686
+  differed from x86_64 on 2,879 of the 3,001 tick hashes, from tick 101, and wasm32 on 2,343.
+
 **Result (2026-12-13, 3000 ticks, seed 7, S4 task 6b)** [verified, ran]:
 - i686: equal to x86_64 (3001 tick hashes); wasm32: equal to x86_64 (3001 tick hashes).
 - Summary (identical on all three): 170 entities at the end; 211 spawned, 51 removed during `Spawn`; 61 thinks;
