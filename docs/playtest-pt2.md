@@ -136,8 +136,10 @@ degrees that come from the client's own commands; the forward teleport is not in
 ## Movement anomaly: comparison sessions
 
 These are three sessions of about 10 minutes each: Rust with lag compensation, Rust without, and the C reference. Use
-the same browser, the same settings and the same eight bots for all three. Run them one at a time, because they share
-port 27016.
+the same browser, the same window size, the same settings and the same eight bots for all three, and the unmodified
+browser client. Run them one at a time, because they share port 27016. The two symptoms are checked separately
+(`docs/pt2-movement-anomaly.md`): the turning jumps are measured from the capture; the forward displacement needs
+your marks. One person is enough; a second browser on the same machine adds a variable (H3).
 
 1. Terminal 1 (one of these each time):
    ```sh
@@ -152,8 +154,13 @@ port 27016.
 3. In the game console (`~`): `developer 1; cl_showerror 1`.
 4. In DevTools (F12, Console): paste the contents of `e2e/s4r/browser-diag.js` once the game has loaded. A
    `[diag] on` line confirms it. It only listens.
-5. Play normally: run, strafe and turn fast. At each teleport or turning jump, mark it:
-   `scripts/play-mark.sh "jump"`, or `"teleport"`. If you see a red prediction-error line, mark that too.
+5. Play the same routine each time, so the sessions compare: about 3 minutes running in long straight lines with
+   little turning (forward displacement), 3 minutes of fast turning, standing and running (turning), then normal play
+   against the bots. Mark in the game, with the browser's exact time:
+   - **F8** at a forward jump (a teleport or fast-forward in position);
+   - **F9** at a turning jump (the view speeds up);
+   - if a red `prediction error` or `player teleported` line shows at the top left, press F8 as well and, when you
+     can, `scripts/play-mark.sh "prediction error"` with the number.
 6. Ctrl-C, and close the browser.
 
 Then for each session (I can run these; `GAME_DATA` is the game-data root the other scripts use):
@@ -164,7 +171,12 @@ MOUNT="src=$GAME_DATA,dst=/data,readonly" scripts/cargo.sh run -q --release -p c
 python3 scripts/movelog-report.py $D/capture-movelog.jsonl --browser private/play-logs/browser-<time>.log
 python3 scripts/movelog-report.py $D/movelog.jsonl         # Rust only: the server's own view (rewind counters)
 ```
-If the browser spikes line up with the view jumps on both servers, the cause is in the browser, not the server.
+Reading the result: for turning, the yaw jumps per minute on each server, and how many have a browser movement spike
+next to them; for forward displacement, what each F8 mark has next to it (a yaw jump, a long frame, a server-side
+position jump, or nothing, which points to a client prediction correction). A cause is only attributed when the
+comparison supports it: the same jumps on C and Rust put the cause on the client side; spikes at the jumps point to
+the browser's input, and only a browser without spikes and without jumps would confirm that (not one of these three
+sessions).
 
 ## Checked before handing over (2026-12-16) [ran]
 

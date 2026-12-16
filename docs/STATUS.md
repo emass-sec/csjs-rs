@@ -1,8 +1,8 @@
 # STATUS (resume point)
 
-Updated: 2026-12-16, session 34 (**S4-R at its completion review checkpoint (D35-D37); final report written; S5 not begun**).
+Updated: 2026-12-16, session 35 (**S4-R at its updated completion review checkpoint (D35-D38); final report updated; S5 not begun**).
 Work on branch `s4/r`. Not merged into `stage/s4`; nothing pushed; nothing deployed; no Cloudflare change.
-**The matrix is `docs/s4r-remediation.md`**: every finding of the review, its correction, tests and evidence (E1-E13).
+**The matrix is `docs/s4r-remediation.md`**: every finding of the review, its correction, tests and evidence (E1-E19).
 
 **D36 (2026-12-16):** P1 and P2 are approved; P3 stays outstanding; P4 is provisionally accepted, and direct comparison
 of moving-target combat against C stays required. R9 is accepted; R8 stays open. **The interactive PT phase 2 session
@@ -11,8 +11,8 @@ is prepared:** `scripts/play-pt2.sh`, runbook `docs/playtest-pt2.md`. It waits f
 **D37 (2026-12-16, session 34):** PT phase 2 was completed manually: all 15 items passed, in session
 `20261216-020626-rust-local`. Outstanding: an intermittent movement anomaly, a forward teleport or a sudden speed-up
 in turning about every one or two minutes. The recording shows single-command view jumps of 45 to 75 degrees from the
-client's own commands. There is no sign of server timing, a burst or a rewind fault. The likely cause is browser
-pointer-lock spikes [inferred]. The teleport is not visible to the server. See `docs/pt2-movement-anomaly.md`. Tools:
+client's own commands. There is no sign of server timing, a burst or a rewind fault. ~~The likely cause is browser
+pointer-lock spikes [inferred].~~ *(Withdrawn, D38: no attribution without comparative evidence.)* The teleport is not visible to the server. See `docs/pt2-movement-anomaly.md`. Tools:
 the move log, the capture move log, `e2e/s4r/browser-diag.js`, and `play-pt2.sh` with `SERVER=c`, `UNLAG` and
 `CAPTURE=1`. The C and lag-compensation comparison sessions wait for the owner.
 - **R3 (E16):** three C/Rust moving-target pairs, plus one with `sv_unlag 0`: the same shots, hits, damage and
@@ -25,6 +25,23 @@ the move log, the capture move log, `e2e/s4r/browser-diag.js`, and `play-pt2.sh`
 - R1's local-only default had broken `e2e/s4/combat.sh`, `rounds.sh` and `library-probe.sh`; they now pass
   `--listen 0.0.0.0:27016`.
 - **The final S4-R report: `docs/s4r-final-report.md`.**
+
+**D38 (2026-12-16, session 35):** the PT phase 2 sign-off is accepted. R3 stays open. Latency in the capture proxy and an
+interpolating test client are approved. R8 tracing goes ahead. The browser comparison sessions are to be prepared.
+- **R3 (E17):** 16 runs, C and Rust, round trips 0, 50, 100 and 200 ms, `sv_unlag` 1 and 0, 63 to 146 shots at a
+  strafing teammate per case. Rust's hit rate is within C's in every case. Turning the rewind off lowers it by 0.60
+  to 0.73 on both (the negative control). Damage per hit is 12.80 against 12.73; hitgroups do not differ
+  significantly. Every Rust put-back is bit-exact (19,124). Proposal: close on E12 and E17 (owner).
+- **R8 (E18):** the first divergent update is the victim's first command after the round-restart spawn. C still has
+  `fixangle` set (its frame comes one server frame later); Rust has already written the frame. Cause: C writes a
+  client's frame to the WebSocket at the next frame's packet read, Rust at once. With the probe's commands following
+  the frames, this shifts the round restart by a frame. Options (a) match C's deferred write, (b) departure, or
+  (c) test with `TCP_NODELAY` first: the owner's decision.
+- **Fixed:** the probe answers WebSocket pings (the C listener closed sessions at 310 s); the e2e proxy binary is
+  really built. **Smoke:** `e2e/s4r/docker-net-smoke.sh` in `scripts/test-all.sh` step 3 (E19).
+- **Movement anomaly:** turning acceleration and forward displacement are separated; no cause attributed without
+  the comparison sessions (`docs/pt2-movement-anomaly.md`). F8 and F9 marks in the browser probe. The three sessions
+  wait for the owner (`docs/playtest-pt2.md`).
 
 Session 33 (S4-R, D35):
 - **Done:** R1, R4-R7, R10, A1-A5. R9 and R11 are done, pending your check.

@@ -5,9 +5,11 @@
 # animtrace, anim-trace.jsonl, the same records): each PlayerPreThink (state before), CmdStart (state before,
 # and the command's msec and view angles), PlayerPostThink (state after) and UpdateClientData (state when its client's
 # frame is built, after the engine wrote svc_setangle and reset fixangle), with the server frame number and time.
-# The respawn is the largest jump of the victim's origin between two of these records. Two runs side by side
-# (C first, then Rust) print the first record where the two differ in any compared field.
-# Usage: e2e/s4r/r8-trace.py <run dir> [<run dir>]   (BEFORE=6, AFTER=40 records around the respawn)
+# The spawns are the records where fixangle turns on with the player alive (Spawn sets it); RESPAWN picks one (default
+# 2: the first is the spawn after joining a team, the second the round restart when the game commences, the one the
+# earlier blend reports looked at). Two runs side by side (C first, then Rust) print the first record where the two
+# differ in any compared field.
+# Usage: [RESPAWN=2] [BEFORE=6] [AFTER=40] e2e/s4r/r8-trace.py <run dir> [<run dir>]
 import json
 import os
 import re
@@ -73,9 +75,17 @@ def records(run):
     return out
 
 
+def spawns(recs):
+    """The records where fixangle turns on with the player alive."""
+    return [i for i in range(1, len(recs)) if recs[i][3]['fix'] and not recs[i - 1][3]['fix'] and recs[i][3]['dead'] == 0]
+
+
 def respawn(recs):
-    jumps = [(max(abs(a - b) for a, b in zip(recs[i][3]['org'], recs[i - 1][3]['org'])), i) for i in range(1, len(recs))]
-    return max(jumps)[1]
+    found = spawns(recs)
+    k = int(os.environ.get('RESPAWN', 2))
+    if len(found) < k:
+        raise SystemExit(f'only {len(found)} spawns in the trace')
+    return found[k - 1]
 
 
 def fmt(r, f0):
@@ -89,6 +99,7 @@ def fmt(r, f0):
 def window(run):
     recs = records(run)
     at = respawn(recs)
+    print(f'{run}: spawns at ' + ', '.join(f'frame {recs[i][0]} t={recs[i][1]:.3f}' for i in spawns(recs)))
     return recs[max(0, at - BEFORE):at + AFTER], recs[at][0]
 
 
