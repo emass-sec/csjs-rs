@@ -60,14 +60,17 @@ fail() { echo "gamedll-m1: $*" >&2; exit 1; }
 BOTS_DIR="${BOT_DATA:-$ROOT/private/s9/game-zbot}"
 HOST_DIR="${HOSTAGE_DATA:-$ROOT/private/s9/game-hostage-ai}"
 BOTHOST_DIR="${BOTHOST_DATA:-$ROOT/private/s9/game-zbot-hostages}"
+# S4-R R2: de_dust2 with a game_zone_player and map-placed grenades added (TraceModel, NumberOfEntities); made by
+# e2e/s4r/probe-map.py from your own map and the zBot profile.
+PROBE_DIR="${PROBE_DATA:-$ROOT/private/s9/probe-zbot}"
 ZREFS="${ZBOT_REFS:-$ROOT/private/s9/zbot-ref}"
 # The zBot reference sessions and the profile each ran with (reference.txt names it).
-SESSIONS="dust2-1 dust2-2 office-hostages-1 office-bots-1"
-for d in "$BOTS_DIR" "$HOST_DIR" "$BOTHOST_DIR"; do [ -f "$d/game_init.cfg" ] || fail "no profile at $d (configs/README.md)"; done
+SESSIONS="dust2-1 dust2-2 office-hostages-1 office-bots-1 probe-dust2-1 probe-dust2-2"
+for d in "$BOTS_DIR" "$HOST_DIR" "$BOTHOST_DIR" "$PROBE_DIR"; do [ -f "$d/game_init.cfg" ] || fail "no profile at $d (configs/README.md)"; done
 for z in $SESSIONS; do
   [ -f "$ZREFS/$z/spy/calllog.jsonl" ] && [ -f "$ZREFS/$z/spy/seed.txt" ] || fail "no zBot reference session $z under $ZREFS (e2e/s4/zbot-ref.sh, rng_oracle)"
 done
-case "$ROOT$BOTS_DIR$HOST_DIR$BOTHOST_DIR$ZREFS" in *[[:space:]]*) fail "the bot inputs' paths must not hold spaces";; esac
+case "$ROOT$BOTS_DIR$HOST_DIR$BOTHOST_DIR$PROBE_DIR$ZREFS" in *[[:space:]]*) fail "the bot inputs' paths must not hold spaces";; esac
 for l in "$LOG" "$LEVELS"; do [ -f "$(dirname "$l")/seed.txt" ] || fail "no seed.txt beside $l (rng_oracle recovers it)"; done
 [ -n "$DATA" ] && [ -d "$DATA/cstrike/maps" ] || fail "GAME_DATA must name the game data root (with cstrike/maps)"
 run() { perturb=$1; shift
@@ -129,7 +132,7 @@ for p in 255 1; do
   for z in $SESSIONS; do
     prof=$(sed -n 's/^profile=//p' "$ZREFS/$z/reference.txt")
     case $prof in
-      game-zbot) dir=$BOTS_DIR ;; game-hostage-ai) dir=$HOST_DIR ;; game-zbot-hostages) dir=$BOTHOST_DIR ;;
+      game-zbot) dir=$BOTS_DIR ;; game-hostage-ai) dir=$HOST_DIR ;; game-zbot-hostages) dir=$BOTHOST_DIR ;; probe-zbot) dir=$PROBE_DIR ;;
       *) fail "session $z ran with an unknown profile '$prof'" ;;
     esac
     echo "== the C reference session $z ($prof) against the Rust-hosted game, call for call (S4 task 9), MALLOC_PERTURB_=$p"

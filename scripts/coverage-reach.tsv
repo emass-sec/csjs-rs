@@ -12,7 +12,6 @@
 25	No call site.
 27	No call site.
 32	No call site.
-35	`UTIL_CountPlayersInBrushVolume` (`dlls/util.cpp:868`): `trigger_changelevel`'s player percentage (`dlls/triggers.cpp:1384-1390`) and `game_zone_player` (`dlls/maprules.cpp:443`); on no stock map.
 37	No call site.
 38	`UTIL_GetAimVector` only (`dlls/util.cpp:988-991`), `NOXREF` with no caller.
 42	`UTIL_ParticleEffect` only (`dlls/util.cpp:910`), with no caller.
@@ -32,7 +31,6 @@
 98	No call site.
 100	No call site.
 101	No call site.
-105	Respawning map-placed weapons (`dlls/multiplay_gamerules.cpp:4229`); on no stock map.
 114	`EMIT_SOUND_MSG`/`STOP_SOUND_MSG` (`dlls/util.h:182-187`), with no caller.
 127	No call site.
 128	No call site.

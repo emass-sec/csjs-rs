@@ -14,7 +14,7 @@ reasoning only; **[untested]** behaviour that no test exercises.
 | # | Finding(s) | Status | Implementation | Regression tests | Evidence |
 |---|---|---|---|---|---|
 | R1 | H1, H2 | **done** (one proposed departure from the criterion: 32 clients, not 64; section 6) | H1: `csrs-engine/src/signon.rs` `userinfo_changed`, `storable_name` (departure D1). H2: `csrs-engine/src/consistency.rs` `consistency_response` stops at an index that is not a checked resource of the current map, as C does (`sv_custom.c:99-106`); not a departure | `csrs-game-synth/tests/client_safety.rs` (both), `signon::tests::storable_names_are_accepted_with_any_suffix` | E1 |
-| R2 | H4 | open | | | |
+| R2 | H4 | **partial** (two criteria met; the community-map round needs you: P3, section 6) | `csrs-game` `Query::number_of_entities` and `Context::trace_model`, implemented in `csrs-engine/src/cx.rs` (slots in use; `csrs-world` `sv::trace_model`, which `world_parity` already compares with C's `pfnTraceModel`). Adapter (`csrs-gamedll/src/engfuncs.rs`): slot 35 writes the game's trace result and clears `trace_flags` only when there is a result (C's `SV_ConvertTrace`; no copy to the globals, unlike `TraceHull`), leaves everything untouched for an invalid edict; slot 105. Both log the facts the spy writes (spy hook for 105 added, `csrs-spy/src/ffi_calllog.rs`). Probe profile: `e2e/s4r/probe-map.py` (de_dust2 plus a `game_zone_player` on the buy-zone brush fired every second, and a map-placed `weapon_hegrenade` on every spawn point) | `scripts/gamedll-m1.sh` sessions `probe-dust2-1`, `probe-dust2-2` (C recordings of the probe map, 60 s, compared call for call, both fills); `engfuncs` unit test updated (slot 32 is now the out-parameter stub example). The comparison's host-clock inference (`zbot_ref.rs` `host_clock_start`, an unlogged C quantity) gained a rule from C's own log: a bot C admitted after a candidate clock check and before a refusal run must be admitted in that run too, or the check is not the one; `probe-dust2-1` otherwise got a check too early (E9) | E9 |
 | R3 | H3 | open | | | |
 | R4 | H5 | **done** | `csrs-gamedll/tests/calllog/mod.rs`: the global `COVERED` list is gone; `main_arg_keys` defines per function the keys the argument column is built from (the same branches as `c_arg`), and `part_of_column` decides per key whether it is part of a column; such a fact counts only when that column was compared on that call (an edict `a.e` only when it equals the edict column); a column recorded only by the reference fails ("not recorded by us" asserted 0); every other reference-only key must be in `JUSTIFIED` or the test fails. The adapter now logs `KeyValue`'s `a.cls`, `SetKeyValue`'s `a.val`, `TraceHull`'s `a.s` and `a.e`, `FreeFile`'s `a.name` (null for a null buffer), and spells `SetClientKeyValue`'s and `SetPhysicsKeyValue`'s `a.val` and `TraceTexture`'s `a.e` as the spy does; `SetPhysicsKeyValue`'s key is its argument column. Two keys justified: `MessageBegin`/`MessageEnd` `a.name`, the spy's own label for the type number | `tests/calllog_faults.rs` (7 tests: the control passes; wrong and missing values for the edict, argument and answer columns and for `a.`, `r.`, `r.st.` and time facts; every column missing; the review's `TraceHull`, `TraceTexture`, `SetPhysicsKeyValue`, `SetKeyValue` and `ModelIndex` cases; sequence faults); M1, the level changes and the four zBot sessions in `scripts/gamedll-m1.sh` | E5 |
 | R5 | M1 | **done** | `csrs-gamedll/src/game.rs` `ev_cmd_start`: the buffer is a 4-aligned 52-byte image built by `usercmd_bytes` (every byte written, padding zero); the log records the same bytes | `csrs-gamedll/tests/cmd_buffer.rs` (in `experiments/miri/run.sh` through the crate) | E3 |
@@ -134,6 +134,30 @@ require reproducing a denial of service (D35).
 - `scripts/gamedll-m1.sh` (E5's run, with R7 in): all passed, so `VecToAngles`/`VecToYaw` answers stay equal to C.
 - `scripts/test-math.sh`: all targets passed.
 
+**E9 (R2), 2026-12-16** [ran]
+- C reference: `e2e/s4r/probe-map.py` made the probe profile (private, `private/s9/probe-zbot`); `PROFILE=... PLAY=60
+  e2e/s4/zbot-ref.sh probe-dust2-1` and `probe-dust2-2` recorded the unmodified C server through the spy (spy rebuilt
+  with a hook for slot 105). C called `TraceModel` 87 and 79 times (hull 1, the `game_zone_player`) and
+  `NumberOfEntities` 8 times in each; seeds by `rng_oracle` (1797397672, 1797398595).
+- Before R2, the review's probe aborted at slots 35 and 105 (review section 3.2). Now `GAME_DATA=...
+  scripts/gamedll-m1.sh`: **"gamedll-m1: all passed"**, 44 steps, both fills; the two probe sessions call for call:
+  384,035 and 418,915 frame calls equal in order and depth, facts 2,360,471/2,360,471 and 2,755,074/2,755,074, load
+  facts 49,802/49,802, "not recorded by us" 0. For `probe-dust2-2` the per-key table shows every `TraceModel` key
+  (`a.s`, `a.e`, `a.hull`, `a.ent`, all ten `r.tr.*`) 79/79 and `NumberOfEntities` answers 8/8. The four earlier
+  sessions are unchanged in their counts and in their inferred clock starts.
+- The first comparison of `probe-dust2-1` parted at call 9,358: the test's inferred host clock put our engine's clock
+  check a few frames before C's (a temporary print, reverted, showed both bots refused from host time 10.0087 s), and
+  C had admitted commands of those bots after that point. The inference now requires a bot admitted between a
+  candidate check and a refusal run to be admitted in the run too (a refused bot is not). A first, stricter version
+  (no admitted command of any bot in that span) broke `office-bots-1`, because the check refuses each bot
+  separately; the per-bot rule passes all six.
+- The coverage table (`docs/s4-coverage.md`, regenerated): implemented 110 of 159; slot 35 called 245 times and slot
+  105 24 times in 3 runs. The R11 notes on slots 35 and 105 left the table with the slots' stub status (it shows
+  notes only for unimplemented slots); the R11 row above records them.
+- `scripts/cargo.sh test --workspace --no-fail-fast`: 484 passed, 1 failed (R1's frame-time bound at 10.05 ms, the
+  P2 flake; alone it passed 2 of 3 times, failing once), 2 ignored. `scripts/clippy.sh`: clean.
+- Not met: the round on an unmodified community map (P3).
+
 **E8 (A4), 2026-12-16** [ran]
 - `GAME_DATA=... scripts/test-all.sh` (first run, without `--no-fail-fast`): step 2a 7 passed, 0 skipped; step 2b
   (`gamedll-m1.sh`, both fills) 81 test-binary passes, "all passed"; step 1 failed on the R1 frame-time bound (12.6 ms
@@ -159,5 +183,6 @@ Reported to the owner before being taken as final (D35).
 
 | # | Criterion | Proposal | Why |
 |---|---|---|---|
+| P3 | R2: "the two probe maps of section 3.2 run 60 s without an abort. One unmodified community map using each entity plays a round" | (a) One probe map holding both entities instead of two, recorded twice; (b) the community-map round needs a map from you | (a) Each entity is reached in each recording (79-87 `TraceModel`, 8 `NumberOfEntities`), and the two do not interact. (b) I have no community map and downloading one is outside what I may fetch; a map you legally have, placed in a profile, can be recorded with `e2e/s4/zbot-ref.sh` and added to the sessions. Until then R2 stays partial |
 | P2 | R1(a): "each frame under 10 ms" | Measure the bound on an optimized build (the server's), keeping 10 ms; in debug builds keep every other assertion and a hang guard (for example 1 s) | In a debug build the late frames take 8-15 ms of real work (median 2.7 ms), so the test fails intermittently; optimized, the slowest is 1.8 ms. The defect the bound guards (a frame that never returns) is caught either way. Not implemented; the test is unchanged until you decide |
 | P1 | R1(a): 64 clients with the same name join | 32 clients, the protocol maximum | `MAX_CLIENTS` is 32 (`common/xash3d_types.h:21`); the client refuses a server announcing more (`csrs-signon/src/client.rs:334-336`, from `cl_parse.c`), so 64 cannot join. The test joins them one at a time, because the duplicate check only looks at spawned players (as in C) |

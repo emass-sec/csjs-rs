@@ -26,6 +26,7 @@ pub struct Call {
 /// Reference facts compared through a call's main argument or answer ([`c_arg`], [`c_result`] read exactly these
 /// keys), so not counted as recorded only by the reference.
 pub const MAIN_FIELDS: &[(&str, &str)] = &[
+    ("eng.NumberOfEntities", "r.r"),
     ("eng.PrecacheModel", "r.r"),
     ("eng.PrecacheSound", "r.r"),
     ("eng.PrecacheGeneric", "r.r"),
@@ -230,6 +231,8 @@ pub fn c_result(name: &str, r: &serde_json::Value) -> Option<String> {
         "eng.ModelFrames" => num(&r["r"]),
         "eng.FindEntityByString" | "eng.FindClientInPVS" | "eng.FindEntityInSphere" => s(&r["r"])?,
         "eng.PointContents" | "eng.CanSkipPlayer" | "eng.GetPlayerUserId" => num(&r["r"]),
+        // S4-R R2.
+        "eng.NumberOfEntities" => num(&r["r"]),
         _ => return None,
     })
 }

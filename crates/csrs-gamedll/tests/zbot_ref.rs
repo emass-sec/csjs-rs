@@ -116,11 +116,15 @@ fn console_points(log: &Path) -> Vec<(usize, String)> {
 }
 
 /// The frames (counted as [`console_points`] counts them) in which C refused a bot command: an `eng.RunPlayerMove`
-/// not followed by its `CmdStart` (`SV_RunCmd`'s clock gate, `sv_pmove.c:891-906`).
-fn refused_frames(log: &Path) -> std::collections::BTreeSet<usize> {
+/// not followed by its `CmdStart` (`SV_RunCmd`'s clock gate, `sv_pmove.c:891-906`); and the commands it admitted
+/// (followed by its `CmdStart`), as (frame, the bot's edict from `CmdStart`). A refused command's bot is not in the
+/// log (`RunPlayerMove` is untyped).
+type Frames = std::collections::BTreeSet<usize>;
+type Admitted = std::collections::BTreeSet<(usize, String)>;
+fn refused_frames(log: &Path) -> (Frames, Admitted) {
     let text = std::fs::read_to_string(log).expect("reference log");
     let (mut baselines, mut frames, mut open_move) = (false, 0usize, false);
-    let mut out = std::collections::BTreeSet::new();
+    let (mut out, mut admitted) = (Frames::new(), Admitted::new());
     for line in text.lines() {
         let v: serde_json::Value = serde_json::from_str(line).expect("JSON line");
         let k = v["k"].as_str().unwrap_or("");
@@ -129,8 +133,12 @@ fn refused_frames(log: &Path) -> std::collections::BTreeSet<usize> {
         if !baselines || (k != "frame" && k != "call" && k != "enter") {
             continue;
         }
-        if open_move && name != "dll.CmdStart" {
-            out.insert(frames);
+        if open_move {
+            if name == "dll.CmdStart" {
+                admitted.insert((frames, v["a"]["e"].as_str().unwrap_or("").to_owned()));
+            } else {
+                out.insert(frames);
+            }
         }
         open_move = name == "eng.RunPlayerMove";
         if k == "frame" {
@@ -139,7 +147,7 @@ fn refused_frames(log: &Path) -> std::collections::BTreeSet<usize> {
             break;
         }
     }
-    out
+    (out, admitted)
 }
 
 /// C's host clock at the first frame after the load. `SV_CheckCmdTimes` (`sv_main.c:247-292`) runs once a second of
@@ -148,9 +156,12 @@ fn refused_frames(log: &Path) -> std::collections::BTreeSet<usize> {
 /// frame lengths, so the clock's start only decides which frame holds the first check. A check that finds a bot's
 /// command clock more than `net_clockwindow` (0.5 s) ahead refuses that bot's commands for 0.5 s of host time; a bot
 /// moves only on some frames, so a refusal seen from frame `s` to frame `t` (refused frames at most four apart) needs
-/// a check on one of the four frames up to `s` whose window still covers `t`. The start chosen is the first that gives
-/// every refusal such a check; the checks are computed as the engine computes them, from the clock this test feeds it.
-fn host_clock_start(frames: &[(f32, f32)], refused: &std::collections::BTreeSet<usize>) -> Option<(f64, usize)> {
+/// a check on one of the four frames up to `s` whose window still covers `t`. A check refuses each bot whose clock is
+/// ahead, for the whole window, so a bot C admitted after the check and before `s` was not one it refused: it must
+/// also be admitted somewhere in `s..=t` (a refused bot is not), or the check is not the one (S4-R R2: without this
+/// the probe session `probe-dust2-1` was given a check before two admitted commands of the bots refused after it). The start chosen is the first that gives every
+/// refusal such a check; the checks are computed as the engine computes them, from the clock this test feeds it.
+fn host_clock_start(frames: &[(f32, f32)], refused: &Frames, admitted: &Admitted) -> Option<(f64, usize)> {
     let mut runs: Vec<(usize, usize)> = Vec::new();
     for &f in refused {
         match runs.last_mut() {
@@ -186,7 +197,11 @@ fn host_clock_start(frames: &[(f32, f32)], refused: &std::collections::BTreeSet<
                 checks.insert(n + 1);
             }
         }
-        let covered = |&(s, t): &(usize, usize)| checks.range(s.saturating_sub(3)..=s).any(|&c| clock[c] + 0.5 > clock[t]);
+        let covered = |&(s, t): &(usize, usize)| {
+            let in_run = |bot: &String| admitted.iter().any(|(f, b)| (s..=t).contains(f) && b == bot);
+            let fits = |c: usize| admitted.iter().filter(|(f, _)| (c..s).contains(f)).all(|(_, b)| in_run(b));
+            checks.range(s.saturating_sub(3)..=s).any(|&c| clock[c] + 0.5 > clock[t] && fits(c))
+        };
         runs.iter().all(covered).then_some((r0, k1))
     })
 }
@@ -243,6 +258,8 @@ fn rust_hosted_zbot_session_matches_the_c_reference() {
     let mut e = Engine::new(store, Settings { max_clients: 8, max_edicts, ..Settings::default() }, seed.unwrap_or(7));
     e.set_legacy_hooks(game.legacy_hooks());
     e.set_bones(game.bones().expect("ReGameDLL exports Server_GetBlendingInterface"));
+    // The map as C finds it: the profile's game folder first (a probe profile carries its own BSP, S4-R R2).
+    let bsp = res.load(&format!("maps/{}.bsp", load.map)).expect("the map");
     e.set_resources(Box::new(res));
     e.set_delta(tables.clone(), Box::new(ReGame::new(-1)));
     e.init(&mut game);
@@ -250,7 +267,6 @@ fn rust_hosted_zbot_session_matches_the_c_reference() {
         e.set_cvar(k, v);
     }
     clean("init");
-    let bsp = std::fs::read(data.join(format!("cstrike/maps/{}.bsp", load.map))).unwrap();
     e.load_map(&mut game, &load.map, &bsp).expect("map load");
     clean("load");
     let loaded = report::snapshot().log.len();
@@ -259,8 +275,8 @@ fn rust_hosted_zbot_session_matches_the_c_reference() {
     // (`SV_FullClientUpdate` runs `SV_UserinfoChanged`, the game's `ClientUserInfoChanged`). No network client.
     let mut net = NetServer::new(tables, 8);
     let mut tr = MemoryTransport::default();
-    let refused = refused_frames(&log);
-    let (r0, first_check) = host_clock_start(&load.frames, &refused).expect("a host clock start that puts a check on every refusal");
+    let (refused, admitted) = refused_frames(&log);
+    let (r0, first_check) = host_clock_start(&load.frames, &refused, &admitted).expect("a host clock start that puts a check on every refusal");
     eprintln!("zbot: C refused bot commands in {} frames; host clock at the first frame {r0:.4} s (first check on frame {first_check})", refused.len());
     let mut next = 0;
     let mut realtime = r0;
