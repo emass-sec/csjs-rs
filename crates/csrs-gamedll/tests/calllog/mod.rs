@@ -74,6 +74,8 @@ pub const JUSTIFIED: &[(&str, &str, &str)] = &[
     ("eng.CVarGetPointer", "r.r", "the null answer for an unknown name, compared as the call's answer (null)"),
     ("eng.LoadFileForMe", "r.r", "a pointer, or null for a missing file; compared through the answer (the length, or null)"),
     ("eng.LoadFileForMe", "r.sha256", "the file's hash: both sides read the same game data; the length is compared as the answer"),
+    ("eng.MessageBegin", "a.name", "the spy's own label for the type number (`csrs-spy/src/record.rs` `name_of`: the name it saw registered, else `svc_N`): determined by the type, compared in the argument, and the `RegUserMsg` answers, compared at registration"),
+    ("eng.MessageEnd", "a.name", "the spy's own label for the open message's type, as for `MessageBegin`: the type is compared at the `MessageBegin` that opened it"),
     ("dll.Spawn", "r.st.*", "entities the game removes inside its own Spawn (lights): C's spy reads the freed edict, our store keeps no record for a freed slot (M1: 12 of 55 Spawns remove their entity, the 12 without our state)"),
 ];
 
@@ -93,7 +95,23 @@ fn justified(name: &str, key: &str) -> bool {
     JUSTIFIED.iter().any(|&(f, k, _)| f == name && (k == key || k.strip_suffix('*').is_some_and(|p| key.starts_with(p))))
 }
 
-pub const COVERED: &[&str] = &["a.e", "a.name", "a.key", "a.val", "a.cls", "a.s", "a.m", "a.text"];
+/// The column (0 the edict, 1 the main argument, 2 the answer) a reference fact of `name` is part of, if any (S4-R R4,
+/// review H5): a key the main argument is built from (`main_arg_keys`, the same branches as `c_arg`), else `a.e` as the
+/// edict (a trace's `a.e` is its end point, which is part of the argument only where `c_arg` builds it in), else an
+/// answer field of `MAIN_FIELDS`. Such a fact counts as compared only on a call where that column was compared on both
+/// sides (and so found equal), and `a.e` only where it equals the edict column; otherwise it is a fact like any other:
+/// compared when both record it, or recorded only by the reference.
+fn part_of_column(name: &str, key: &str) -> Option<usize> {
+    if main_arg_keys(name).contains(&key) {
+        Some(1)
+    } else if key == "a.e" {
+        Some(0)
+    } else if MAIN_FIELDS.contains(&(name, key)) {
+        Some(2)
+    } else {
+        None
+    }
+}
 
 /// A reference value written as the adapter writes facts: numbers in the shortest `f32` form (integers as
 /// integers), vectors as numbers separated by spaces, strings as they are. Arrays of anything else are not facts.
@@ -116,9 +134,7 @@ pub fn flatten(prefix: &str, v: &serde_json::Value, out: &mut std::collections::
         if x.is_object() {
             flatten(&key, x, out);
         } else if let Some(t) = fact_text(x) {
-            if !COVERED.contains(&key.as_str()) {
-                out.insert(key, t);
-            }
+            out.insert(key, t);
         }
     }
 }
@@ -170,10 +186,36 @@ pub fn c_arg(name: &str, a: &serde_json::Value) -> Option<String> {
         "eng.FindEntityInSphere" => num(&a["rad"]),
         "eng.PointContents" => fact_text(&a["p"])?,
         "eng.EmitSound" => s(&a["sample"])?,
-        "eng.InfoKeyValue" | "eng.SetClientKeyValue" => s(&a["key"])?,
+        "eng.InfoKeyValue" | "eng.SetClientKeyValue" | "eng.SetPhysicsKeyValue" => s(&a["key"])?,
         "eng.SetClientMaxspeed" => num(&a["v"]),
         _ => s(&a["name"])?,
     })
+}
+
+/// The argument keys [`c_arg`] reads for `name`, per function (S4-R R4: kept beside it, branch for branch).
+pub fn main_arg_keys(name: &str) -> &'static [&'static str] {
+    match name {
+        "dll.KeyValue" => &["a.key", "a.val"],
+        "eng.AllocString" | "eng.ServerPrint" | "eng.ServerCommand" => &["a.s"],
+        "eng.CreateNamedEntity" => &["a.cls"],
+        "eng.SetModel" => &["a.m"],
+        "eng.AlertMessage" => &["a.text"],
+        "eng.LightStyle" => &["a.style", "a.val"],
+        "eng.MessageBegin" => &["a.dest", "a.type"],
+        "eng.MessageEnd" => &["a.args"],
+        "eng.RandomLong" | "eng.RandomFloat" => &["a.lo", "a.hi"],
+        "eng.PvAllocEntPrivateData" => &["a.size"],
+        "eng.SetKeyValue" => &["a.key"],
+        "eng.TraceLine" => &["a.s", "a.e", "a.nm"],
+        "eng.ModelFrames" => &["a.mi"],
+        "eng.FindEntityByString" => &["a.field", "a.value"],
+        "eng.FindEntityInSphere" => &["a.rad"],
+        "eng.PointContents" => &["a.p"],
+        "eng.EmitSound" => &["a.sample"],
+        "eng.InfoKeyValue" | "eng.SetClientKeyValue" | "eng.SetPhysicsKeyValue" => &["a.key"],
+        "eng.SetClientMaxspeed" => &["a.v"],
+        _ => &["a.name"],
+    }
 }
 
 /// The answer, written as `csrs-gamedll` logs it, for the calls whose answer it records.
@@ -424,6 +466,7 @@ pub fn compare(want: &[Call], got: &[Call], out: &Path, tag: &str, label: &str) 
     // What each call was about and what it answered, wherever both logs record it.
     let mut tally: std::collections::BTreeMap<&str, Tally> = Default::default();
     let mut diffs: Vec<String> = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
     for (n, (c, o)) in want.iter().zip(got).enumerate() {
         let t = tally.entry(c.name.as_str()).or_default();
         t.calls += 1;
@@ -437,7 +480,12 @@ pub fn compare(want: &[Call], got: &[Call], out: &Path, tag: &str, label: &str) 
                         diffs.push(format!("{n}: {} {}: reference {w:?}, ours {g:?}", c.name, ["edict", "argument", "answer"][k]));
                     }
                 }
-                (Some(_), None) => t.field[k].2 += 1,
+                (Some(w), None) => {
+                    t.field[k].2 += 1;
+                    if missing.len() < 40 {
+                        missing.push(format!("{n}: {} {}: reference {w:?}, ours none", c.name, ["edict", "argument", "answer"][k]));
+                    }
+                }
                 _ => {}
             }
         }
@@ -460,6 +508,8 @@ pub fn compare(want: &[Call], got: &[Call], out: &Path, tag: &str, label: &str) 
         out.join(format!("{tag}fields.tsv")).display()
     );
     assert!(diffs.is_empty(), "{} differences, first ones:\n{}", diffs.len(), diffs.join("\n"));
+    // S4-R R4 (review H5): a column the reference records and ours does not is a gap, not a pass.
+    assert!(missing.is_empty(), "{label}: {} edicts, arguments or answers recorded only by the reference, first ones:\n{}", sums.iter().map(|s| s.2).sum::<u32>(), missing.join("\n"));
 
     // The facts (review M3): every key both logs record for a call, compared; the keys only the reference records
     // counted per function, so what stays uncompared is visible.
@@ -467,6 +517,7 @@ pub fn compare(want: &[Call], got: &[Call], out: &Path, tag: &str, label: &str) 
     let mut only_ref: std::collections::BTreeMap<(String, String), u32> = Default::default();
     let mut fact_diffs: Vec<String> = Vec::new();
     for (n, (c, o)) in want.iter().zip(got).enumerate() {
+        let column_compared = [c.entity.is_some() && o.entity.is_some(), c.arg.is_some() && o.arg.is_some(), c.result.is_some() && o.result.is_some()];
         for (k, w) in &c.facts {
             match o.facts.get(k) {
                 Some(g) => {
@@ -478,7 +529,8 @@ pub fn compare(want: &[Call], got: &[Call], out: &Path, tag: &str, label: &str) 
                         fact_diffs.push(format!("{n}: {} {} {k}: reference {w:?}, ours {g:?}", c.name, c.entity.as_deref().unwrap_or("")));
                     }
                 }
-                None if MAIN_FIELDS.contains(&(c.name.as_str(), k.as_str())) => {}
+                None if part_of_column(&c.name, k)
+                    .is_some_and(|col| column_compared[col] && (col != 0 || c.entity.as_deref() == w.split(':').next())) => {}
                 None => *only_ref.entry((c.name.clone(), k.clone())).or_default() += 1,
             }
         }

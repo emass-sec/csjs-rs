@@ -4074,8 +4074,16 @@ C's host clock phase matters, because a bot's command is refused in the half sec
 | `office-hostages-1` | 8,784 | 46,365 / 46,365 (3,809 frames) | 22,585 + 147,151 |
 | `office-bots-1` | 13,419 | 880,905 / 880,905 | 52,895 + 4,320,094 |
 
-Edicts, arguments and answers are equal in every session. None of the reference's facts is left uncompared without a
-written justification (`calllog::JUSTIFIED`). The comparison found these differences. Each is fixed as C does it, and
+Edicts, arguments and answers are equal in every session. ~~None of the reference's facts is left uncompared without a
+written justification (`calllog::JUSTIFIED`).~~ *Corrected (S4-R R4, review H5):* that was not true. A global list of
+"covered" keys (`a.e`, `a.s`, `a.key`, `a.val`, `a.name` and more) was dropped from every reference call before the
+comparison, whatever the function, so values such as `TraceHull`'s points, `TraceTexture`'s end, `SetPhysicsKeyValue`'s
+and `SetKeyValue`'s values were never compared, and a column the reference recorded but ours did not passed silently.
+The comparison now defines the covered keys per function (`calllog::main_arg_keys`, built from the same branches as
+`c_arg`), counts them only when their column was compared on that call, fails on any column recorded only by the
+reference, and is tested with injected faults (`tests/calllog_faults.rs`). Run again, it found eight keys our adapter did
+not log or logged under another name (now logged and equal), one key that belongs in an argument column, two spy-only
+labels (justified), and no value that differed: `docs/s4r-remediation.md` R4, E5. The comparison found these differences. Each is fixed as C does it, and
 each fix is checked by the comparison above:
 
 1. **`<tgmath.h>`.** Xash's `xash3d_mathlib.h:21` includes it, so its `atan2`, `sin`, `cos` and `sqrt` on floats are

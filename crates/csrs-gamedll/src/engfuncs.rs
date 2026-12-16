@@ -1302,7 +1302,12 @@ unsafe extern "C" fn LoadFileForMe(filename: *const c_char, pLength: *mut c_int)
 /// `COM_FreeFile`: a buffer this adapter lent; anything else is reported (C would free a foreign pointer).
 unsafe extern "C" fn FreeFile(buffer: *mut c_void) {
     let name = adapter::with(|a| a.lent.remove(&(buffer as usize))).flatten();
-    typed(96, None, name, (), || {
+    typed(96, None, name.clone(), (), || {
+        if report::logging() {
+            // The spy's `a.name`: the file this buffer came from, null for one it did not lend (`FreeFile(NULL)` after a
+            // failed load). S4-R R4: compared as a fact, since there is no argument column for null.
+            report::fact("a.name", name.unwrap_or_else(|| "null".into()));
+        }
         if !buffer.is_null() && adapter::with(|a| a.heap.mem.return_file(buffer)) != Some(true) {
             report::bad_arg(96, "a buffer the engine did not lend");
         }
@@ -1578,7 +1583,7 @@ unsafe extern "C" fn SetPhysicsKeyValue(pClient: *const Edict, key: *const c_cha
     let (key, value) = unsafe { (text(120, key), text(120, value)) };
     typed(120, tag(pClient as *mut Edict), key.clone(), (), || {
         if report::logging() {
-            report::fact("a.v", value.clone().unwrap_or_default());
+            report::fact("a.val", value.clone().unwrap_or_default());
         }
         let (Some(c), Some(key), Some(value)) = (client_of_edict(pClient), key, value) else {
             report::bad_arg(120, "not a client, or a null key or value");
@@ -1876,7 +1881,7 @@ unsafe extern "C" fn SetClientKeyValue(clientIndex: c_int, infobuffer: *mut c_ch
     typed(109, None, key.clone(), (), || {
         let logging = report::logging();
         if logging {
-            report::fact("a.v", value.clone().unwrap_or_default());
+            report::fact("a.val", value.clone().unwrap_or_default());
             report::fact("a.client", clientIndex.to_string());
             // SAFETY: the game's info buffer, a C string (null: none).
             report::fact("a.buf", unsafe { text(109, infobuffer) }.unwrap_or_default());
@@ -1922,6 +1927,7 @@ unsafe extern "C" fn SetKeyValue(infobuffer: *mut c_char, key: *mut c_char, valu
         let buf_text = || if infobuffer.is_null() { "null".to_owned() } else { unsafe { c_str_lossy(infobuffer) }.unwrap_or_default() };
         if report::logging() {
             report::fact("a.buf", buf_text());
+            report::fact("a.val", v.clone());
         }
         let server = adapter::with(|a| infobuffer == a.serverinfo.ptr()).unwrap_or(false);
         let done = if server {
@@ -2790,6 +2796,10 @@ unsafe extern "C" fn TraceHull(v1: *const f32, v2: *const f32, fNoMonsters: c_in
         let r = region::current();
         let done = with_cx(34, None, |cx| {
             if report::logging() {
+                // The spy's `a.s`/`a.e` are the start and end points (S4-R R4: compared as facts, `c_arg` has no
+                // argument column for `TraceHull`).
+                report::fact("a.s", report::vec3(start));
+                report::fact("a.e", report::vec3(end));
                 report::fact("a.nm", fNoMonsters.to_string());
                 report::fact("a.hull", hullNumber.to_string());
                 report::fact("a.skip", edict_text(cx, pentToSkip));
@@ -2843,10 +2853,10 @@ unsafe extern "C" fn TraceTexture(pTextureEntity: *mut Edict, v1: *const f32, v2
         };
         let name = active::with_cx(36, None, |cx| cx.trace_texture(e, a, b));
         if report::logging() {
-            // The spy's keys: `ent`, `s`, `e` (the end, which the comparison leaves to the edict column), `r`.
+            // The spy's keys: `ent`, `s`, `e` (the end point), `r`.
             let _ = active::try_cx(|cx| report::fact("a.ent", edict_text(cx, pTextureEntity)));
             report::fact("a.s", report::vec3(a));
-            report::fact("a.v2", report::vec3(b));
+            report::fact("a.e", report::vec3(b));
             report::fact("r.r", name.as_deref().map_or_else(|| "null".into(), |n| String::from_utf8_lossy(n).into_owned()));
         }
         let Some(name) = name else { return ptr::null() };
