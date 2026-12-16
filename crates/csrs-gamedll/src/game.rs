@@ -911,16 +911,25 @@ pub(crate) fn ev_cmd_start(dll: &DllFunctions, cx: &mut AnyCx<'_>, c: ClientId, 
     if p.is_null() {
         return;
     }
-    let ucmd = csrs_pmove_world::c_usercmd(cmd);
-    // SAFETY: the game's function on a live record and a `usercmd_t` on the stack for the call.
-    call_in(cx, "dll.CmdStart", tag(e), None, || unsafe { f(p, &ucmd, seed) });
+    // Every byte the game is given is written, padding zero (S4-R R5, review M1): the buffer is the i386 image, and the
+    // log below records the same bytes.
+    let ucmd = UserCmdImage(usercmd_bytes(&csrs_pmove_world::c_usercmd(cmd)));
+    let up = ucmd.0.as_ptr().cast::<csrs_abi::pm::UserCmd>();
+    // SAFETY: the game's function on a live record and a 4-aligned, fully initialized 52-byte `usercmd_t` image on
+    // the stack for the call (the layout is the same on i386 and x86-64: `UserCmdImage`'s assertion).
+    call_in(cx, "dll.CmdStart", tag(e), None, || unsafe { f(p, up, seed) });
     if report::logging() {
         // The spy's record: the seed, and the command's 52 bytes as hex (S4 task 9, the bots' commands).
         let at = report::last_exited();
         report::set_fact(at, "a.seed", seed.to_string());
-        report::set_fact(at, "a.cmd", usercmd_bytes(&ucmd).iter().map(|b| format!("{b:02x}")).collect());
+        report::set_fact(at, "a.cmd", ucmd.0.iter().map(|b| format!("{b:02x}")).collect());
     }
 }
+
+/// A `usercmd_t` as bytes, aligned for the struct.
+#[repr(C, align(4))]
+struct UserCmdImage([u8; 52]);
+const _: () = assert!(core::mem::size_of::<csrs_abi::pm::UserCmd>() == 52 && core::mem::align_of::<csrs_abi::pm::UserCmd>() <= 4);
 
 /// `usercmd_t`'s 52 bytes in the i386 layout (`csrs_abi::pm::UserCmd`), padding zero, as C's designated initializer
 /// leaves it (`pfnRunPlayerMove`, `sv_game.c:3812-3821`) and the spy records it. Written from the fields: Rust gives

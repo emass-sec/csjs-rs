@@ -17,7 +17,7 @@ reasoning only; **[untested]** behaviour that no test exercises.
 | R2 | H4 | open | | | |
 | R3 | H3 | open | | | |
 | R4 | H5 | open | | | |
-| R5 | M1 | open | | | |
+| R5 | M1 | **done** | `csrs-gamedll/src/game.rs` `ev_cmd_start`: the buffer is a 4-aligned 52-byte image built by `usercmd_bytes` (every byte written, padding zero); the log records the same bytes | `csrs-gamedll/tests/cmd_buffer.rs` (in `experiments/miri/run.sh` through the crate) | E3 |
 | R6 | M2 | open | | | |
 | R7 | M4 | open | | | |
 | R8 | M3 | open | | | |
@@ -82,6 +82,13 @@ require reproducing a denial of service (D35).
   would fail there is **[inferred]** from the code (no deadline, no pong limit, no fragment cap existed).
 - The listen default is checked by reading only; every script already passes `--listen` and publishes ports on
   127.0.0.1.
+
+**E3 (R5), 2026-12-16** [ran]
+- `cargo miri test -p csrs-gamedll --test cmd_buffer`, the stand-in's `CmdStart` reading all 52 bytes: **passed** on
+  x86-64 (`csrs-miri`) and i686 (`csrs-miri-i686`), each under Stacked Borrows and Tree Borrows with strict provenance.
+- The same test with `bf56316`'s `game.rs` (x86-64, Stacked Borrows): Miri reports *Undefined Behavior: constructing
+  invalid value of type [u8; 52]: at [3], encountered uninitialized memory*. The old code was not run on i686.
+- Natively: passed; padding bytes 3, 29, 34, 35 are zero and the fields sit at C's offsets.
 
 ## 6. Proposed departures from the review's acceptance criteria
 

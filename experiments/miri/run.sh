@@ -22,7 +22,8 @@ run "$@"
 # csrs-gamedll (task 6b-R): the nested-callback design must be sound under both aliasing models, so it runs under
 # Stacked Borrows and under Tree Borrows every time (each with strict provenance), plus MIRIFLAGS when set. Covers the
 # unit tests, the stand-in (tests/boundary.rs: nested OnFree and SetAbsBox chains, the poisoned panic), the review's
-# probes (tests/probes.rs, P1-P6) and the dual-store scenario (tests/dual_store.rs, short under Miri).
+# probes (tests/probes.rs, P1-P6), the dual-store scenario (tests/dual_store.rs, short under Miri) and the CmdStart
+# buffer probe (tests/cmd_buffer.rs, S4-R R5: every byte of the usercmd_t is read).
 gamedll() {
   echo "== crates/csrs-gamedll, MIRIFLAGS='$1'"
   docker run --rm --network none -e CARGO_NET_OFFLINE=true -u "$(id -u):$(id -g)" -e HOME=/tmp \

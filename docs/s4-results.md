@@ -4097,7 +4097,11 @@ each fix is checked by the comparison above:
 5. **Deactivation drops the bots** (`SV_InactivateClients`, `sv_frame.c:946-950`): `ClientDisconnect` for each, before
    `ServerDeactivate`. It was a reported deviation since 6e.
 6. **The `CmdStart` usercmd's padding is zero**, as C's initializer leaves it. Ours was stack bytes, which the game
-   could read and which Rust gives no value. It is now written from the fields.
+   could read and which Rust gives no value. ~~It is now written from the fields.~~ *Corrected by S4-R R5
+   (2026-12-16; review M1): as first written, only the copy for the log was written from the fields; the buffer given
+   to the game was still a struct literal whose padding bytes (3, 29, 34, 35) were uninitialized, so the comparison
+   reported equality for bytes C never received. The buffer is now the 52-byte image itself, and the log records the
+   same bytes. A stand-in that reads every byte under Miri checks it (`csrs-gamedll/tests/cmd_buffer.rs`).*
 7. **Logging only:** `Cmd_Argv`/`Argc`/`Args` and `Voice_Get`/`SetClientListening` are typed with their facts;
    `CreateEntity`, `FindEntityInSphere`, `PointContents`, `InfoKeyValue`, `SetClientKeyValue`, `SetClientMaxspeed`,
    `TraceTexture`, `SetView`, `Touch` (the other entity) and `PM_Move` (server, player) record what C's log records.
