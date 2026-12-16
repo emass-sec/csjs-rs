@@ -37,4 +37,4 @@ jumps = [(max(abs(a - b) for a, b in zip(org(seen[i][1]), org(seen[i - 1][1]))),
 _, at = max(jumps)
 print(f'{run}: victim entity {victim}; respawn at t={seen[at][0]:.3f}')
 for t, s in seen[max(0, at - 1):at + after]:
-    print(f'  t={t:8.3f} blending[0]={s.get("blending[0]")} gaitsequence={s.get("gaitsequence")} origin(raw)={org(s)}')
+    print(f'  t={t:8.3f} blending[0]={s.get("blending[0]")} gaitsequence={s.get("gaitsequence")} origin(raw)={org(s)} angles(raw)={[s.get(f"angles[{k}]") for k in range(3)]}')
