@@ -66,7 +66,7 @@ else
   docker run -d --name csrs-6c-server --network "$NET" --memory 1g -u "$(id -u):$(id -g)" \
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$SERVER_BIN,dst=/csrs-server,readonly" \
     --mount "type=bind,src=$GAMELIB,dst=/lib/cs_server.so,readonly" --entrypoint /csrs-server csrs-rust-i686 \
-    --root /data --game library --library /lib/cs_server.so --map de_dust2 --maxplayers 4 --max-edicts 2048 \
+    --root /data --game library --library /lib/cs_server.so --map de_dust2 --listen 0.0.0.0:27016 --maxplayers 4 --max-edicts 2048 \
     --cvar hostname=s6c --cvar mp_freezetime=0 --cvar mp_roundtime=1 --seconds "$((SECONDS_RUN + 15))" ${SERVER_ARGS:-} > /dev/null
 fi
 docker run -d --name csrs-6c-proxy --network "$NET" -u "$(id -u):$(id -g)" -v "$OUT:/out" \
