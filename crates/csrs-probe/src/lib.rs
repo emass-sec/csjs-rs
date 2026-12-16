@@ -54,6 +54,9 @@ pub struct Command {
     pub sidemove: f32,
     pub upmove: f32,
     pub buttons: u16,
+    /// The client's interpolation time in ms (`ex_interp * 1000`); the server's rewind reads it (0: one update
+    /// interval, `sv_pmove.c`).
+    pub lerp_msec: i16,
 }
 
 impl Command {
@@ -73,6 +76,8 @@ impl Command {
         }
         let o = off("buttons");
         b[o..o + 2].copy_from_slice(&self.buttons.to_le_bytes());
+        let o = off("lerp_msec");
+        b[o..o + 2].copy_from_slice(&self.lerp_msec.to_le_bytes());
         b[off("lightlevel")] = 128;
         b
     }

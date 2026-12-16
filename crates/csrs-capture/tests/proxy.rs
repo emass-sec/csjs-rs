@@ -21,6 +21,21 @@ fn read_exact_n(s: &mut TcpStream, n: usize) -> Vec<u8> {
 
 #[test]
 fn forwards_unchanged_and_records_both_directions() {
+    let rtt = exchange([Duration::ZERO; 2]);
+    assert!(rtt < Duration::from_millis(150), "{rtt:?}");
+}
+
+/// Simulated latency (S4-R R3): the same bytes, held 60 ms to the server and 90 ms to the client, so the client's
+/// round trip is at least 150 ms.
+#[test]
+fn delays_each_direction_and_still_forwards_unchanged() {
+    let rtt = exchange([Duration::from_millis(60), Duration::from_millis(90)]);
+    assert!(rtt >= Duration::from_millis(150) && rtt < Duration::from_millis(400), "{rtt:?}");
+}
+
+/// One request and reply through the proxy with the given one-way delays, every check below; returns the time from
+/// the client's write to the end of its reply.
+fn exchange(delay: [Duration; 2]) -> Duration {
     let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
     let up_addr = upstream.local_addr().unwrap().to_string();
     // Client frame: masked binary, 6 bytes (an out-of-band "getc").
@@ -44,18 +59,20 @@ fn forwards_unchanged_and_records_both_directions() {
         got
     });
 
-    let dir = std::env::temp_dir().join(format!("csrs-capture-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("csrs-capture-test-{}-{}", std::process::id(), delay[1].as_millis()));
     std::fs::create_dir_all(&dir).unwrap();
     let cap = dir.join("t.cap");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let cap2 = cap.clone();
-    std::thread::spawn(move || proxy::serve(listener, &up_addr, &cap2));
+    std::thread::spawn(move || proxy::serve(listener, &up_addr, &cap2, delay));
 
     let mut c = TcpStream::connect(addr).unwrap();
+    let sent_at = Instant::now();
     c.write_all(&client_bytes).unwrap();
     let mut got = Vec::new();
     c.read_to_end(&mut got).unwrap();
+    let rtt = sent_at.elapsed();
     assert_eq!(got, server_bytes, "client received the upstream's bytes unchanged");
     assert_eq!(fake.join().unwrap(), client_bytes, "upstream received the client's bytes unchanged");
     drop(c);
@@ -86,4 +103,5 @@ fn forwards_unchanged_and_records_both_directions() {
     assert_eq!(recs.iter().filter(|r| r.kind == Kind::Close).count(), 2);
     assert!(recs.iter().all(|r| r.conn == 1));
     assert!(!recs.iter().any(|r| r.kind == Kind::Error));
+    rtt
 }

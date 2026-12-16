@@ -17,8 +17,11 @@
 #
 # VICTIM_ARGS (S4 6e): more csrs-probe arguments for the victim (`--face`, a purchase); SHOOTER_ARGS: the shooter's aim
 # and attack arguments in place of the two windows above (e2e/s4/head-aim.sh sets both).
+# SPY=1: the game library behind csrs-spy with its call log (private/s6d/<run>/spy/calllog.jsonl), on either server.
 # Usage: GAME_DATA=<game-data root> [SERVER=rust|c] [SECONDS_RUN=110] [BUY=8] [FIRE1=12] [FIRE2=80] e2e/s4/combat.sh <run>
-# Extra server settings: SERVER_ARGS for the Rust server (e.g. "--cvar sv_unlag=0"), C_ARGS for C (e.g. "+sv_unlag 0").
+# Extra server settings: SERVER_ARGS for the Rust server (e.g. "--cvar sv_unlag=0"; the run directory is /out in its
+# container, for --movelog), C_ARGS for C (e.g. "+sv_unlag 0"). PROXY_ARGS: more csrs-capture proxy arguments (S4-R R3:
+# "--delay-ms 50" adds 100 ms of round trip to every client, e2e/s4r/lag-combat.sh).
 # Output (gitignored): private/s6d/<run>/: capture.cap, probe-*.jsonl, server.log, proxy.log, verify-*.txt,
 # reference.txt, stats.txt.
 set -eu
@@ -35,12 +38,17 @@ FIRE2="${FIRE2:-80}"
 SERVER="${SERVER:-rust}"
 ENGINE="$(realpath "${ENGINE:-$ROOT/target/refs/engine-sse2/xash}")"
 [ -e "$OUT" ] && { echo "$OUT exists: choose another run name" >&2; exit 1; }
-docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/src/target/.cargo-home \
-  -e CARGO_NET_OFFLINE=true -v "$ROOT:/src" -w /src csrs-rust-i686 \
-  cargo build -q --release -p csrs-host --bin csrs-server --target i686-unknown-linux-gnu
-"$ROOT/scripts/cargo.sh" build -q --release -p csrs-host --bin csrs-probe -p csrs-capture
-SERVER_BIN="$ROOT/target/i686-unknown-linux-gnu/release/csrs-server"
-PROBE="$ROOT/target/release/csrs-probe"
+# SKIP_BUILD=1 with SERVER_BIN, PROBE and CAPTURE: run binaries built and copied once (e2e/s4r/lag-matrix.sh).
+if [ "${SKIP_BUILD:-0}" != 1 ]; then
+  docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/src/target/.cargo-home \
+    -e CARGO_NET_OFFLINE=true -v "$ROOT:/src" -w /src csrs-rust-i686 \
+    cargo build -q --release -p csrs-host --bin csrs-server --target i686-unknown-linux-gnu
+  # Both binaries named: a --bin filter applies to every package given, and alone it left csrs-capture's unbuilt.
+  "$ROOT/scripts/cargo.sh" build -q --release -p csrs-host -p csrs-capture --bin csrs-probe --bin csrs-capture
+fi
+SERVER_BIN="$(realpath "${SERVER_BIN:-$ROOT/target/i686-unknown-linux-gnu/release/csrs-server}")"
+PROBE="$(realpath "${PROBE:-$ROOT/target/release/csrs-probe}")"
+CAPTURE="$(realpath "${CAPTURE:-$ROOT/target/release/csrs-capture}")"
 mkdir -p "$OUT"
 # The Windows host's free commit (docs/headless-browser-memory.md): refuse to start below HOST_START_MB, and stop the
 # clients if it falls below HOST_FLOOR_MB, as e2e/s4/browser.sh does.
@@ -79,15 +87,23 @@ if [ "$SERVER" = c ]; then
     -game cstrike -rodir /data -dll "$DLL" -console +hostname s6d +maxplayers 4 \
     +sys_ticrate 100 +mp_freezetime 0 +mp_roundtime 1 +mp_friendlyfire 1 +mp_startmoney 16000 ${C_ARGS:-} +map de_dust2 > /dev/null
 else
-  docker run -d --name csrs-6d-server --network "$NET" --memory 1g -u "$(id -u):$(id -g)" \
+  # SPY=1 (S4-R R8): the same spy and call log as for C, loaded by csrs-server as its game library; the spy loads
+  # cs_server.so (its DT_NEEDED) from /lib.
+  LIB=/lib/cs_server.so; SPY_ARGS=""
+  if [ "${SPY:-0}" = 1 ]; then
+    mkdir -p "$OUT/spy"; LIB=/spy/libcsrs_spy.so
+    SPY_ARGS="--mount type=bind,src=$ROOT/target/i686-unknown-linux-gnu/release/libcsrs_spy.so,dst=/spy/libcsrs_spy.so,readonly -e LD_LIBRARY_PATH=/lib -e CSRS_SPY_OUT=/out/spy -e CSRS_SPY_CALLLOG=1"
+  fi
+  # shellcheck disable=SC2086 # SPY_ARGS is a list of arguments
+  docker run -d --name csrs-6d-server --network "$NET" --memory 1g -u "$(id -u):$(id -g)" $SPY_ARGS \
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$SERVER_BIN,dst=/csrs-server,readonly" \
-    --mount "type=bind,src=$GAMELIB,dst=/lib/cs_server.so,readonly" --entrypoint /csrs-server csrs-rust-i686 \
-    --root /data --game library --library /lib/cs_server.so --map de_dust2 --listen 0.0.0.0:27016 --maxplayers 4 --max-edicts 2048 \
+    --mount "type=bind,src=$GAMELIB,dst=/lib/cs_server.so,readonly" -v "$OUT:/out" --entrypoint /csrs-server csrs-rust-i686 \
+    --root /data --game library --library "$LIB" --map de_dust2 --listen 0.0.0.0:27016 --maxplayers 4 --max-edicts 2048 \
     $([ "${DUEL:-0}" = 1 ] && echo --duel 3,2) --cvar hostname=s6d --cvar mp_freezetime=0 --cvar mp_roundtime=1 --cvar mp_friendlyfire=1 --cvar mp_startmoney=16000 --seconds "$((SECONDS_RUN + 15))" ${SERVER_ARGS:-} > /dev/null
 fi
 docker run -d --name csrs-6d-proxy --network "$NET" -u "$(id -u):$(id -g)" -v "$OUT:/out" \
-  --mount "type=bind,src=$ROOT/target/release/csrs-capture,dst=/csrs-capture,readonly" \
-  rust:1-bookworm /csrs-capture proxy --listen 0.0.0.0:27016 --upstream csrs-6d-server:27016 -o /out/capture.cap >/dev/null
+  --mount "type=bind,src=$CAPTURE,dst=/csrs-capture,readonly" \
+  rust:1-bookworm /csrs-capture proxy --listen 0.0.0.0:27016 --upstream csrs-6d-server:27016 -o /out/capture.cap ${PROXY_ARGS:-} >/dev/null
 if [ "$SERVER" = c ]; then sleep 8; else sleep 4; fi
 # The server's memory and CPU while the session runs.
 ( while docker inspect csrs-6d-server >/dev/null 2>&1; do

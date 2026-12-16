@@ -21,8 +21,9 @@ const IN_BACK: u16 = 1 << 4;
 const DELTA_LST: &[u8] = include_bytes!("../../csrs-delta/tests/fixtures/synthetic-delta.lst");
 
 /// Runs two probes for 3 s with `sv_unlag` set as given and the shooter's datagrams to the server held `delay` ticks
-/// of 10 ms; returns what the game saw (see [`Synth::origins_seen`]) and the engine's messages.
-fn session(unlag: &str, delay: usize) -> (Seen, Vec<String>, Vec<String>) {
+/// of 10 ms; returns what the game saw (see [`Synth::origins_seen`]) and the engine's messages. `fault`: the engine
+/// puts rewound players back off by 1/8 unit (the restoration checks' negative control).
+fn session(unlag: &str, delay: usize, fault: bool) -> (Seen, Vec<String>, Vec<String>) {
     let tables = Tables::from_delta_lst(DELTA_LST).expect("fixture tables");
     let mut e = engine(4);
     e.set_delta(tables.clone(), Box::new(NoEncoder));
@@ -33,6 +34,9 @@ fn session(unlag: &str, delay: usize) -> (Seen, Vec<String>, Vec<String>) {
     e.load_map(&mut g, "synth", &map(lump)).unwrap();
     e.set_cvar("sv_unlag", unlag);
     e.set_move_log(true);
+    if fault {
+        e.inject_unlag_restore_fault();
+    }
     let mut net = NetServer::new(tables.clone(), 4);
     let mut tr = MemoryTransport::default();
     let peers = [Peer { id: 9, addr: [10, 0, 0, 9], port: 27005 }, Peer { id: 10, addr: [10, 0, 0, 10], port: 27005 }];
@@ -85,10 +89,10 @@ fn session(unlag: &str, delay: usize) -> (Seen, Vec<String>, Vec<String>) {
     (g.origins_seen, e.take_messages(), log)
 }
 
-/// The move log's rewind counters over a session (players moved, put back, left where the game put them); each line
-/// must list its commands' msec and no clock-gate refusal.
-fn rewind_counts(log: &[String]) -> [u64; 3] {
-    let mut sum = [0u64; 3];
+/// The move log's rewind counters over a session (players moved, put back, left where the game put them, put back
+/// but not bit-exact); each line must list its commands' msec and no clock-gate refusal.
+fn rewind_counts(log: &[String]) -> [u64; 4] {
+    let mut sum = [0u64; 4];
     for l in log {
         let lc = l.split("\"lc\":[").nth(1).and_then(|x| x.split(']').next()).expect("lc field");
         for (k, v) in lc.split(',').enumerate() {
@@ -134,21 +138,32 @@ fn views(seen: &Seen, delay: f32) -> (usize, usize, usize) {
 #[test]
 fn a_lag_compensated_command_sees_the_other_player_where_its_client_saw_it_and_it_is_put_back_exactly() {
     for delay in [0, 10] {
-        let (seen, messages, log) = session("1", delay);
+        let (seen, messages, log) = session("1", delay, false);
         let (rewound, current, own) = views(&seen, delay as f32 * 0.01);
         eprintln!("delay {delay}: rewound {rewound}, current {current}, own {own}");
         assert!(rewound > 100 && own > 100, "delay {delay}: rewound {rewound}, current {current}, own {own}");
         assert!(!messages.iter().any(|m| m.contains("lag compensation")), "{messages:?}");
         // The move log (PT phase 2 diagnostics) counts the same: every rewound player put back, none left.
-        let [moved, back, left] = rewind_counts(&log);
-        assert!(moved > 100 && back == moved && left == 0, "delay {delay}: moved {moved}, put back {back}, left {left}");
+        let [moved, back, left, inexact] = rewind_counts(&log);
+        assert!(moved > 100 && back == moved && left == 0 && inexact == 0, "delay {delay}: moved {moved}, put back {back}, left {left}, inexact {inexact}");
     }
 }
 
 #[test]
 fn with_sv_unlag_0_nothing_is_rewound() {
-    let (seen, _, log) = session("0", 10);
+    let (seen, _, log) = session("0", 10, false);
     let (rewound, current, own) = views(&seen, 0.1);
     assert!(rewound == 0 && current > 100 && own > 100, "rewound {rewound}, current {current}, own {own}");
-    assert!(!log.is_empty() && rewind_counts(&log) == [0, 0, 0]);
+    assert!(!log.is_empty() && rewind_counts(&log) == [0, 0, 0, 0]);
+}
+
+/// The negative control for both restoration checks: a restore that is off by 1/8 unit is seen by the move log's
+/// bit-exact comparison on every put-back, and by the game-side check that the target starts each command where its
+/// last one left it.
+#[test]
+fn a_restore_that_is_not_exact_is_detected() {
+    let (seen, _, log) = session("1", 10, true);
+    let [moved, back, left, inexact] = rewind_counts(&log);
+    assert!(moved > 100 && back == moved && left == 0 && inexact == back, "moved {moved}, put back {back}, left {left}, inexact {inexact}");
+    assert!(std::panic::catch_unwind(|| views(&seen, 0.1)).is_err(), "the game-side check missed the inexact restore");
 }

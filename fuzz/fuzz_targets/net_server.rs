@@ -149,6 +149,7 @@ fuzz_target!(|data: &[u8]| {
                     sidemove: at(4) * 4.0,
                     upmove: at(5) * 4.0,
                     buttons: u16::from(*b.get(6).unwrap_or(&0)) | (u16::from(*b.get(7).unwrap_or(&0)) << 8),
+                    ..Command::default()
                 });
                 rig.client_frame();
             }
