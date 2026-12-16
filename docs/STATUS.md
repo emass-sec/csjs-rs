@@ -1,10 +1,33 @@
 # STATUS (resume point)
 
-Updated: 2026-12-15, session 32 (**S4 task 9 done (D33); the updated exit-criteria report, `docs/s4-exit-report.md`,
-is ready for the independent review; S4 open; S5 not begun**).
+Updated: 2026-12-16, session 33 (**S4-R at its completion review checkpoint (D35); S5 not begun**).
+Work on branch `s4/r`. Not merged into `stage/s4`; nothing pushed; nothing deployed; no Cloudflare change.
+**The matrix is `docs/s4r-remediation.md`**: every finding of the review, its correction, tests and evidence (E1-E13).
+
+Session 33 (S4-R, D35):
+- **Done:** R1, R4-R7, R10, A1-A5. R9 and R11 are done, pending your check.
+- **Partial:** R2 (P3: the community-map round needs a map from you) and R3 (P4: the oracle plus the synthetic end-to-end
+  test take the place of the live per-shot comparison until a replay harness exists).
+- **Open:** R8, blocked by the host memory guard (free commit under 8,000 MB at two attempts; not overridden). The
+  tools are committed and checked on the existing captures. The four Rust sessions and the C `sv_unlag 0` sessions
+  remain.
+- **Proposed departures, for your decision:** P1 (32 clients, the protocol maximum, not 64), P2 (the 10 ms frame bound
+  measured on the optimized build), P3, P4 (matrix section 6).
+- **Departures from inherited C bugs (D1-D6):** each is written down with its reason.
+- **R9 result:** a mixed world fails earlier than the review predicted. A solid native entity crashes ReGameDLL; a
+  non-solid one is never damaged and hides later entities from the blast. The bot-command contract is in place
+  (`docs/bot-commands.md`).
+- **The full suite** (`GAME_DATA=… scripts/test-all.sh`, after R9 and the R8 tools): exit 0.
+  - Workspace: 486 executed and passed, 5 skipped for missing inputs, 0 failed, 2 ignored.
+  - Inputs required: 9 passed, among them the unlag oracle, 0 skipped.
+  - `gamedll-m1`: 89 test-binary runs passed, 0 failed.
+  - `scripts/clippy.sh`: clean.
+- **Still yours (O1):** the PT phase 2 manual sign-off, browser play against bots, radio playback, blood effects and
+  session replay.
+
+S4 before S4-R (kept for the record):
 **S4 open (D20, D21, D23, D26-D32): waiting for the independent completion review and the final PT phase 2 session.**
-Work on branch `s4/task-6e` (from `stage/s4` at `8e498f8`; **not integrated into `stage/s4`, by D32**). Nothing pushed;
-nothing of the Rust server deployed.
+Work on branch `s4/task-6e` (from `stage/s4` at `8e498f8`; **not integrated into `stage/s4`, by D32**).
 
 Session 32, after D33 (`docs/s4-results.md`, task 9; `docs/s4-exit-report.md`):
 - **Resources** (9-1): Condition Zero is not installed in either Steam library. The files come from the pinned upstream
