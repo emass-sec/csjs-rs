@@ -33,7 +33,7 @@ reasoning only; **[untested]** behaviour that no test exercises.
 | A2 | Exposure requirements document (M7, M8, review 14) | **done** | `docs/network-exposure.md`: E1-E15 mandatory before untrusted clients | (document) | E2 |
 | A3 | Valgrind on a real bot session | open | | | |
 | A4 | Required-input suite reports executed and skipped tests (M12) | open | | | |
-| A5 | `csrs-fs-stdio` corrections (L1, unsafe entry, working-directory warning) | open | | | |
+| A5 | `csrs-fs-stdio` corrections (L1, unsafe entry, working-directory warning) | **done** | `csrs-gamedll/src/fs.rs` `private_dir`: the folder the library is copied into is created by the call itself (mode 0700, never an existing path; the next free name from a per-process counter); the module documents that loading changes the process's working directory for the length of the call. `csrs-fs-stdio` `csrs_fs_install` is `unsafe extern "C"` with its safety contract (it stores the caller's function pointer) | `fs::tests::the_folder_is_new_private_and_never_one_that_exists` (a folder planted under the next name, holding a fake library, is skipped; both folders 0700 and empty); `tests/hostages.rs` with the improved hostages (the real library through the copied file system) | E7 |
 
 ## 3. Every other finding
 
@@ -45,7 +45,7 @@ reasoning only; **[untested]** behaviour that no test exercises.
 | M10 content-based release audit | Before a public release (review 12.3) | deferred |
 | M11 "nothing uploaded" | R11: corrected in place (see R11) | done |
 | M12 silent skips | A4 | open |
-| L1 | A5 | open |
+| L1 | A5 | done |
 | L2-L11 | When the code is touched in S5 (review 14) unless fixed on the way | deferred |
 | O1 manual session | Owner | owner |
 | O2, O3 cloud actions | Owner | owner |
@@ -128,6 +128,15 @@ require reproducing a denial of service (D35).
   in 20 thinks. Negative control (the platform `atan2f`, not committed): i686 differs on 2,879 ticks, wasm32 on 2,343.
 - `scripts/gamedll-m1.sh` (E5's run, with R7 in): all passed, so `VecToAngles`/`VecToYaw` answers stay equal to C.
 - `scripts/test-math.sh`: all targets passed.
+
+**E7 (A5), 2026-12-16** [ran]
+- `scripts/cargo.sh test -p csrs-gamedll --lib fs::`: 2 passed; `-p csrs-fs-stdio`: 1 passed (the entry called through
+  `unsafe`).
+- `tests/hostages.rs` on i686 with the SSE2 library, `MALLOC_PERTURB_=255`, the improved-hostage profile and the
+  rebuilt `csrs-fs-stdio`: passed; the game asked `FileExists` 671 times through the library loaded from the new
+  private folder, all answered. The classic hostage run passed too (it never asks).
+- That the old code would reuse a prepared folder is **[read]** (`create_dir_all` on `csrs-fs-<pid>`), not run.
+- `scripts/clippy.sh`: clean.
 
 ## 6. Proposed departures from the review's acceptance criteria
 
