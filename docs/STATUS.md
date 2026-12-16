@@ -14,13 +14,14 @@ Session 32, after D33 (`docs/s4-results.md`, task 9; `docs/s4-exit-report.md`):
 - **zBot and the improved hostages against C** (9-2, 9-3): four C sessions (`dust2-1`, `dust2-2`, `office-hostages-1`,
   `office-bots-1`). Each is replayed call for call, with every fact both logs record compared, and all four are equal.
   The sessions include navigation, purchases, combat, radio, bomb plants and defusals, and hostages rescued by bots.
-  Fixed on the way: the usercmd's padding bytes; dropping fake clients at deactivation; the find services starting at
+  Fixed on the way: ~~the usercmd's padding bytes~~ *(corrected, S4-R R11/R5, review M1: only the logged copy was
+  fixed then; the buffer given to the game since S4-R R5)*; dropping fake clients at deactivation; the find services starting at
   slot 1, with the sphere search requiring spawned clients; `server.cfg` and the per-map configuration files run from
   the engine's command buffer (9-4).
 - **Players against bots over the network** (9-7): headless players and two bots on the Rust server. The bots killed,
   planted and won rounds. The replay has 0 differing steps. **The browser session was refused twice by the host
   memory guard; the guard was not overridden.** The command is in the exit report.
-- **The profile manifest** (9-6): built, staged with shared objects, and served locally. **Nothing uploaded.**
+- **The profile manifest** (9-6): built, staged with shared objects, and served locally. ~~**Nothing uploaded.**~~ *Corrected (S4-R R11, review M11):* true when written; later the Condition Zero profile was uploaded to R2 and, because access to the store is not authenticated, deleted again (608 objects and its manifest; D34).
 - **Waiting on you:** the independent review of `docs/s4-exit-report.md`; approval of any R2 upload of the bot and
   hostage files; the browser session with bots when the host has the memory; the manual PT phase 2 session (now
   possible with bots: the exit report, section 6).

@@ -213,7 +213,7 @@ this on the Rust engine (one `FileExists`, answered false).
      - *Recommendation:* (a), locally, for S4 task 9. Decide (b) in S5, when bots become a feature players use.
 4. **Hygiene:** names and hashes may be committed; content never. `scripts/hygiene.sh` already rejects game files. The
    pins are text.
-5. **R2:** nothing uploaded. After your review: the objects (content-addressed, as today), a new manifest build, the
+5. **R2:** ~~nothing uploaded.~~ *Corrected (S4-R R11, review M11):* true when written; later the Condition Zero profile was uploaded to R2 and, because access to the store is not authenticated, deleted again (608 objects and its manifest; D34). After your review: the objects (content-addressed, as today), a new manifest build, the
    rollback pointer kept, as in 6e-2 and 6e-13.
 
 ## 9. Plan

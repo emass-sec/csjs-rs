@@ -51,7 +51,7 @@ and the script.
 | 32 | `pfnTraceToss` | stub | 0 | 0 |  | No call site. |
 | 33 | `pfnTraceMonsterHull` | implemented | 1411 | 1 |  |  |
 | 34 | `pfnTraceHull` | implemented | 635 | 6 |  |  |
-| 35 | `pfnTraceModel` | stub | 0 | 0 |  | `UTIL_CountPlayersInBrushVolume` (`dlls/util.cpp:868`): `trigger_changelevel`'s player percentage (`dlls/triggers.cpp:1384-1390`) and `game_zone_player` (`dlls/maprules.cpp:443`); on no stock map. |
+| 35 | `pfnTraceModel` | stub | 0 | 0 |  | `UTIL_CountPlayersInBrushVolume` (`dlls/util.cpp:868`): `trigger_changelevel`'s player percentage (`dlls/triggers.cpp:1384-1390`) and `game_zone_player` (`dlls/maprules.cpp:443`); on no stock map. *Corrected (S4-R R11, review H4):* "on no stock map" understated it: `game_zone_player` is common on community maps, which are in scope, and reaching the stub aborts the whole server (fail-stop). Treated as blocking: S4-R R2. |
 | 36 | `pfnTraceTexture` | implemented | 401 | 6 |  |  |
 | 37 | `pfnTraceSphere` | stub | 0 | 0 |  | No call site. |
 | 38 | `pfnGetAimVector` | stub | 0 | 0 |  | `UTIL_GetAimVector` only (`dlls/util.cpp:988-991`), `NOXREF` with no caller. |
@@ -121,7 +121,7 @@ and the script.
 | 102 | `pfnSetClientMaxspeed` | implemented | 42 | 14 |  |  |
 | 103 | `pfnCreateFakeClient` | implemented | 16 | 4 |  |  |
 | 104 | `pfnRunPlayerMove` | implemented | 62566 | 4 |  |  |
-| 105 | `pfnNumberOfEntities` | missing | 0 | 0 |  | Respawning map-placed weapons (`dlls/multiplay_gamerules.cpp:4229`); on no stock map. |
+| 105 | `pfnNumberOfEntities` | missing | 0 | 0 |  | Respawning map-placed weapons (`dlls/multiplay_gamerules.cpp:4229`); on no stock map. *Corrected (S4-R R11, review H4):* "on no stock map" understated it: map-placed weapons that respawn are common on community maps, which are in scope, and reaching the missing slot aborts the whole server (fail-stop). Treated as blocking: S4-R R2. |
 | 106 | `pfnGetInfoKeyBuffer` | implemented | 265 | 18 |  |  |
 | 107 | `pfnInfoKeyValue` | implemented | 352 | 14 |  |  |
 | 108 | `pfnSetKeyValue` | implemented | 27 | 18 |  |  |
