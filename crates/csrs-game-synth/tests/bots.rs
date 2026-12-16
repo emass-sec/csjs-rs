@@ -159,3 +159,40 @@ fn the_engines_own_draws_follow_the_c_order_and_nothing_else() {
     }
     assert_eq!(e.rng().state(), expect.state(), "one seed per bot command");
 }
+
+/// S4-R R9, the bot-command contract (`docs/bot-commands.md`): a native game's bot walks with no legacy hooks and no
+/// `RunPlayerMove`. The synthetic game returns the same command for its bot each frame (`Game::bot_commands`); the
+/// engine runs it after `StartFrame`, through the same path as `RunPlayerMove` (the seed drawn first, the clock gate).
+#[test]
+fn a_native_bot_walks_by_the_bot_command_contract() {
+    let run = || {
+        let mut e = engine(4);
+        let mv = BotMove { msec: 10, forwardmove: 250.0, ..BotMove::default() };
+        let mut g = Synth::default();
+        e.init(&mut g);
+        e.load_map(&mut g, "synth", &map(LUMP)).unwrap();
+        e.set_calllog(true);
+        let c = ClientId(0);
+        e.fake_connect(&mut g, "bot").unwrap();
+        e.client_connect(&mut g, c, "bot").unwrap();
+        e.game_put_in_server(&mut g, c);
+        // The game names its bot once it has one (the map's settle frames ran before).
+        g.bot_move = Some((c, mv));
+        let start = e.store().get(1).unwrap().origin();
+        for _ in 0..300 {
+            e.frame(&mut g);
+        }
+        let order: Vec<String> = e.calllog().lines.iter().map(|l| l.name).filter(|n| matches!(*n, "dll.StartFrame" | "dll.BotCommands" | "dll.CmdStart")).take(6).map(String::from).collect();
+        let rng = format!("{:?}", e.rng().state());
+        (start, e.store().get(1).unwrap().origin(), cmdstarts(&e), e.take_messages(), order, rng)
+    };
+    let (start, end, starts, messages, order, rng) = run();
+    // Each frame: StartFrame, then the bot's command run inside the contract's step, before entity physics.
+    assert_eq!(order[..3], ["dll.StartFrame", "dll.BotCommands", "dll.CmdStart"], "{order:?}");
+    assert!((200..=300).contains(&starts), "{starts} commands ran; {messages:?} {order:?}");
+    assert!(end[0] - start[0] > 100.0 && end[1] == start[1], "the bot did not walk: {start:?} -> {end:?}");
+    assert!(!messages.iter().any(|m| m.contains("not run") || m.contains("refused")), "{messages:?}");
+    // The same inputs, the same walk and the same generator: deterministic.
+    let again = run();
+    assert_eq!((again.1, again.2, again.5), (end, starts, rng));
+}

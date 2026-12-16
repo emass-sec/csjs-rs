@@ -386,6 +386,6 @@ pub trait Context: Query {
     fn create_fake_client(&mut self, name: &str) -> Option<EntityId>;
     /// `RunPlayerMove`: one command for a fake client, run now (`SV_RunCmd`), its game events called back nested.
     /// **Compatibility only**, as [`Context::server_execute`]'s game commands: without legacy hooks it is refused
-    /// with a console message. `false` when it did nothing (no spawned fake client for `e`).
+    /// with a console message; a native game returns its bots' commands from [`crate::Game::bot_commands`]. `false` when it did nothing (no spawned fake client for `e`).
     fn run_player_move(&mut self, e: EntityId, mv: &crate::movement::BotMove) -> bool;
 }
