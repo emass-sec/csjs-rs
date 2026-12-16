@@ -353,6 +353,7 @@ where
     let cl = &mut e.clients[usize::from(c.0)];
     let report = !cl.fake;
     if !cl.cmd_clock.admit(cmd.msec, realtime, report) {
+        e.move_diag.refused += 1;
         return;
     }
     if cmd.msec > 50 {
@@ -368,6 +369,7 @@ where
     if !fake {
         crate::unlag::setup(e, game, c);
     }
+    e.move_diag.ran += 1;
     run_moved(e, game, c, cmd, seed);
     if !fake {
         crate::unlag::restore(e, game, c);

@@ -50,6 +50,8 @@ pub struct Server<G, S: EntityStore = NativeStore> {
     pub frame_costs: Vec<f64>,
     /// The recording's first write error (the session goes on; the recording stops being complete).
     pub record_error: Option<std::io::Error>,
+    /// The move log's file (`csrs-server --movelog`): the engine's lines, written after each frame, live or replayed.
+    pub movelog: Option<std::io::BufWriter<std::fs::File>>,
 }
 
 /// What a replay found ([`Server::replay`]).
@@ -109,7 +111,7 @@ where
         engine.console_command(&mut game, &format!("exec {server_cfg}"));
         engine.load_map(&mut game, &cfg.map, &bsp).map_err(|e| format!("map {}: {e:?}", cfg.map))?;
         let net = NetServer::new(tables, cfg.max_clients);
-        Ok(Server { engine, game, net, timer: HostTimer::new(now, cfg.ticrate), recorder: None, meter: Meter::default(), frame_costs: Vec::new(), record_error: None })
+        Ok(Server { engine, game, net, timer: HostTimer::new(now, cfg.ticrate), recorder: None, meter: Meter::default(), frame_costs: Vec::new(), record_error: None, movelog: None })
     }
 
     /// One pass of the host loop at wall-clock `now`: the listener polled, closed peers dropped, and a server frame
@@ -136,6 +138,7 @@ where
                 let mut rt = Recording { inner: &mut *t, rec: self.recorder.as_mut(), meter: &mut self.meter, error: &mut self.record_error };
                 self.net.frame(&mut self.engine, &mut self.game, &mut rt, f);
                 self.frame_costs.push(began.elapsed().as_secs_f64());
+                self.write_move_log();
                 t.poll(now);
                 true
             }
@@ -183,6 +186,7 @@ where
                     }
                     self.net.frame(&mut self.engine, &mut self.game, &mut mem, *f);
                     out.frames += 1;
+                    self.write_move_log();
                 }
                 // The step's end: what this server sent during it, against the recorded digest.
                 Event::Sent { count, digest } => {
@@ -206,6 +210,23 @@ where
             k += 1;
         }
         out
+    }
+
+    /// Turns the move log on, written to `w` after each frame (PT phase 2 diagnostics; `Engine::set_move_log`).
+    pub fn set_move_log(&mut self, w: std::io::BufWriter<std::fs::File>) {
+        self.engine.set_move_log(true);
+        self.movelog = Some(w);
+    }
+
+    /// The engine's move-log lines of the frame, to the file. A failed write turns the log off (the session goes on).
+    fn write_move_log(&mut self) {
+        use std::io::Write;
+        let Some(w) = self.movelog.as_mut() else { return };
+        let lines = self.engine.take_move_log();
+        if lines.iter().try_for_each(|l| writeln!(w, "{l}")).is_err() {
+            self.engine.set_move_log(false);
+            self.movelog = None;
+        }
     }
 
     /// Runs until `stop` says so (checked once per frame), sleeping between frames.
