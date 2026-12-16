@@ -18,6 +18,7 @@
 # VICTIM_ARGS (S4 6e): more csrs-probe arguments for the victim (`--face`, a purchase); SHOOTER_ARGS: the shooter's aim
 # and attack arguments in place of the two windows above (e2e/s4/head-aim.sh sets both).
 # Usage: GAME_DATA=<game-data root> [SERVER=rust|c] [SECONDS_RUN=110] [BUY=8] [FIRE1=12] [FIRE2=80] e2e/s4/combat.sh <run>
+# Extra server settings: SERVER_ARGS for the Rust server (e.g. "--cvar sv_unlag=0"), C_ARGS for C (e.g. "+sv_unlag 0").
 # Output (gitignored): private/s6d/<run>/: capture.cap, probe-*.jsonl, server.log, proxy.log, verify-*.txt,
 # reference.txt, stats.txt.
 set -eu
@@ -76,7 +77,7 @@ if [ "$SERVER" = c ]; then
     --mount "type=bind,src=$ENGINE,dst=/csjs/xash,readonly" --mount "type=bind,src=$GAMELIB,dst=/csjs/cs_server.so,readonly" \
     --entrypoint /csjs/xash csjs-public-server \
     -game cstrike -rodir /data -dll "$DLL" -console +hostname s6d +maxplayers 4 \
-    +sys_ticrate 100 +mp_freezetime 0 +mp_roundtime 1 +mp_friendlyfire 1 +mp_startmoney 16000 +map de_dust2 > /dev/null
+    +sys_ticrate 100 +mp_freezetime 0 +mp_roundtime 1 +mp_friendlyfire 1 +mp_startmoney 16000 ${C_ARGS:-} +map de_dust2 > /dev/null
 else
   docker run -d --name csrs-6d-server --network "$NET" --memory 1g -u "$(id -u):$(id -g)" \
     --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$SERVER_BIN,dst=/csrs-server,readonly" \
