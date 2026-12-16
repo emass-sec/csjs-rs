@@ -48,8 +48,13 @@ static CALLBACK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
 /// The host's answer for `FileExists`. Installed by the adapter after it opens this library and before the game does
 /// (both open the same file, so they share this library's one copy).
+///
+/// # Safety
+/// The library keeps `f` and calls it whenever the game asks `FileExists`, from whatever thread the game calls on, until
+/// another call replaces it: `f` must stay valid for the life of the process (or until replaced), be safe to call on
+/// those threads, and accept a C string or null (S4-R A5, review section 9: the entry stores a caller's function pointer).
 #[no_mangle]
-pub extern "C" fn csrs_fs_install(f: Option<FileExistsFn>) {
+pub unsafe extern "C" fn csrs_fs_install(f: Option<FileExistsFn>) {
     CALLBACK.store(f.map_or(core::ptr::null_mut(), |f| f as *mut ()), Ordering::SeqCst);
 }
 
@@ -158,9 +163,11 @@ mod tests {
             let f = core::mem::transmute::<Entry, unsafe extern "C" fn(*mut c_void, *const c_char) -> bool>(*table.add(FILE_EXISTS));
             f(obj, path.as_ptr())
         };
-        csrs_fs_install(None);
+        // SAFETY: no callback, then `exists`, a function that lives for the process and takes any C string.
+        unsafe { csrs_fs_install(None) };
         assert!(!call(c"models/hostage.mdl"), "no host: false");
-        csrs_fs_install(Some(exists));
+        // SAFETY: as above.
+        unsafe { csrs_fs_install(Some(exists)) };
         assert!(call(c"models/hostage.mdl"));
         assert!(!call(c"models/missing.mdl"));
         assert_eq!(METHODS[FILE_EXISTS], "FileExists");

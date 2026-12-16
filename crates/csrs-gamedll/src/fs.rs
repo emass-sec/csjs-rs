@@ -10,10 +10,20 @@
 //! game is then given the engine table with that folder as the working directory, which is restored at once. The
 //! folder is removed after the call: the mapping stays, and the library is never closed (the game never closes it
 //! while running either).
+//!
+//! The folder is created fresh and private (S4-R A5, review L1): mode 0700, by a call that fails if the path exists, so
+//! a folder another user prepared under a predictable name is never used, and the library loaded is the one copied.
+//!
+//! **Working directory.** Handing the game its table changes the whole process's working directory for the length of
+//! that call ([`Prepared::with_cwd`]): any other thread that resolves a relative path meanwhile resolves it in the
+//! temporary folder. The engine makes that call from its one thread before serving; a host embedding the adapter must
+//! not resolve relative paths on other threads while a library is being loaded.
 
 use core::ffi::{c_char, c_int, c_void, CStr};
 use std::ffi::CString;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::active;
 use crate::report;
@@ -60,8 +70,7 @@ type Install = unsafe extern "C" fn(Option<unsafe extern "C" fn(*const c_char) -
 
 impl Prepared {
     pub(crate) fn new(library: &Path) -> Result<Prepared, String> {
-        let dir = std::env::temp_dir().join(format!("csrs-fs-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("temporary folder: {e}"))?;
+        let dir = private_dir(&std::env::temp_dir(), &format!("csrs-fs-{}", std::process::id()))?;
         let p = Prepared { dir };
         let copy = p.dir.join("filesystem_stdio.so");
         std::fs::copy(library, &copy).map_err(|e| format!("copy of {}: {e}", library.display()))?;
@@ -84,7 +93,8 @@ impl Prepared {
         Ok(p)
     }
 
-    /// `f` with this folder as the working directory, restored afterwards.
+    /// `f` with this folder as the working directory, restored afterwards. The working directory is the process's: see
+    /// the module's note.
     pub(crate) fn with_cwd<R>(&self, f: impl FnOnce() -> R) -> Result<R, String> {
         let before = std::env::current_dir().map_err(|e| format!("working directory: {e}"))?;
         std::env::set_current_dir(&self.dir).map_err(|e| format!("working directory: {e}"))?;
@@ -92,6 +102,21 @@ impl Prepared {
         std::env::set_current_dir(&before).map_err(|e| format!("working directory back to {}: {e}", before.display()))?;
         Ok(r)
     }
+}
+
+/// A new folder `base/prefix-N`, mode 0700, created by this call (never one that already exists): the first free `N`
+/// from a per-process counter, at most 64 tries.
+fn private_dir(base: &Path, prefix: &str) -> Result<PathBuf, String> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    for _ in 0..64 {
+        let dir = base.join(format!("{prefix}-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("temporary folder {}: {e}", dir.display())),
+        }
+    }
+    Err(format!("temporary folder: 64 names under {} already taken", base.display()))
 }
 
 impl Drop for Prepared {
@@ -117,4 +142,25 @@ mod tests {
         assert_eq!(r.fs_file_exists, (1, 0));
         assert!(r.panics.is_empty());
     }
+
+    #[test]
+    fn the_folder_is_new_private_and_never_one_that_exists() {
+        let base = std::env::temp_dir().join(format!("csrs-fs-test-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let a = private_dir(&base, "x").unwrap();
+        // The name the counter gives next is taken by someone else's folder, holding a planted library.
+        let n: u32 = a.file_name().unwrap().to_str().unwrap().strip_prefix("x-").unwrap().parse().unwrap();
+        let planted = base.join(format!("x-{}", n + 1));
+        std::fs::create_dir(&planted).unwrap();
+        std::fs::write(planted.join("filesystem_stdio.so"), b"planted").unwrap();
+        let b = private_dir(&base, "x").unwrap();
+        assert_ne!(b, planted, "an existing folder was reused");
+        for d in [&a, &b] {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(d).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::read_dir(d).unwrap().count(), 0);
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 }
+
