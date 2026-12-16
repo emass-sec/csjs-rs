@@ -118,6 +118,54 @@ The report contains:
 The session folder's name, and anything you noticed but did not mark. I read the report, the marks with the log around
 them, the browsers' console logs and the replay, and write them up as PT phase 2's result, or as what to fix first.
 
+## Result (2026-12-16, D37)
+
+PT phase 2 was completed manually by the owner in session `20261216-020626-rust-local`, which passed all 15
+checklist items:
+- two people at once, against each other and against bots;
+- bots moving, fighting, planting and defusing;
+- hit registration on moving targets, headshots and blood;
+- complete radio calls and bot chatter, with positional audio;
+- 16 rounds and over 20 minutes without a crash;
+- stable performance, and an offline replay with 0 differing steps.
+
+One issue is outstanding: about once every one or two minutes, a small forward teleport or a sudden speed-up in
+turning. `docs/pt2-movement-anomaly.md` has the analysis. The recording shows single-command view jumps of 45 to 75
+degrees that come from the client's own commands; the forward teleport is not in the server's data.
+
+## Movement anomaly: comparison sessions
+
+These are three sessions of about 10 minutes each: Rust with lag compensation, Rust without, and the C reference. Use
+the same browser, the same settings and the same eight bots for all three. Run them one at a time, because they share
+port 27016.
+
+1. Terminal 1 (one of these each time):
+   ```sh
+   CAPTURE=1 scripts/play-pt2.sh                   # Rust, sv_unlag 1
+   CAPTURE=1 UNLAG=0 scripts/play-pt2.sh           # Rust, sv_unlag 0
+   CAPTURE=1 SERVER=c scripts/play-pt2.sh          # the C reference, the same profile and settings
+   ```
+   `CAPTURE=1` puts the capture proxy in front of the server. The capture holds both directions with times, for
+   either server. The Rust server also writes its move log live.
+2. Terminal 2: `scripts/play-monitor.sh`. Terminal 3: `scripts/play-browser.sh` (the same browser and window size each
+   time).
+3. In the game console (`~`): `developer 1; cl_showerror 1`.
+4. In DevTools (F12, Console): paste the contents of `e2e/s4r/browser-diag.js` once the game has loaded. A
+   `[diag] on` line confirms it. It only listens.
+5. Play normally: run, strafe and turn fast. At each teleport or turning jump, mark it:
+   `scripts/play-mark.sh "jump"`, or `"teleport"`. If you see a red prediction-error line, mark that too.
+6. Ctrl-C, and close the browser.
+
+Then for each session (I can run these; `GAME_DATA` is the game-data root the other scripts use):
+```sh
+D=private/play-logs/<session>
+MOUNT="src=$GAME_DATA,dst=/data,readonly" scripts/cargo.sh run -q --release -p csrs-msg --example verify_capture -- \
+  /src/$D/capture.cap --delta-lst /data/cstrike/delta.lst --movelog /src/$D/capture-movelog.jsonl
+python3 scripts/movelog-report.py $D/capture-movelog.jsonl --browser private/play-logs/browser-<time>.log
+python3 scripts/movelog-report.py $D/movelog.jsonl         # Rust only: the server's own view (rewind counters)
+```
+If the browser spikes line up with the view jumps on both servers, the cause is in the browser, not the server.
+
 ## Checked before handing over (2026-12-16) [ran]
 
 The server side was smoke-tested with exactly these settings, with the server only and no browser:

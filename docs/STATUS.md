@@ -1,12 +1,30 @@
 # STATUS (resume point)
 
-Updated: 2026-12-16, session 33 (**S4-R at its completion review checkpoint (D35); S5 not begun**).
+Updated: 2026-12-16, session 34 (**S4-R at its completion review checkpoint (D35-D37); final report written; S5 not begun**).
 Work on branch `s4/r`. Not merged into `stage/s4`; nothing pushed; nothing deployed; no Cloudflare change.
 **The matrix is `docs/s4r-remediation.md`**: every finding of the review, its correction, tests and evidence (E1-E13).
 
 **D36 (2026-12-16):** P1 and P2 are approved; P3 stays outstanding; P4 is provisionally accepted, and direct comparison
 of moving-target combat against C stays required. R9 is accepted; R8 stays open. **The interactive PT phase 2 session
 is prepared:** `scripts/play-pt2.sh`, runbook `docs/playtest-pt2.md`. It waits for the owner.
+
+**D37 (2026-12-16, session 34):** PT phase 2 was completed manually: all 15 items passed, in session
+`20261216-020626-rust-local`. Outstanding: an intermittent movement anomaly, a forward teleport or a sudden speed-up
+in turning about every one or two minutes. The recording shows single-command view jumps of 45 to 75 degrees from the
+client's own commands. There is no sign of server timing, a burst or a rewind fault. The likely cause is browser
+pointer-lock spikes [inferred]. The teleport is not visible to the server. See `docs/pt2-movement-anomaly.md`. Tools:
+the move log, the capture move log, `e2e/s4r/browser-diag.js`, and `play-pt2.sh` with `SERVER=c`, `UNLAG` and
+`CAPTURE=1`. The C and lag-compensation comparison sessions wait for the owner.
+- **R3 (E16):** three C/Rust moving-target pairs, plus one with `sv_unlag 0`: the same shots, hits, damage and
+  headshots, within C's own variation. The session does not discriminate the rewind (C counts the same without it),
+  so closing R3 on E12 plus E16 is the owner's decision.
+- **R8 (E15):** the rewind hypothesis is refuted (C with `sv_unlag 0` still sends 255; Rust with R3 still 4 or 11).
+  The first difference: C's victim keeps the spawn yaw for two updates after the spawn, Rust's for one or none. The
+  head-aim hits still differ, because hitboxes use the blended pose. Open; next step, a trace of `fixangle` and
+  `angles` around the spawn on both servers.
+- R1's local-only default had broken `e2e/s4/combat.sh`, `rounds.sh` and `library-probe.sh`; they now pass
+  `--listen 0.0.0.0:27016`.
+- **The final S4-R report: `docs/s4r-final-report.md`.**
 
 Session 33 (S4-R, D35):
 - **Done:** R1, R4-R7, R10, A1-A5. R9 and R11 are done, pending your check.
