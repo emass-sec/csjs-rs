@@ -3,7 +3,7 @@
 //!
 //!   cargo run --release -p csrs-msg --example verify_capture -- <capture.cap> --delta-lst <delta.lst>
 //!       [--spy <pmove-v2.bin>] [--prefix] [--resources <out.tsv>] [--usercmds] [--messages <out.txt>]
-//!       [--inventory <out.jsonl>] [--server-frames <frames.bin>]
+//!       [--inventory <out.jsonl>] [--server-frames <frames.bin>] [--movelog <out.jsonl>]
 //!
 //! The capture is walked with csrs-netchan as in its own verifier. Then every netchan message is
 //! read **in order**, command by command, with the context the earlier messages built (no
@@ -26,6 +26,12 @@
 //!
 //! `--inventory` and `--server-frames` (S4 6c): every entity update and client command whose re-encode differs, with
 //! the server's own unquantized frames when given (`support/inventory.rs`, `csrs-server --frame-dump`).
+//!
+//! `--movelog <out.jsonl>` (PT phase 2 movement anomaly): one line per client move packet with the capture time, the
+//! connection, the netchan's sequence and drop count, the backups and new commands (each new command's `msec` and
+//! pitch and yaw), and the newest command's movement and buttons, the fields of `csrs-server --movelog` that come from
+//! the client; and one `s2c` line per server-to-client datagram (time, connection, bytes). Works on a capture of
+//! either server, so `scripts/movelog-report.py` compares the C and Rust sessions on the same terms.
 //!
 //! `--resources <out.tsv>` (S4 task 2d) also writes each `svc_serverdata` (map, map CRC, hull sizes) and each
 //! `svc_resourcelist` entry (kind, index, name), decoded as above, to a file: game file names, so keep it private.
@@ -128,6 +134,8 @@ struct Ctx {
     messages: Option<std::io::BufWriter<std::fs::File>>,
     /// The record being read: capture time (microseconds) and connection.
     now: (u64, u32),
+    /// `--movelog <file>`: each client move packet and each server datagram's time (PT phase 2).
+    movelog: Option<std::io::BufWriter<std::fs::File>>,
     /// `--inventory` / `--server-frames`: every differing entity update and client command ([`inventory`]).
     inv: Option<inventory::Inventory>,
 }
@@ -167,6 +175,7 @@ fn main() {
 
     let mut cx = Ctx { tables, spy_movevars, capture_cmds: HashMap::new(), backup_cmds: HashMap::new(), c: Counts::default(), m: Counts::default(), bad: Counts::default(), resources: opt("--resources").map(|_| Vec::new()), print_cmds,
         messages: opt("--messages").map(|p| std::io::BufWriter::new(std::fs::File::create(p).expect("create --messages"))), now: (0, 0),
+        movelog: opt("--movelog").map(|p| std::io::BufWriter::new(std::fs::File::create(p).expect("create --movelog"))),
         inv: (opt("--inventory").is_some() || opt("--server-frames").is_some()).then(|| inventory::Inventory::new(opt("--inventory").as_deref(), opt("--server-frames").as_deref())) };
     let mut conns: BTreeMap<u32, Conn> = BTreeMap::new();
 
@@ -233,6 +242,10 @@ fn main() {
                 client_message(&asm.data, 0, n, seq, a.dropped, true, s, &mut cx);
             }
         } else {
+            if let Some(w) = cx.movelog.as_mut() {
+                use std::io::Write;
+                writeln!(w, "{{\"s2c\":{:.6},\"c\":{},\"len\":{}}}", cx.now.0 as f64 / 1e6, cx.now.1, d.len()).expect("write --movelog");
+            }
             let seq = s.rx[1].incoming_sequence;
             if let Some(msg) = &a.message {
                 server_message(&msg.data, msg.start_bit, msg.end_bit, seq, if reliable { "reliable" } else { "unreliable" }, s, &mut cx);
@@ -253,6 +266,10 @@ fn main() {
     if let Some(o) = cx.messages.as_mut() {
         use std::io::Write;
         o.flush().expect("flush --messages");
+    }
+    if let Some(o) = cx.movelog.as_mut() {
+        use std::io::Write;
+        o.flush().expect("flush --movelog");
     }
     if let Some(inv) = cx.inv.as_mut() {
         inv.finish();
@@ -591,6 +608,23 @@ fn client_message(data: &[u8], start: usize, end: usize, seq: u32, dropped: i32,
                                     d[at(d, "impulse")], d[at(d, "weaponselect")]
                                 );
                             }
+                        }
+                        if let Some(w) = cx.movelog.as_mut() {
+                            use std::io::Write;
+                            let l = layout(StructId::UserCmd);
+                            let at = |n: &str| l.members.iter().find(|m| m.name == n || m.name.strip_suffix("[0]") == Some(n)).map(|m| m.offset).unwrap_or_else(|| panic!("usercmd member {n}"));
+                            let f = |d: &[u8], o: usize| f32::from_le_bytes(d[o..o + 4].try_into().unwrap());
+                            let new = &mv.decoded[mv.decoded.len() - mv.newcmds as usize..];
+                            let (o, va, b) = (at("msec"), at("viewangles"), at("buttons"));
+                            let ms: Vec<String> = new.iter().map(|d| d[o].to_string()).collect();
+                            let ang: Vec<String> = new.iter().map(|d| format!("[{:.3},{:.3}]", f(d, va), f(d, va + 4))).collect();
+                            let (fm, sm, bt) = new.last().map_or((0.0, 0.0, 0), |d| (f(d, at("forwardmove")), f(d, at("sidemove")), u16::from_le_bytes([d[b], d[b + 1]])));
+                            writeln!(
+                                w,
+                                "{{\"t\":{:.6},\"c\":{},\"seq\":{seq},\"drop\":{dropped},\"nb\":{},\"nc\":{},\"ms\":[{}],\"ang\":[{}],\"fm\":{fm},\"sm\":{sm},\"b\":{bt}}}",
+                                cx.now.0 as f64 / 1e6, cx.now.1, mv.numbackup, mv.newcmds, ms.join(","), ang.join(",")
+                            )
+                            .expect("write --movelog");
                         }
                         for d in &mv.decoded[..mv.numbackup as usize] {
                             *cx.backup_cmds.entry(d.clone()).or_default() += 1;

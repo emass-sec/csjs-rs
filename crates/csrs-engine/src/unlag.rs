@@ -297,9 +297,17 @@ where
         if k == me || !e.in_use(k + 1) {
             continue;
         }
-        if let Some(o) = put_back(&e.unlag.interp[k], e.rec(k + 1).origin()) {
+        let l = &e.unlag.interp[k];
+        if l.active && l.moving {
+            e.move_diag.rewound += 1;
+        }
+        if let Some(o) = put_back(l, e.rec(k + 1).origin()) {
             e.rec_mut(k + 1).set_origin(o);
             e.link_no_touch(k + 1);
+            e.move_diag.restored += 1;
+        } else if l.active && l.moving {
+            // The game moved the rewound player during the command: it stays where the game put it (as in C).
+            e.move_diag.left += 1;
         }
     }
     e.unlag = Unlag { interp: Vec::new(), has_update: true };

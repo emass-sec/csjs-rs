@@ -4,7 +4,7 @@
 //! Usage: `csrs-server --root <game-data root> [--game-dir <folder>] [--map de_dust2] [--listen 127.0.0.1:27016] [--maxplayers 4]
 //! [--game synth | --game library --library <cs_server.so> [--fs-stdio <libcsrs_fs_stdio.so>]] [--seed N] [--seconds N] [--max-edicts N]
 //! [--cvar name=value]... [--frame-dump <path>] [--nudge t:dz[,t:dz]...] [--duel a,b]
-//! [--record <file>] [--replay <file>] [--metrics <file>] [--console <file>] [--allow-unpinned-nav]`
+//! [--record <file>] [--replay <file>] [--metrics <file>] [--console <file>] [--movelog <file>] [--allow-unpinned-nav]`
 //! `--listen` defaults to loopback only (S4-R A1); a container passes `--listen 0.0.0.0:27016` and publishes the port on
 //! 127.0.0.1. Do not expose the server to untrusted clients: `docs/network-exposure.md`.
 //!
@@ -28,6 +28,10 @@
 //!   engine's `exec`, `kick`, `echo`, `wait`, a cvar read or write, or one of the game's commands (`bot_add_t`,
 //!   `bot_kick`, `bot_quota 2`); it changes the simulation, so it is kept in the recording (`--record`) and a replay
 //!   runs it at the same point. Each command is echoed as `console: ...`.
+//! - `--movelog <file>` (PT phase 2 diagnostics) writes one JSON line per client move packet as the server ran it:
+//!   the commands' `msec` and angles, the netchan's sequence and drops, backups replayed, clock-gate refusals,
+//!   origin and velocity, and the lag-compensation rewind's counters (`Engine::set_move_log`). It only observes, so
+//!   it can run live or with `--replay`, where it recovers a recorded session's movement exactly.
 //!
 //! `--nudge` (diagnostics, pairs in time order) moves player 1 up by `dz` units `t` seconds after start ([`csrs_engine::Engine::nudge_entity`]):
 //! the positive control of a prediction measurement, as S1's `ent_fire 1 moveup` was on the C server.
@@ -80,11 +84,12 @@ fn main() {
     let mut nudges: Vec<(f64, f32)> = Vec::new();
     let mut duel: Option<(usize, usize, f32)> = None;
     let (mut record, mut replay, mut metrics, mut console): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) = (None, None, None, None);
+    let mut movelog: Option<PathBuf> = None;
     let mut trace: Option<String> = None;
     // The arguments that define the session, for a recording's header (the tooling options left out).
     let mut header: Vec<String> = Vec::new();
     while let Some(a) = args.next() {
-        let tooling = matches!(a.as_str(), "--record" | "--replay" | "--metrics" | "--console" | "--listen" | "--seconds" | "--trace");
+        let tooling = matches!(a.as_str(), "--record" | "--replay" | "--metrics" | "--console" | "--listen" | "--seconds" | "--trace" | "--movelog");
         let mut val = || {
             let v = args.next().unwrap_or_else(|| die(&format!("{a} needs a value")));
             if !tooling {
@@ -97,6 +102,7 @@ fn main() {
             "--replay" => replay = Some(PathBuf::from(val())),
             "--metrics" => metrics = Some(PathBuf::from(val())),
             "--console" => console = Some(PathBuf::from(val())),
+            "--movelog" => movelog = Some(PathBuf::from(val())),
             "--trace" => trace = Some(val()),
             "--root" => root = Some(PathBuf::from(val())),
             "--game-dir" => game_dir = Some(PathBuf::from(val())),
@@ -151,7 +157,7 @@ fn main() {
     if let Some(t) = &trace {
         die(&format!("--trace {t}: no game adapter in this build"));
     }
-    let run = Run { trace, listen, seconds, dump, nudges, duel, record, replay, metrics, console, header: header.join("\n") };
+    let run = Run { trace, listen, seconds, dump, nudges, duel, record, replay, metrics, console, movelog, header: header.join("\n") };
     let mut clock = MonotonicClock::default();
     match game.as_str() {
         "synth" => go(Server::load(files, &cfg, Synth::default(), no_encoder(), clock.now()), &mut clock, run),
@@ -211,6 +217,7 @@ struct Run {
     replay: Option<PathBuf>,
     metrics: Option<PathBuf>,
     console: Option<PathBuf>,
+    movelog: Option<PathBuf>,
     /// The session-defining arguments, one per line (a recording's header).
     header: String,
 }
@@ -226,6 +233,10 @@ where
     if let Some(t) = &run.trace {
         csrs_gamedll::report::set_trace_filter((t != "all").then(|| t.split(',').map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()).collect()));
         csrs_gamedll::report::set_trace(true);
+    }
+    if let Some(path) = &run.movelog {
+        let f = std::fs::File::create(path).unwrap_or_else(|e| die(&format!("{}: {e}", path.display())));
+        s.set_move_log(std::io::BufWriter::new(f));
     }
     if let Some(path) = &run.replay {
         let file = std::fs::File::open(path).unwrap_or_else(|e| die(&format!("{}: {e}", path.display())));
@@ -248,6 +259,10 @@ where
             o.differing_steps,
             began.elapsed().as_secs_f64()
         );
+        // `exit` runs no destructors: the move log's buffer is written out first.
+        if let Some(w) = s.movelog.as_mut() {
+            std::io::Write::flush(w).unwrap_or_else(|e| die(&format!("move log: {e}")));
+        }
         std::process::exit(if o.differing_steps == 0 && o.frames > 0 { 0 } else { 1 });
     }
     if let Some(path) = &run.record {
@@ -469,6 +484,12 @@ where
                 if let Err(e) = r.flush() {
                     s.record_error.get_or_insert(e);
                 }
+            }
+            // Once a second, so a stopped server loses at most a second of it.
+            if s.movelog.as_mut().is_some_and(|w| w.flush().is_err()) {
+                eprintln!("csrs-server: the move log could not be written; it is off");
+                s.movelog = None;
+                s.engine.set_move_log(false);
             }
             if let Some(e) = s.record_error.take() {
                 eprintln!("csrs-server: the recording stopped being complete: {e}");

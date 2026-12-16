@@ -158,6 +158,16 @@ const TEST_HEADER: usize = 4 + 11 + 4;
 pub(crate) type ModelMeta = (csrs_game::ModelKind, i32, Option<(Vec3, Vec3)>);
 
 /// The engine's part of a slot (section 5: slot bookkeeping is the engine's alone).
+/// The move log's counters for one move packet (see [`Engine::set_move_log`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MoveDiag {
+    pub ran: u32,
+    pub refused: u32,
+    pub rewound: u32,
+    pub restored: u32,
+    pub left: u32,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Slot {
     pub free: bool,
@@ -302,6 +312,11 @@ pub struct Engine<S: EntityStore> {
     pub(crate) pending_kicks: Vec<ClientId>,
     /// The rewind of the command running now (S4-R R3, [`unlag`]).
     pub(crate) unlag: unlag::Unlag,
+    /// Diagnostics (PT phase 2 movement anomaly): one JSON line per client move packet when on ([`Engine::set_move_log`]).
+    move_log: Option<Vec<String>>,
+    /// Counters the move log reads: commands run, refused by the clock gate, and the rewind's players moved, put
+    /// back and left where the game put them. Always counted (plain integers); read only by the log.
+    pub(crate) move_diag: MoveDiag,
     pub(crate) clients: Vec<Client>,
     pub(crate) world_errors: Vec<String>,
     pub(crate) force_retouch: f32,
@@ -471,6 +486,8 @@ impl<S: EntityStore> Engine<S> {
             cbuf: cmd::CmdBuf::default(),
             pending_kicks: Vec::new(),
             unlag: unlag::Unlag::default(),
+            move_log: None,
+            move_diag: MoveDiag::default(),
             clients,
             world_errors: Vec::new(),
             force_retouch: 0.0,
@@ -1540,6 +1557,10 @@ impl<S: EntityStore> Engine<S> {
         };
         let cx = client::MoveContext { net_drop, incoming_sequence, spawned, paused: self.paused, frozen, fixangle };
         let plan = client::plan_move(mv, &cx, cl.lastcmd.msec);
+        let before = (self.move_log.is_some() && spawned).then(|| {
+            self.move_diag = MoveDiag::default();
+            self.rec(i).origin()
+        });
         if plan.drop_client {
             self.drop_client(game, c);
             return;
@@ -1565,6 +1586,9 @@ impl<S: EntityStore> Engine<S> {
         if let Some(l) = plan.lastcmd {
             self.clients[ci].lastcmd = l;
         }
+        if let Some(o0) = before {
+            self.log_move(ci, i, mv, &plan, net_drop, incoming_sequence, o0);
+        }
         // "g-cont. yes we using svgame.globals->time instead of sv.time": a studio player's animtime may not run
         // ahead of the game clock plus one frame.
         if self.in_use(i) && matches!(self.model_of(i), Some(ModelRef::Studio(_))) {
@@ -1573,6 +1597,44 @@ impl<S: EntityStore> Engine<S> {
             if f64::from(r.animtime()) > limit {
                 r.set_animtime(limit as f32);
             }
+        }
+    }
+
+    /// Turns the move log on or off (PT phase 2 diagnostics); [`Engine::take_move_log`] drains it.
+    pub fn set_move_log(&mut self, on: bool) {
+        self.move_log = on.then(Vec::new);
+    }
+
+    /// The move log's lines since the last call.
+    pub fn take_move_log(&mut self) -> Vec<String> {
+        self.move_log.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// One move packet, as run: host and game time, the netchan's sequence and drop count, the packet's backups and
+    /// new commands (each new command's `msec`, pitch and yaw, oldest first), how many runs the plan made (backups
+    /// replayed included), how many ran and how many the clock gate refused, the origin before and after, the
+    /// velocity after, the newest command's movement and buttons, the player's `deadflag` and observer mode
+    /// (`iuser1`), and the rewind's counters.
+    #[allow(clippy::too_many_arguments)]
+    fn log_move(&mut self, ci: usize, i: usize, mv: &client::ClientMove, plan: &client::MovePlan, net_drop: i32, seq: u32, o0: Vec3) {
+        let new = &mv.cmds[mv.cmds.len() - usize::from(mv.numcmds)..];
+        let ms: Vec<String> = new.iter().map(|c| c.msec.to_string()).collect();
+        let ang: Vec<String> = new.iter().map(|c| format!("[{:.3},{:.3}]", c.viewangles[0], c.viewangles[1])).collect();
+        let (o1, v1, dead, obs) = if self.in_use(i) {
+            let r = self.rec(i);
+            (r.origin(), r.velocity(), r.deadflag(), r.iuser()[0])
+        } else {
+            (o0, [0.0; 3], 0, 0)
+        };
+        let last = new.last().copied().unwrap_or_default();
+        let d = self.move_diag;
+        let line = format!(
+            "{{\"t\":{:.4},\"sv\":{:.4},\"c\":{ci},\"seq\":{seq},\"drop\":{net_drop},\"nb\":{},\"nc\":{},\"ms\":[{}],\"ang\":[{}],\"runs\":{},\"ran\":{},\"refused\":{},\"o0\":[{:.2},{:.2},{:.2}],\"o1\":[{:.2},{:.2},{:.2}],\"v1\":[{:.1},{:.1},{:.1}],\"fm\":{},\"sm\":{},\"b\":{},\"dead\":{dead},\"obs\":{obs},\"lc\":[{},{},{}]}}",
+            self.realtime, self.time, mv.numbackup, mv.numcmds, ms.join(","), ang.join(","), plan.runs.len(), d.ran, d.refused,
+            o0[0], o0[1], o0[2], o1[0], o1[1], o1[2], v1[0], v1[1], v1[2], last.forwardmove, last.sidemove, last.buttons, d.rewound, d.restored, d.left
+        );
+        if let Some(log) = self.move_log.as_mut() {
+            log.push(line);
         }
     }
 
