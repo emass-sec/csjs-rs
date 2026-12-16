@@ -71,6 +71,8 @@ const ENGINE_CVARS: &[(&str, &str, i32)] = &[
     ("sv_timeout", "65", 0),
     ("sv_connect_timeout", "60", 0),
     ("sv_unlag", "1", 0),
+    ("sv_maxunlag", "0.5", 0),
+    ("sv_unlagpush", "0.0", 0),
     ("sv_unlagsamples", "1", 0),
     ("sv_instancedbaseline", "1", 0),
     ("mp_consistency", "1", FCVAR_SERVER),

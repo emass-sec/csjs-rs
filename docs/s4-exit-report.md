@@ -60,6 +60,8 @@ passes the PT phase 2 report.
   (`sv_pmove.c:680-875`); with the defaults (`cl_lc 1`, `ex_interp 0.1`, `sv_unlag 1`, and ReGameDLL always allowing it)
   even a player with no latency is rewound about 100 ms, about 25 units for a target at 250 units/s, more than a head
   box. Every human player's shots at moving targets can be judged differently from C [read; the size inferred]. S4-R R3.
+  *Update (S4-R R3):* the rewind is implemented (`crates/csrs-engine/src/unlag.rs`), equal to C's own functions bit
+  for bit on generated scenes; the live per-shot comparison with C is open (`docs/s4r-remediation.md`, R3 and P4).
 - **`atan2f` from the platform.** It matches C on i686 (the same glibc). ~~It is not yet in `csrs-math`, so a wasm build
   would need it ported (`docs/math-functions.md`).~~ *Corrected (S4-R R11, review M4):* not only a wasm build: the native
   x86-64 build differed from the i686 reference too (the review measured about 16% of random inputs). Fixed by S4-R R7:

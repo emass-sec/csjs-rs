@@ -33,6 +33,12 @@ fn physent<S: EntityStore>(e: &Engine<S>, i: usize) -> Option<MoveEnt> {
     let model = e.model_of(i)?;
     let r = e.rec(i);
     let mut pe = PhysEnt { origin: r.origin(), angles: r.angles(), ..PhysEnt::default() };
+    // A rewound player collides with the moving client where it really is (`SV_GetTrueOrigin`, `sv_pmove.c:53-56`).
+    if r.flags().contains(EntFlags::CLIENT) {
+        if let Some(o) = e.true_origin(i) {
+            pe.origin = o;
+        }
+    }
     let studio = match model {
         ModelRef::Studio(s) => Some(s),
         _ => None,
@@ -124,7 +130,9 @@ fn add_links<S: EntityStore>(e: &Engine<S>, st: &mut PlayerMoveState, pl: usize,
         }
         // `sv.current_client` is always set here: the moving client.
         *unlag += usize::from(client && !r.flags().contains(EntFlags::FAKECLIENT));
-        if !bounds_intersect(lo, hi, r.absmin(), r.absmax()) {
+        // A rewound network client's real box (`SV_GetTrueMinMax`, `sv_pmove.c:238-245`).
+        let (absmin, absmax) = if client && !r.flags().contains(EntFlags::FAKECLIENT) { e.true_min_max(c).unwrap_or((r.absmin(), r.absmax())) } else { (r.absmin(), r.absmax()) };
+        if !bounds_intersect(lo, hi, absmin, absmax) {
             continue;
         }
         if st.physents.len() < MAX_PHYSENTS {
@@ -259,10 +267,9 @@ fn setup<S: EntityStore>(e: &Engine<S>, c: ClientId, cmd: &UserCmd) -> (PlayerMo
 }
 
 /// `SV_ShouldUnlagForPlayer` (`sv_pmove.c:136-154`) for the moving client `c`: never in single player; otherwise the
-/// game is asked (`AllowLagCompensation`), then `sv_unlag`, the client's `cl_lc` and its state decide. C then rewinds
-/// the other players to where this client saw them; this engine has no lag compensation yet, so it reports that,
-/// once, and moves on (a known difference, `docs/s4-results.md` 5c). Bots never ask for it (no `cl_lc`).
-fn should_unlag<S, G>(e: &mut Engine<S>, game: &mut G, c: ClientId) -> bool
+/// game is asked (`AllowLagCompensation`), then `sv_unlag`, the client's `cl_lc` and its state decide whether the other
+/// players are rewound to where this client saw them ([`crate::unlag`], S4-R R3). Bots never ask for it (no `cl_lc`).
+pub(crate) fn should_unlag<S, G>(e: &mut Engine<S>, game: &mut G, c: ClientId) -> bool
 where
     S: EntityStore,
     G: for<'a> Game<Cx<'a, S>>,
@@ -272,12 +279,7 @@ where
     }
     let allow = e.event(game, "dll.AllowLagCompensation", None, |g, cx| g.allow_lag_compensation(cx));
     let cl = &e.clients[usize::from(c.0)];
-    let unlag = allow && e.cvars.float("sv_unlag") != 0.0 && cl.net.lag_compensation && cl.spawned();
-    if unlag && !e.unlag_reported {
-        e.unlag_reported = true;
-        e.messages.push(format!("lag compensation: C would rewind the other players for {} (cl_lc 1); this engine does not (not implemented)", cl.name));
-    }
-    unlag
+    allow && e.cvars.float("sv_unlag") != 0.0 && cl.net.lag_compensation && cl.spawned()
 }
 
 /// `SV_FinishPMove`'s writes to the player's edict, except the ground entity's handle and the hull size (which need
@@ -360,8 +362,25 @@ where
         run_cmd(e, game, c, &second, seed);
         return;
     }
-    // `SV_SetupMoveInterpolant` for a network client (`sv_pmove.c:923-924`).
-    let unlag = !e.clients[usize::from(c.0)].fake && should_unlag(e, game, c);
+    // Lag compensation for a network client (`sv_pmove.c:923-924`, `:999-1002`): the other players rewound for the
+    // command and put back after it, however it ends.
+    let fake = e.clients[usize::from(c.0)].fake;
+    if !fake {
+        crate::unlag::setup(e, game, c);
+    }
+    run_moved(e, game, c, cmd, seed);
+    if !fake {
+        crate::unlag::restore(e, game, c);
+    }
+}
+
+/// `SV_RunCmd` from `CmdStart` to `CmdEnd` (`sv_pmove.c:926-997`).
+fn run_moved<S, G>(e: &mut Engine<S>, game: &mut G, c: ClientId, cmd: &UserCmd, seed: u32)
+where
+    S: EntityStore,
+    G: for<'a> Game<Cx<'a, S>>,
+{
+    let i = c.entity_index() as usize;
     e.event(game, "dll.CmdStart", Some(i), |g, cx| g.cmd_start(cx, c, cmd, seed));
     if !e.in_use(i) {
         return;
@@ -400,6 +419,9 @@ where
         r.set_clbasevelocity(r.basevelocity());
     }
     let (mut st, questions) = setup(e, c, cmd);
+    // The true positions were already used (`SV_GetTrueOrigin`/`SV_GetTrueMinMax` ask before using them).
+    // shortcut: the answers are ignored, right for ReGameDLL (always 1, `client.cpp:5461`); a game whose answer changes
+    // within a command would need the lists built after asking.
     for _ in 0..questions {
         should_unlag(e, game, c);
     }
@@ -443,9 +465,5 @@ where
     e.event(game, "dll.PlayerPostThink", Some(i), |g, cx| g.post_think(cx, c));
     if e.in_use(i) {
         e.event(game, "dll.CmdEnd", Some(i), |g, cx| g.cmd_end(cx, c));
-    }
-    // `SV_RestoreMoveInterpolant` (`sv_pmove.c:999-1002`, `:836-850`): asks again only after a setup that rewound.
-    if unlag {
-        should_unlag(e, game, c);
     }
 }

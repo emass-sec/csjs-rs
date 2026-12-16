@@ -179,6 +179,10 @@ pub struct Synth {
     gone: Vec<EntityId>,
     /// Files worldspawn forces unmodified (`ForceUnmodified`), after its precaches: kind, box, path.
     pub forced: Vec<(ForceType, Option<Vec3>, Option<Vec3>, String)>,
+    /// When on, every player's origin as each client's command sees it, at `PlayerPreThink` and `PlayerPostThink`
+    /// (S4-R R3: the lag-compensation tests): (post, moving client, origin of each client's player or `None`).
+    pub record_origins: bool,
+    pub origins_seen: Vec<(bool, ClientId, Vec<Option<Vec3>>)>,
 }
 
 impl Default for Synth {
@@ -197,6 +201,8 @@ impl Default for Synth {
             next_spawn: 0,
             gone: Vec::new(),
             forced: Vec::new(),
+            record_origins: false,
+            origins_seen: Vec::new(),
         }
     }
 }
@@ -232,6 +238,13 @@ fn forward(angles: Vec3) -> Vec3 {
 }
 
 impl Synth {
+    fn record_origins<C: Context>(&mut self, cx: &mut C, post: bool, c: ClientId) {
+        if self.record_origins {
+            let origins = (0..cx.max_clients()).map(|k| cx.client_entity(ClientId(k)).and_then(|e| cx.ent(e)).map(|r| r.origin())).collect();
+            self.origins_seen.push((post, c, origins));
+        }
+    }
+
     fn note(&mut self, s: impl FnOnce() -> String) {
         if self.trace_enabled {
             self.trace.push(s());
@@ -866,6 +879,14 @@ impl<C: Context> Game<C> for Synth {
             }
             self.insert(w, Class::Point);
         }
+    }
+
+    fn pre_think(&mut self, cx: &mut C, c: ClientId) {
+        self.record_origins(cx, false, c);
+    }
+
+    fn post_think(&mut self, cx: &mut C, c: ClientId) {
+        self.record_origins(cx, true, c);
     }
 
     fn player_move(&mut self, cx: &mut C, _c: ClientId, mv: &mut PlayerMoveState) {

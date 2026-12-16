@@ -84,6 +84,11 @@ pub struct ClientNet {
     pub next_checkpingtime: f64,
     pub last_ping: i32,
     pub last_loss: i32,
+    /// `cl->latency` (`SV_CalcClientTime`, at each client message), for lag compensation (S4-R R3).
+    pub latency: f32,
+    /// The netchan's `outgoing_sequence` when the client's message is read: the next frame to send (S4-R R3: the
+    /// rewind looks back from it).
+    pub outgoing_sequence: u32,
     /// `cl->connection_started`, host time.
     pub connection_started: f64,
     /// `cl->ignored_ents`: entities that did not fit the last snapshot.
@@ -128,6 +133,8 @@ impl Default for ClientNet {
             force_unmodified: false,
             next_checkpingtime: 0.0,
             last_ping: 0,
+            latency: 0.0,
+            outgoing_sequence: 0,
             last_loss: 0,
             connection_started: 0.0,
             ignored_ents: 0,

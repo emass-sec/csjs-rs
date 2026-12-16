@@ -77,9 +77,11 @@ for l in "$LOG" "$LEVELS"; do [ -f "$(dirname "$l")/seed.txt" ] || fail "no seed
 "$ROOT/scripts/pin-recordings.sh" check "$(dirname "$LOG")" "$(dirname "$LEVELS")" $(for z in $SESSIONS; do echo "$ZREFS/$z"; done) \
   || fail "a recording is not as pinned (refs/recordings.tsv, scripts/pin-recordings.sh)"
 [ -n "$DATA" ] && [ -d "$DATA/cstrike/maps" ] || fail "GAME_DATA must name the game data root (with cstrike/maps)"
+# The thread cache off (GLIBC_TUNABLES): glibc serves it without the MALLOC_PERTURB_ fill, so a block the game never
+# initializes would be zeroed or not by the allocation history (S4-R R3: two more cvars turned a ForceCam on).
 run() { perturb=$1; shift
   docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/src/target/.cargo-home \
-    -e CARGO_NET_OFFLINE=true -e CSRS_REQUIRE_INPUTS=1 -e MALLOC_PERTURB_="$perturb" \
+    -e CARGO_NET_OFFLINE=true -e CSRS_REQUIRE_INPUTS=1 -e MALLOC_PERTURB_="$perturb" -e GLIBC_TUNABLES=glibc.malloc.tcache_count=0 \
     -e CSRS_MOVE_REFERENCE="${MOVE_REF:-strict}" \
     -e CSRS_GAMEDLL=/in/cs_server.so -e CSRS_CALLLOG="/in/ref/$(basename "$LOG")" -e GAME_DATA=/data \
     -e CSRS_LEVELS_LOG="/in/levels/$(basename "$LEVELS")" \

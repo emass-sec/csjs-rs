@@ -38,6 +38,7 @@ pub mod pmove;
 mod resources;
 pub mod signon;
 pub mod snapshot;
+pub mod unlag;
 mod view;
 pub mod wire;
 
@@ -299,8 +300,8 @@ pub struct Engine<S: EntityStore> {
     pub(crate) cbuf: cmd::CmdBuf,
     /// Network clients a `kick` asked to drop, for the transport layer ([`Engine::take_pending_kicks`]).
     pub(crate) pending_kicks: Vec<ClientId>,
-    /// Whether the missing lag compensation was reported (once per engine: C would rewind; [`Game::allow_lag_compensation`]).
-    pub(crate) unlag_reported: bool,
+    /// The rewind of the command running now (S4-R R3, [`unlag`]).
+    pub(crate) unlag: unlag::Unlag,
     pub(crate) clients: Vec<Client>,
     pub(crate) world_errors: Vec<String>,
     pub(crate) force_retouch: f32,
@@ -469,7 +470,7 @@ impl<S: EntityStore> Engine<S> {
             touch_semaphore: false,
             cbuf: cmd::CmdBuf::default(),
             pending_kicks: Vec::new(),
-            unlag_reported: false,
+            unlag: unlag::Unlag::default(),
             clients,
             world_errors: Vec::new(),
             force_retouch: 0.0,
