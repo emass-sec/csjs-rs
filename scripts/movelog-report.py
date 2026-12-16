@@ -181,13 +181,13 @@ def report_browser(path, logs, by):
     for log in logs:
         ev = []
         for line in open(log, errors="replace"):
-            x = re.match(r"\[\d+:\d+:(\d{2})(\d{2})/(\d{2})(\d{2})(\d{2})\.(\d{3}):INFO:CONSOLE:\d+\] \"\[diag\] (movement spike|long frame|long task|on)([^\"]*)", line)
+            x = re.match(r"\[\d+:\d+:(\d{2})(\d{2})/(\d{2})(\d{2})(\d{2})\.(\d{3}):INFO:CONSOLE:\d+\] \"\[diag\] (movement spike|long frame|long task|mark forward|mark turn|on)([^\"]*)", line)
             if x:
                 mo, d, hh, mi, ss, ms_ = map(int, x.groups()[:6])
                 wall = datetime.datetime(year, mo, d, hh, mi, ss, ms_ * 1000).timestamp()  # the browser's local time
                 ev.append((wall - started, x.group(7), x.group(8).strip()))
         print(f"\n## Browser log {log}: {len(ev)} [diag] lines")
-        for kind in ("movement spike", "long frame", "long task"):
+        for kind in ("movement spike", "long frame", "long task", "mark forward", "mark turn"):
             print(f"- {kind}: {sum(1 for _, k, _ in ev if k == kind)}")
         for t, k, text in ev:
             if k == "movement spike":
@@ -198,6 +198,13 @@ def report_browser(path, logs, by):
                 near = min(longs, key=lambda j: abs(j[0] - t), default=None)
                 hit = f"command of {near[2]} ms, client {near[1]}, at {near[0]:.1f}" if near and abs(near[0] - t) <= 1.0 else "no long command within 1 s"
                 print(f"  - {t:.1f} s: frame {text}: {hit}")
+            elif k.startswith("mark"):
+                # A person's mark comes after what they saw: look 3 s back and 0.5 s on, each kind of evidence apart.
+                def seen(xs):
+                    return [x for x in xs if -3.0 <= x[0] - t <= 0.5]
+                br = [(bt, bk) for bt, bk, _ in ev if bk in ("movement spike", "long frame", "long task") and -3.0 <= bt - t <= 0.5]
+                print(f"  - {t:.1f} s: {k}: yaw jumps {[(round(j[0] - t, 2), round(j[2])) for j in seen(jumps)]}, "
+                      f"long commands {[(round(j[0] - t, 2), j[2]) for j in seen(longs)]}, browser {[(round(bt - t, 2), bk) for bt, bk in br]}")
         matched = sum(1 for t, k, _ in ev if k == "movement spike" and any(abs(j[0] - t) <= 1.0 for j in jumps))
         spikes = sum(1 for _, k, _ in ev if k == "movement spike")
         print(f"- spikes matched to a yaw jump within 1 s: {matched} of {spikes}; yaw jumps of 45 deg or more in the move log: {len(jumps)}")
