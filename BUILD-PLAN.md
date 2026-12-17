@@ -161,9 +161,9 @@ private until you have looked at them; commit only small, reviewed excerpts.
 | S2      | Rust pmove + parity harness                          | S1 (captures from S0.5)          | 10-15 d                | bit-identical vs C on 10,000+ recorded usercmds                                           |
 | S3      | Protocol crates                                      | captures                         | 15-25 d                | 100 % of captured packets parse and re-encode byte-identically                            |
 | S4      | Rust engine hosting unmodified ReGameDLL             | S2, S3, S0.5                     | 40-80 d                | two browsers buy, shoot, finish a round; no prediction errors in 10 min                   |
-| S4-R    | Remediation of the S4 completion review *(D35)*      | S4                               | 15-30 d [guess]        | R1-R11 of the review met by its criteria; A1-A5; matrix `docs/s4r-remediation.md`        |
+| S4-R    | Remediation of the S4 completion review *(D35)*      | S4                               | 15-30 d [guess]        | R1-R11 of the review met by its criteria; A1-A5; matrix `docs/s4r-remediation.md`. **Closed 2026-12-17 (D41); S4 closed** |
 | PT      | Interactive playtesting and live diagnostics *(recurring)* | phase 1: S4 task 5c; phase 2: S4 | 3-6 d + 6-12 d [guess] | phase 1: you play the Rust server in your browser while its console, traces and metrics are watched live; phase 2: the same with ReGameDLL gameplay, markers, recordings and an end-of-session report |
-| S5      | Port the rules to Rust (pure Rust, side by side; D35) | S4-R                             | 80-200+ d              | S5.6: ReGameDLL not loaded, two browsers play a full match, wasm32 tick hashes equal      |
+| S5      | Port the rules to Rust (pure Rust, side by side; D35) | S4-R (accepted, D41); the disk audit reviewed | 80-200+ d              | S5.6: ReGameDLL not loaded, two browsers play a full match, wasm32 tick hashes equal      |
 | S6      | WebAssembly build                                    | S5 (or the early slice, see 6.1) | 10-20 d                | wasm server plays like S4, memory measured                                                |
 | ~~S6b~~ | ~~Durable Object host~~ **dropped (D8, 2026-12-07)** | S6                               | (5-10 d)               | not attempted: no internet hosting for now                                                |
 | S7      | Rust hook API, optional wasm plugins                 | S4 (behavioural references: UA)  | 10-20 d                | Rust and wasm plugin both do "welcome" and "kick by name"; a trapping plugin is unloaded  |
@@ -761,6 +761,12 @@ departure from them is reported to the owner **before** it is implemented.
 - No S5 gameplay work, no merge into `stage/s4`, no push, no deployment, no Cloudflare change. Stop at the S4-R
   completion review checkpoint.
 
+**Closure (D41, 2026-12-17).** The targeted review (`docs/s4r-independent-review.md`, reviewed `d143759`) approved
+S4-R with two required corrections, both documents: C1 (`docs/game-interface.md` 17.5 and 18.2 marked superseded by
+D35) and C2 (the S5 prerequisites below, "Prerequisites and scheduled findings"). Both are made. R1-R11 are closed.
+**R2's community-map round (P3) was not performed**; it is carried to S5.5. The review's new findings N1-N12 are
+recorded and scheduled in S5. S4 is closed and `s4/r` is integrated into `stage/s4`.
+
 ---
 
 ### PT. Interactive playtesting and live diagnostics  *(recurring workflow; added 2026-12-12)*
@@ -969,7 +975,8 @@ seed and scripted inputs, and each feature's messages and entity state are compa
 Rust and C++ entities, and no C++ object-layout compatibility layer is built: ReGameDLL finds classes through private
 data, so native entities are invisible to its sphere searches and dispatch (review H6). The existing playable hybrid
 server (the Rust engine hosting the unmodified ReGameDLL) is kept working throughout S5. Scenarios are per feature, and
-random draws are labelled by caller, because the draw sequence diverges while features are missing.
+random draws are labelled by caller, because the draw sequence diverges while features are missing. *(Not built yet:
+`random_long` and `random_float` take no label and the call log keeps no values; S5.1, D41.)*
 
 *Superseded (kept for the record):* the original approach was a `GameRules` trait plus a C-ABI adapter, with Rust and C
 entities in one world, tested first with one pure-Rust `info_target`. The review showed that test would pass without
@@ -987,13 +994,13 @@ interleaving are recorded there.
 
 | Milestone | Content | Exit check |
 |---|---|---|
-| S5.0 Gate | S4-R (R1-R11) | S4-R accepted |
-| S5.1 Skeleton | `csrs-rules` runs a map: spawn points, players, teams, joining, basic map entities. Unknown classes are listed, not fatal | An unmodified browser joins, walks and changes level for 10 minutes without a prediction error |
+| S5.0 Gate | S4-R (R1-R11); corrections C1 and C2 | S4-R accepted (D41); the disk-usage audit reviewed by the owner |
+| S5.1 Skeleton | `csrs-rules` runs a map: spawn points, players, teams, joining, basic map entities. Unknown classes are listed, not fatal. **First (D41):** the side-by-side comparison harness with labelled random draws; the recording and comparison-tool fixes N7 and N8 | An unmodified browser joins, walks and changes level for 10 minutes without a prediction error. The harness fails on each injected difference. The manual C-versus-Rust browser movement-anomaly comparison is done before S5.1 closes |
 | S5.2 Rounds and money | Round timer, win conditions, money, buy menu | Message streams equal C's over three scripted rounds |
-| S5.3 Weapons | Weapon data, spread, recoil, damage, armour, grenades; one weapon family at a time | Per weapon: shots, random draws, damage and money equal, for standing and moving targets, with and without simulated latency (the S4-R R3 harness, D38: `e2e/s4r/lag-combat.sh`). Carried over from S4-R R3 (D39): the hitgroup of every hit read, not inferred from damage (a server-side record of the trace result); several runs per case, so a hit-rate difference smaller than 0.1 can be seen; an enemy target with armour as well as a teammate |
+| S5.3 Weapons | **Before it starts (D41):** native player bone and animation setup, deterministic `pow` and `acos`, the lag-compensation regression tests (N3). Then weapon data, spread, recoil, damage, armour, grenades; one weapon family at a time | Per weapon: shots, random draws, damage and money equal, for standing and moving targets, with and without simulated latency (the S4-R R3 harness, D38: `e2e/s4r/lag-combat.sh`). Carried over from S4-R R3 (D39): the hitgroup of every hit read, not inferred from damage (a server-side record of the trace result); several runs per case, so a hit-rate difference smaller than 0.1 can be seen; an enemy target with armour as well as a teammate |
 | S5.4 Objectives | Bomb, then the classic hostages | Plant, defuse, explode and rescue scenarios equal |
-| S5.5 Map entities | Doors, trains, buttons, triggers, breakables, `game_*` | Stock maps load with no unknown class; a chosen set of community maps plays |
-| **S5.6 Core complete** | ReGameDLL not loaded; no unsafe code in the process | Two browsers play a full match; the same build runs as wasm32 with equal tick hashes |
+| S5.5 Map entities | Doors, trains, buttons, triggers, breakables, `game_*` | Stock maps load with no unknown class; a chosen set of community maps plays, including R2's round carried from S4-R (D41) |
+| **S5.6 Core complete** | ReGameDLL not loaded; no unsafe code in the process (the unsafe C-callback world split out of `csrs-pmove`, D41) | Two browsers play a full match; the same build runs as wasm32 with equal tick hashes |
 | S5.7 Navigation | Hardened parser (upstream `2b31a76` matched in behaviour, not by translation; fuzz target from its first commit, pinned meshes as seeds), path finding; mesh generation last | Fuzzed; same paths as C for a fixed set of queries |
 | S5.8 Bots | Profiles, states, buying, combat, objectives | Human against bot in a browser; behaviour within agreed limits of C |
 | S5.9 Chatter | Phrases, places, radio | Same events in the same situations; compared by behaviour (C uses libc `rand()`) |
@@ -1004,6 +1011,34 @@ interleaving are recorded there.
 of C++, `wc -l` of `dlls/bot`, `game_shared/bot`, `dlls/hostage`, D32) follow it and **remain project objectives**; they
 do not delay S5.6. Bots are compared by behaviour from S5.8 on: call-for-call equality would force a translation of the
 C++ design. They run against ReGameDLL with the `configs/zbot` and `configs/hostage-ai` profiles.
+
+#### Prerequisites and scheduled findings (D41)
+
+From the targeted S4-R review (`docs/s4r-independent-review.md`: correction C2, findings N1-N12, section 6). A milestone
+does not close while an item due by it is open. Items that make a tool trustworthy come before the first S5 result
+that relies on that tool.
+
+| Due | Item | Source | Accepted when |
+|---|---|---|---|
+| S5.1, before any comparison relies on recordings | **Recording integrity.** A recording cut exactly between two events is detected (an event count or end marker checked at replay); `scripts/play-replay.sh` builds the server or checks its binary against the recording's pin | N7 | The review's cut (4,747 of 8,517 frames, reported `truncated: false`) is refused; a stale server binary is refused |
+| S5.1, before its comparisons, if the call-log comparator is reused | **Comparison-tool correctness.** The `("dll.Spawn", "r.st.*")` justification narrowed to the `Spawn` calls that remove their entity (12 of 55 in the review's count) | N8 | Missing state on a live entity's `Spawn`, injected, fails the comparison |
+| S5.1 | **Side-by-side comparison harness.** `csrs-rules` and ReGameDLL in separate processes, same engine, map, seed and scripted input; messages, entity state and draws compared per tick. `--replay` cannot do this: it refuses a recording made with another game | N2, C2 | Equal runs pass; each injected difference (a message field, an entity field, one extra draw) fails and is reported at its tick |
+| S5.1 | **Labelled random draws.** `random_long` and `random_float` take a caller label; the call log records label and value | N2, C2 | An injected extra draw shows as one labelled difference, not as a shifted sequence |
+| S5.1 (early) | The R1 test applies its 10 ms bound only in optimized builds (P2, approved, not done) | N10 | The debug-build run is not timing-dependent |
+| S5.1 (early) | `scripts/wasm-check.sh` covers `csrs-engine` and `csrs-game` by default | N12 | Both in the default list |
+| Before S5.1 closes | **Manual C-versus-Rust browser movement-anomaly comparisons** (`docs/pt2-movement-anomaly.md`, prepared in D38). The forward jump is not explained; a prediction correction is one candidate | Review section 6; D37, D38 | The anomaly is seen on both servers, or its server-side cause is found and fixed; the result recorded |
+| Before S5.3 | **Native player bone and animation setup.** Animation state (pitch, yaw, gait sequence, gait yaw: `dlls/animation.cpp:983`) in the record, and a read view of the store for the `Bones` trait | N2, C2 | Hitbox positions equal ReGameDLL's for recorded poses, standing, moving and crouched |
+| Before S5.3 | **Deterministic `pow` and `acos`** in `csrs-math` (damage falloff `dlls/cbase.cpp:1432`; bone blending) | N2, C2 | As R7: equal to i686 glibc on at least 10 million inputs plus edge cases, on i686, x86-64 and wasm32 |
+| Before S5.3 | **Lag-compensation regression tests** for all five faults the existing tests missed: latency taken as 0; interpolation time ignored; newest frame skipped; update interval taken as 0; rewound player not relinked | N3, C2 | Each fault, injected, fails at least one test. The review's rewind-age measurement (0, 50, 100, 200 ms delay; interpolation 0, 50, 100 ms) becomes a test; the relink fault needs its own test (a world query sees the rewound position), because the age measurement does not catch it |
+| S5.5 | **Community-map validation**, including R2's round (P3): an unmodified community map using `TraceModel` and one using `NumberOfEntities` each play a round | R2; review section 6 | Recorded with the map's hash |
+| S5.6 | The unsafe C-callback world split out of `csrs-pmove` | N2, C2 | `csrs-pmove` builds with `#![forbid(unsafe_code)]` |
+| S5.8 | The bot-command contract test with several bots | Review 4.3 | Passes; any ordering difference from C recorded |
+| Before any 32-player test (E15) | **Historical frame decoding on demand** in the rewind (`unlag.rs` `setup` decodes all 64 frames; C stops at the one it needs) | N4 | At 32 moving clients the rewind's cost is close to the 16-frame experiment (review: 4.37 ms off, 10.4 ms on, 5.45 ms with 16 frames) and the frame stays under 10 ms |
+| Before any untrusted network exposure | **N5 and N6** (E16, E17 in `docs/network-exposure.md`) and every other open item there | N5, N6 | That document's criteria |
+| When convenient, by S5.6 | `is_nav` panics on some non-ASCII names with no normal extension (operator files only) | N9 | A test with such a name passes |
+| When convenient, by S5.6 | The Docker smoke test reports a memory-guard refusal as "never got into the game" | N11 | The guard's message is shown |
+
+Already done and not repeated: N1 (C1). The open limits of R3 and R8 stay where D39 and D40 put them (S5.3, S6).
 
 **Per-feature loop**
 1. A scripted scenario for the feature, run on pure ReGameDLL (with the S0.5 spy where useful): golden message stream and
@@ -1122,7 +1157,7 @@ dependency in a table in `docs/dependencies.md`. LGPL crates (`xash3d-protocol`,
 | 4 | Sign-on download timeout | A0 | A0.0 probe, half a day |
 | 5 | HUD payload mismatch confuses or crashes the client | S1 | Golden payloads from S0.5 |
 | 6 | Engine-function subset too big | S4 | S0.5 census |
-| 7 | Rust and C entities cannot share one world | S5 | One trivial Rust entity next to ReGameDLL, at the start of S5 |
+| 7 | ~~Rust and C entities cannot share one world~~ *Retired by D35: confirmed by the R9 spike; S5 builds no mixed world* | S5 | ~~One trivial Rust entity next to ReGameDLL~~ |
 | 8 | Decoding protocol from captures alone is incomplete | S3 | Capture proxy plus the first 20 packets of a session decoded by hand |
 | 9 | Durable Object message rate | S6b | Local `workerd` flood test before deploying |
 | 10 | A small hook API cannot replace stock plugins | S7 | List what the stock plugins actually do before designing |
@@ -1193,3 +1228,4 @@ Update it at every stop. A session that crashes must be resumable from this file
 | D38 | S4-R: PT phase 2 sign-off; R3 with simulated latency; R8 tracing (**decided 2026-12-16, owner**) | (1) The PT phase 2 sign-off and the investigation results are accepted. (2) R3 stays open. Configurable network latency in the capture proxy and an interpolation-aware test client are approved. Moving-target combat against C and Rust is required: 0 and 100 ms round trip (50 and 200 ms where practical), lag compensation on and off, at least 50 shots per required case, hit registration, hitgroups and damage compared, exact restoration checks, and a negative control. The difference between one-way delay and round trip is documented. (3) Targeted R8 tracing: the first divergent angle or animation-state update around respawn. (4) The three manual browser comparison sessions are prepared, with lightweight instrumentation and the unmodified client. Turning acceleration and forward displacement are investigated separately, with no attribution to Chromium without comparative evidence. (5) The latency infrastructure is kept for S5 weapon verification and S6 network testing. (6) Smoke coverage for the three Docker-network scripts. No merge, push, deployment or S5 work. Results: `docs/s4r-remediation.md` E17-E19 |
 | D39 | S4-R: R3 accepted; R8 option (c) (**decided 2026-12-16, owner**) | (1) R3 is complete. The bit-exact rewind oracle (E12), the statistical moving-target comparisons against C (E17), the negative controls and the exact restoration checks are approved together as the alternative to the original shot-for-shot criterion (P4 approved). The remaining limits (hitgroups inferred from damage, one run per case, no jitter or packet loss) are recorded and carried into S5.3 and S6 as requirements. (2) R8: option (c) first. Test `TCP_NODELAY` on the probe and tell TCP buffering apart from the engines' transmission scheduling; compare C and Rust with equivalent probe settings, with a temporary experimental Rust mode that defers transmission as C does if needed. Measure command arrival and processing, spawn and `fixangle` transitions, blending and hitbox positions, headshot registration and the actual transmission latency, and check the unmodified browser client. Do not add a frame of latency permanently only to match C; prefer immediate transmission if equivalent gameplay correctness is shown. R8 stays open until the results support a decision. (3) Keep the prepared browser diagnostics for the movement anomaly. No merge, push, deployment or S5 work. Results: `docs/s4r-remediation.md` E20 |
 | D40 | S4-R: R8 closed; immediate transmission kept (**decided 2026-12-17, owner**) | (1) R8 is closed on E20. Immediate transmission is the permanent Rust engine behaviour, documented as departure D7 with its measured latency benefit and its timing-dependent differences from C. (2) The head-aim comparison uses `TCP_NODELAY`; repeated-run comparisons, the bone-position diagnostics and the timing analysis tools stay. (3) `CSRS_EXPERIMENT_DEFER_SEND` and its implementation are removed; the results and commit history stay. (4) The limited sample sizes are documented; no statistical equivalence is claimed beyond the evidence. (5) The final regression suite runs after the removal. (6) The browser turning and forward-displacement investigations stay separate from R8. (7) The final implementation commit and an outstanding-items inventory are prepared for the targeted review. No merge, push, deployment or S5 work. Results: `docs/s4r-final-report.md` section 5 |
+| D41 | S4-R accepted; S4 closed (**decided 2026-12-17, owner**) | (1) The targeted S4-R review (`docs/s4r-independent-review.md`, reviewed `d143759`) is accepted: approve with required corrections. It is committed as written. (2) R1-R11 are closed. R2 closes with its community-map round (P3) recorded as **not performed**; it is carried to S5.5. (3) C1 (`docs/game-interface.md` 17.5 and 18.2 superseded by D35) and C2 (`BUILD-PLAN.md` S5, "Prerequisites and scheduled findings") are made. No further premium review before S5. (4) Scheduled: the S5.1 harness, labelled draws and injected faults; the browser movement-anomaly comparison with C before S5.1 closes; bones and animation, `pow` and `acos`, and the five-fault rewind tests before S5.3; community maps in S5.5; the `csrs-pmove` unsafe split in S5.6; on-demand frame decoding before 32-player tests; N5, N6 and the rest of `docs/network-exposure.md` before untrusted exposure. N7 and N8 come first in S5.1 because later comparisons rely on them. (5) S4 is closed; `s4/r` is fast-forwarded into `stage/s4` with every commit kept. (6) A disk-usage and retention audit (`docs/disk-usage-and-retention-audit.md`) comes before S5. It is analysis only: nothing is deleted, pruned or compacted until the owner approves. No push, deployment, Cloudflare change or S5 work until the owner has reviewed it |
