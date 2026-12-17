@@ -16,6 +16,7 @@ use csrs_abi::types::Edict;
 struct Trace {
     out: BufWriter<File>,
     frame: u64,
+    time: f32,
 }
 
 fn trace() -> Option<&'static Mutex<Trace>> {
@@ -23,7 +24,7 @@ fn trace() -> Option<&'static Mutex<Trace>> {
     T.get_or_init(|| {
         let path = std::env::var_os("CSRS_ANIM_TRACE")?;
         let out = BufWriter::new(File::create(&path).ok()?);
-        Some(Mutex::new(Trace { out, frame: 0 }))
+        Some(Mutex::new(Trace { out, frame: 0, time: 0.0 }))
     })
     .as_ref()
 }
@@ -54,6 +55,7 @@ pub(crate) fn frame(time: f64) {
         let mut t = t.lock().unwrap_or_else(|p| p.into_inner());
         let n = t.frame;
         t.frame += 1;
+        t.time = time as f32;
         let _ = writeln!(t.out, "{{\"k\":\"frame\",\"n\":{n},\"t\":{:?}}}", time as f32);
         let _ = t.out.flush();
     }
@@ -76,6 +78,24 @@ pub(crate) fn call(name: &str, p: *const Edict, tag: (u16, u32), time: f64, afte
     let r = if after { format!(",\"r\":{{\"an\":{an}}}") } else { String::new() };
     let mut t = t.lock().unwrap_or_else(|p| p.into_inner());
     let _ = writeln!(t.out, "{{\"d\":0,\"k\":\"call\",\"fn\":\"{name}\",\"t\":{:?},\"a\":{{{a}}}{r}}}", time as f32);
+}
+
+/// The bones the game set up for entity `edict` (`blend.SetupBones`, as the spy logs them on C): the request and the
+/// 3x4 matrices, row by row. Written where a hitbox trace asks for them, with the frame's time.
+pub(crate) fn bones(edict: u32, seq: i32, frame: f32, ang: [f32; 3], org: [f32; 3], bl: [u8; 2], m: &[[[f32; 4]; 3]]) {
+    let Some(t) = trace() else { return };
+    let list = |v: &mut dyn Iterator<Item = f32>| v.map(|x| format!("{x:?}")).collect::<Vec<_>>().join(",");
+    let b = list(&mut m.iter().flat_map(|r| r.iter().flatten().copied()));
+    let mut t = t.lock().unwrap_or_else(|p| p.into_inner());
+    let time = t.time;
+    let _ = writeln!(
+        t.out,
+        "{{\"d\":0,\"k\":\"call\",\"fn\":\"blend.SetupBones\",\"t\":{time:?},\"a\":{{\"e\":{edict},\"seq\":{seq},\"frame\":{frame:?},\"ang\":[{}],\"org\":[{}],\"bl\":[{},{}],\"bones\":[{b}]}}}}",
+        list(&mut ang.into_iter()),
+        list(&mut org.into_iter()),
+        bl[0],
+        bl[1]
+    );
 }
 
 #[cfg(test)]

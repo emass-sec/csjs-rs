@@ -5,7 +5,7 @@
 # animtrace, anim-trace.jsonl, the same records): each PlayerPreThink (state before), CmdStart (state before,
 # and the command's msec and view angles), PlayerPostThink (state after) and UpdateClientData (state when its client's
 # frame is built, after the engine wrote svc_setangle and reset fixangle), with the server frame number and time.
-# The spawns are the records where fixangle turns on with the player alive (Spawn sets it); RESPAWN picks one (default
+# The spawns are the records where fixangle turns on with the player alive (Spawn sets it), or it jumps while alive; RESPAWN picks one (default
 # 2: the first is the spawn after joining a team, the second the round restart when the game commences, the one the
 # earlier blend reports looked at). Two runs side by side (C first, then Rust) print the first record where the two
 # differ in any compared field.
@@ -36,9 +36,9 @@ def cmd_fields(hexs):
     return b[2], struct.unpack_from('<3f', b, 4)
 
 
-def records(run):
-    """(frame, time, call, state, (msec, view angles) or None) for the victim, in log order."""
-    me = f'{victim_number(run)}.'
+def records(run, player=None):
+    """(frame, time, call, state, (msec, view angles) or None) for the victim (or entity `player`), in log order."""
+    me = f'{player or victim_number(run)}.'
     out, frame, t, post = [], None, None, None
     path = os.path.join(run, 'spy', 'calllog.jsonl')
     for line in open(path if os.path.exists(path) else os.path.join(run, 'anim-trace.jsonl')):
@@ -76,8 +76,18 @@ def records(run):
 
 
 def spawns(recs):
-    """The records where fixangle turns on with the player alive."""
-    return [i for i in range(1, len(recs)) if recs[i][3]['fix'] and not recs[i - 1][3]['fix'] and recs[i][3]['dead'] == 0]
+    """The records where the player spawned: fixangle turns on with it alive, or (when fixangle was set and cleared
+    between two of its records, as at a round restart on the Rust server) it is alive and moved more than 32 units, or
+    its sequence was reset to 1."""
+    def jump(i):
+        a, b = recs[i][3], recs[i - 1][3]
+        return a['dead'] == 0 and b['dead'] == 0 and max(abs(x - y) for x, y in zip(a['org'], b['org'])) > 32
+    def reset(i):
+        # Spawn resets the sequence (to 1 here; 19 while standing with a weapon), also on the same spot.
+        a, b = recs[i][3], recs[i - 1][3]
+        return a['seq'] == 1 and b['seq'] != 1 and b['dead'] == 0
+    return [i for i in range(1, len(recs))
+            if recs[i][3]['dead'] == 0 and ((recs[i][3]['fix'] and not recs[i - 1][3]['fix']) or jump(i) or reset(i))]
 
 
 def respawn(recs):

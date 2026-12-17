@@ -15,12 +15,12 @@ reasoning only; **[untested]** behaviour that no test exercises.
 |---|---|---|---|---|---|
 | R1 | H1, H2 | **done** (32 clients, not 64: P1, approved, D36) | H1: `csrs-engine/src/signon.rs` `userinfo_changed`, `storable_name` (departure D1). H2: `csrs-engine/src/consistency.rs` `consistency_response` stops at an index that is not a checked resource of the current map, as C does (`sv_custom.c:99-106`); not a departure | `csrs-game-synth/tests/client_safety.rs` (both), `signon::tests::storable_names_are_accepted_with_any_suffix` | E1 |
 | R2 | H4 | **partial** (two criteria met; the community-map round needs you: P3, section 6) | `csrs-game` `Query::number_of_entities` and `Context::trace_model`, implemented in `csrs-engine/src/cx.rs` (slots in use; `csrs-world` `sv::trace_model`, which `world_parity` already compares with C's `pfnTraceModel`). Adapter (`csrs-gamedll/src/engfuncs.rs`): slot 35 writes the game's trace result and clears `trace_flags` only when there is a result (C's `SV_ConvertTrace`; no copy to the globals, unlike `TraceHull`), leaves everything untouched for an invalid edict; slot 105. Both log the facts the spy writes (spy hook for 105 added, `csrs-spy/src/ffi_calllog.rs`). Probe profile: `e2e/s4r/probe-map.py` (de_dust2 plus a `game_zone_player` on the buy-zone brush fired every second, and a map-placed `weapon_hegrenade` on every spawn point) | `scripts/gamedll-m1.sh` sessions `probe-dust2-1`, `probe-dust2-2` (C recordings of the probe map, 60 s, compared call for call, both fills); `engfuncs` unit test updated (slot 32 is now the out-parameter stub example). The comparison's host-clock inference (`zbot_ref.rs` `host_clock_start`, an unlogged C quantity) gained a rule from C's own log: a bot C admitted after a candidate clock check and before a refusal run must be admitted in that run too, or the check is not the one; `probe-dust2-1` otherwise got a check too early (E9) | E9 |
-| R3 | H3 | **provisionally accepted** (P4, D36); **kept open** (D38). Moving-target combat with simulated latency against C is done (E17): round trips 0, 50, 100 and 200 ms, `sv_unlag` 1 and 0, C and Rust, 63 to 146 shots at the live victim per case. Rust's hit rate is within C's at every case (the largest difference 0.08, inside the rough 95% interval); the rewind raises the hit rate by 0.60 to 0.73 on both servers (the negative control); hitgroups and damage agree within the counts. Every Rust put-back is bit-exact (19,124 of 19,124); an injected inexact restore is caught. Not shot for shot: the sessions are not deterministic. E16 (walking victim, no delay) stays as recorded. Closing R3 is your decision | `crates/csrs-engine/src/unlag.rs`: `SV_SetupMoveInterpolant` (`rewind`, on a `Scene` the engine fills from the client's sent frames) and `SV_RestoreMoveInterpolant` (`restore`, `put_back`), run around every network client's command (`pmove.rs` `run_cmd`); the client's latency at each message (`SV_CalcClientTime`, `snapshot.rs` `client_message_begin`, with the netchan's outgoing sequence); the moving client's lists use the rewound players' true origins and boxes (`SV_GetTrueOrigin`, `SV_GetTrueMinMax`); cvars `sv_maxunlag`, `sv_unlagpush`. The "would rewind" message is removed. Departure D6. `gamedll-m1.sh` now turns glibc's thread cache off (see E12). E17: `csrs-capture` `--delay-ms` (a one-way delay per direction), `csrs-probe` `--interp`/`lerp_msec` and `--strafe`, a bit-exact restore check (`unlag.rs` `restore`, `mismatch`; move log `lc`), `Engine::inject_unlag_restore_fault` (test only) | `csrs-engine` `unlag_oracle` (C's own functions, both builds) and `a_wrong_rewind_is_caught`; `csrs-game-synth` `unlag` (two clients, 0 and 100 ms, `sv_unlag 0`, exact restore); `experiments/unlag-oracle`; `a_restore_that_is_not_exact_is_detected`; `csrs-capture` `delays_each_direction_and_still_forwards_unchanged`; `csrs-probe` `drawn_interpolates_interp_behind_the_client_clock`; `e2e/s4r/lag-matrix.sh`, `lag-hits.py` | E12, E16, E17 |
+| R3 | H3 | **done** (D39): accepted on the bit-exact rewind oracle (E12), the statistical moving-target comparisons against C with simulated latency (E17: round trips 0 to 200 ms, `sv_unlag` 1 and 0, 63 to 146 shots per case, Rust within C at every case), the negative controls (the rewind's effect 0.60 to 0.73 on both servers; an inexact restore caught) and the exact restoration checks (19,124 put-backs bit-exact), in place of the shot-for-shot criterion (P4 approved). Remaining limits, carried into S5.3 and S6 as requirements (`BUILD-PLAN.md`): hitgroups inferred from damage, one run per case, no jitter or packet loss | `crates/csrs-engine/src/unlag.rs`: `SV_SetupMoveInterpolant` (`rewind`, on a `Scene` the engine fills from the client's sent frames) and `SV_RestoreMoveInterpolant` (`restore`, `put_back`), run around every network client's command (`pmove.rs` `run_cmd`); the client's latency at each message (`SV_CalcClientTime`, `snapshot.rs` `client_message_begin`, with the netchan's outgoing sequence); the moving client's lists use the rewound players' true origins and boxes (`SV_GetTrueOrigin`, `SV_GetTrueMinMax`); cvars `sv_maxunlag`, `sv_unlagpush`. The "would rewind" message is removed. Departure D6. `gamedll-m1.sh` now turns glibc's thread cache off (see E12). E17: `csrs-capture` `--delay-ms` (a one-way delay per direction), `csrs-probe` `--interp`/`lerp_msec` and `--strafe`, a bit-exact restore check (`unlag.rs` `restore`, `mismatch`; move log `lc`), `Engine::inject_unlag_restore_fault` (test only) | `csrs-engine` `unlag_oracle` (C's own functions, both builds) and `a_wrong_rewind_is_caught`; `csrs-game-synth` `unlag` (two clients, 0 and 100 ms, `sv_unlag 0`, exact restore); `experiments/unlag-oracle`; `a_restore_that_is_not_exact_is_detected`; `csrs-capture` `delays_each_direction_and_still_forwards_unchanged`; `csrs-probe` `drawn_interpolates_interp_behind_the_client_clock`; `e2e/s4r/lag-matrix.sh`, `lag-hits.py` | E12, E16, E17 |
 | R4 | H5 | **done** | `csrs-gamedll/tests/calllog/mod.rs`: the global `COVERED` list is gone; `main_arg_keys` defines per function the keys the argument column is built from (the same branches as `c_arg`), and `part_of_column` decides per key whether it is part of a column; such a fact counts only when that column was compared on that call (an edict `a.e` only when it equals the edict column); a column recorded only by the reference fails ("not recorded by us" asserted 0); every other reference-only key must be in `JUSTIFIED` or the test fails. The adapter now logs `KeyValue`'s `a.cls`, `SetKeyValue`'s `a.val`, `TraceHull`'s `a.s` and `a.e`, `FreeFile`'s `a.name` (null for a null buffer), and spells `SetClientKeyValue`'s and `SetPhysicsKeyValue`'s `a.val` and `TraceTexture`'s `a.e` as the spy does; `SetPhysicsKeyValue`'s key is its argument column. Two keys justified: `MessageBegin`/`MessageEnd` `a.name`, the spy's own label for the type number | `tests/calllog_faults.rs` (7 tests: the control passes; wrong and missing values for the edict, argument and answer columns and for `a.`, `r.`, `r.st.` and time facts; every column missing; the review's `TraceHull`, `TraceTexture`, `SetPhysicsKeyValue`, `SetKeyValue` and `ModelIndex` cases; sequence faults); M1, the level changes and the four zBot sessions in `scripts/gamedll-m1.sh` | E5 |
 | R5 | M1 | **done** | `csrs-gamedll/src/game.rs` `ev_cmd_start`: the buffer is a 4-aligned 52-byte image built by `usercmd_bytes` (every byte written, padding zero); the log records the same bytes | `csrs-gamedll/tests/cmd_buffer.rs` (in `experiments/miri/run.sh` through the crate) | E3 |
 | R6 | M2 | **done** | `csrs-gamedll/src/navpin.rs` (pins compiled from `refs/upstream/nav-meshes.tsv`: path, size, SHA-256); `engfuncs.rs` `lend()` checks the exact bytes about to be lent and refuses an unpinned `.nav` (the library reads it as missing; a note and a stderr line name it); `Config::allow_unpinned_nav`, `csrs-server --allow-unpinned-nav` | `navpin::tests` (2: pinned bytes pass; one changed byte, another path or size refused), `tests/nav_pins.rs` (2: stand-in), `tests/nav_pins_real.rs` (real library, required inputs), `tests/bots.rs` (the pinned mesh loads) | E4 |
 | R7 | M4 | **done** | `csrs-math/src/atan2f.rs`: fdlibm's double `atan2` (FreeBSD msun, after the Rust `libm` crate's port; notices kept, `NOTICE`, `licenses/rust-libm/`) with IEEE basic operations only, rounded once, which is glibc i386's x87 result. Used by `VecToAngles`, `VecToYaw` (`csrs-gamedll/src/engfuncs.rs`) and `matrix_to_entity` (`csrs-world/src/math.rs`). The synthetic game gains a `MOVETYPE_COMPOUND` hinge on the rotating door (`csrs-game-synth`, `synth_hinge`), so the three-target run turns an entity through `atan2f`. Not changed: two test tools' aiming (`csrs-server`'s place-and-face command, `csrs-probe`), not on the game's path | `csrs-math/tests/atan2f.rs` (i686: element by element against glibc on 38x38 edge pairs and 10,485,760 pairs; every target: digests equal to glibc i386's; IEEE special cases); `experiments/synth-run` (three targets) | E6 |
-| R8 | M3 | **open, root cause found** (E18, D38): the first divergent update is the victim's first command after the round-restart spawn. C runs it with `fixangle` still set, so the spawn yaw (255°) reaches its PostThink (`blending[0]` 137, then 255); Rust has already sent the victim its frame (`svc_setangle`, `fixangle` reset), so the command's yaw is copied at once (90°, `blending[0]` 116, then 0). Spawn timing, the `fixangle` rules and the angle copy agree. The cause is I/O timing: C writes a client's frame to its WebSocket only at the next frame's packet read, Rust at once, which shifts the probe's commands, and so the restart frame, by one server frame against the victim's update schedule. Whether to match C's deferred write is your decision | The tools: `e2e/s4/combat.sh` `C_ARGS`; `e2e/s4r/respawn-blend.py` (the victim's `blending[0]`, `gaitsequence`, origin and now `angles` as the shooter received them around the respawn). Result (E15): C sends `blending[0]` 134 or 137, then 255, with `sv_unlag` 1 and 0 alike; Rust 116, then 4 or 11, with R3 and `sv_unlag` 0 alike. `blending[0]` is 255 minus the view yaw relative to the gait yaw (`player.cpp:9095-9149`); `Spawn` resets the gait yaw and origin (`player.cpp:5770-5775`). C's victim entity carries the spawn yaw (255°) for two updates after the spawn; Rust's for one or none (two of the four R3 runs one, the rest none), then the yaw the victim's commands carry (180°); the victim's commands turn at the same time after its connect on both, and both send it the same `svc_setangle`. Next step (for you to schedule): a trace on both servers of the victim's `fixangle` and `angles` from its `Spawn` to the second update after, and when its message goes out. The head-aim windows still differ as before R3 (C: head hits at the 20 s and 26 s facings; Rust: none until 38 s): the server's hitboxes use the blended pose (`animation.cpp:1038`). E18: `csrs-gamedll` `animtrace` (`CSRS_ANIM_TRACE`, `combat.sh ANIMTRACE=1`), the spy's `an` state, `e2e/s4r/r8-trace.py` | `animtrace::tests::the_state_is_the_spys_an_object`; two traces per server, identical within each server (E18). No defect located in game or angle code | E15, E18 |
+| R8 | M3 | **open** (D39: option (c) first; open until the results support a decision). E20: the difference is the phase between a client's commands and its client frames, not game, angle, animation or hitbox code. With the probe's Nagle-held commands, C's deferred write and Rust's immediate write fix that phase in opposite ways (Rust's experimental deferred mode reproduces C's outcome, 3 of 3). With `TCP_NODELAY` probes both servers give the same mix (`fixangle` 1 after the restart in 5 of 8 runs each, head hits identical in all 16). With the unmodified browser, both outcomes occur on both (3 of 9 on C, 3 of 6 on Rust). The same path gives the same head hitbox on both. Proposal: keep immediate transmission, record departure D7, make the head-aim test phase-robust, close R8 | The tools: `e2e/s4/combat.sh` `C_ARGS`; `e2e/s4r/respawn-blend.py` (the victim's `blending[0]`, `gaitsequence`, origin and now `angles` as the shooter received them around the respawn). Result (E15): C sends `blending[0]` 134 or 137, then 255, with `sv_unlag` 1 and 0 alike; Rust 116, then 4 or 11, with R3 and `sv_unlag` 0 alike. `blending[0]` is 255 minus the view yaw relative to the gait yaw (`player.cpp:9095-9149`); `Spawn` resets the gait yaw and origin (`player.cpp:5770-5775`). C's victim entity carries the spawn yaw (255°) for two updates after the spawn; Rust's for one or none (two of the four R3 runs one, the rest none), then the yaw the victim's commands carry (180°); the victim's commands turn at the same time after its connect on both, and both send it the same `svc_setangle`. Next step (for you to schedule): a trace on both servers of the victim's `fixangle` and `angles` from its `Spawn` to the second update after, and when its message goes out. The head-aim windows still differ as before R3 (C: head hits at the 20 s and 26 s facings; Rust: none until 38 s): the server's hitboxes use the blended pose (`animation.cpp:1038`). E18: `csrs-gamedll` `animtrace` (`CSRS_ANIM_TRACE`, `combat.sh ANIMTRACE=1`), the spy's `an` state, `e2e/s4r/r8-trace.py`. E20: `csrs-probe --nodelay`, `--ping`; `csrs-server` `CSRS_EXPERIMENT_DEFER_SEND` (temporary); bones logged at each hitbox trace (`blend.SetupBones`, spy and animtrace); `e2e/s4r/r8-matrix.sh`, `r8-timing.py`; `e2e/s4/browser.sh` `TRACE`, `T_PROBE` | `animtrace::tests::the_state_is_the_spys_an_object`; two traces per server, identical within each server (E18). No defect located in game or angle code; `ws::tests::deferred_send_writes_only_when_released`, `pong_summary_is_median_p90_and_count` | E15, E18, E20 |
 | R9 | H6, M5 | **accepted** (D36) | The spike (`crates/csrs-gamedll/tests/mixed_grenade_spike.rs`, ignored unless run by name, and `Engine::with_native`, a diagnostics entry to the native interface between frames), recorded in `experiments/mixed-grenade-spike/README.md`; no layout layer. `BUILD-PLAN.md` S5: the decision (D35), the milestones S5.0-S5.10 and the spike's result. The bot-command contract: `Game::bot_commands` (`csrs-game/src/game.rs`), run by the engine after `StartFrame` for a native game (`csrs-engine/src/phys.rs`), written up in `docs/bot-commands.md` with its two differences from C | `csrs-game-synth` `bots` `a_native_bot_walks_by_the_bot_command_contract`; the spike, three variants | E13 |
 | R10 | M6 | **done** | (1) `refs/recordings.tsv` pins every file of the 25 recordings the comparisons read (`scripts/pin-recordings.sh add`; only added, never rewritten), with the engine and library hashes of each folder's `reference.txt`. The real-library tests read a recording only by its pinned hash (`calllog/mod.rs` `read_pinned`, used for the call log, `seed.txt` and `console.txt`) and assert that the library they load made it (`assert_recorded_with`); `gamedll-m1.sh`, `s3-replay.sh`, `s4-replay.sh` run `pin-recordings.sh check` first. (2) `dust2-sse2-1`: a bot session recorded with the SSE2 library (`GAMELIB=` in `e2e/s4/zbot-ref.sh`, which now names the library in `reference.txt` and in the spy's label), compared with the SSE2 library. (3) `levels-bots-1`: `de_dust2`, `changelevel cs_office` with four bots (`LEVELS=`); `zbot_ref.rs` replays any number of maps (each load and its frames compared apart, split where C splits, at the level change's depth-0 `ServerDeactivate`); the host-clock inference goes on across the change, the last check before the new map found as the first start is (`Engine::set_cmd_times_reset`, C's `static lastreset`), and a run may be covered by a check before it (one bot's window cut by a five-frame gap). (4) `csrs-server --replay` refuses a recording cut short or made with other arguments (`record::replayable`); `s4-replay.sh` builds the server before replaying and stops if the build fails | `calllog_faults` `an_unpinned_or_truncated_recording_is_refused`; `csrs-host` `record` test (cut short, other arguments); `gamedll-m1.sh` sessions `dust2-sse2-1`, `levels-bots-1` | E10 |
 | R11 | H3, H4, H5, M1, M2, M4, M11 (documents) | **done** (pending your check) | Corrected in place, old text struck through: H3 `s4-exit-report.md` (lag compensation affects every player); H4 `s4-coverage.md` slots 35 and 105 ("on no stock map" understated); H5 `s4-results.md` (facts uncompared without justification); M1 `s4-results.md` 9-3 item 6 (with R5) and `STATUS.md` ("Fixed on the way: the usercmd's padding bytes"); M2 `s4-exit-report.md` and `zbot-audit.md` (with R6) and the `s4-results.md` note on pinned meshes; M4 `s4-exit-report.md`, `math-functions.md`, `s4-results.md` 9-3 item 1; M11 `s4-exit-report.md` (two rows), `STATUS.md`, `s4-results.md` 9-6, `zbot-audit.md` | (documents) | grep for each statement the review cites |
@@ -66,6 +66,106 @@ require reproducing a denial of service (D35).
 | D6 | `SV_RestoreMoveInterpolant` (`sv_pmove.c:836-875`) skips a rewound player moved by no more than `ON_EPSILON` (0.1 unit) on every axis, skips every player when the moving client is no longer eligible after its command, and skips one whose own client is no longer spawned | Every player the rewind moved is put back exactly, unless the game moved it during the command (as in C). The game is still asked at the restore, as C asks | Each skip leaves a player displaced for good: up to 0.1 unit per command of every lag-compensated client, so a slow or standing player drifts toward where others saw it. The oracle shows the C skip (E12) | `csrs-engine/src/unlag.rs` `put_back`, `restore` |
 
 ## 5. Evidence log
+
+**E20 (R8, option (c): TCP buffering against the engines' transmission scheduling), 2026-12-16** [ran, read]
+- **Setup:**
+  - The head-aim session of E15 and E18 (`WEAPON=m4a1 e2e/s4/head-aim.sh`), run by `e2e/s4r/r8-matrix.sh`.
+  - Three server setups:
+    - **C:** the game library behind the spy;
+    - **Rust:** immediate writes;
+    - **Rust, deferred:** the experimental `DEFER_SEND=1` (`CSRS_EXPERIMENT_DEFER_SEND`), which holds every write until
+      the next frame begins, as C's listener does (`ws.rs` `defer_send`, `release_deferred`; test
+      `deferred_send_writes_only_when_released`).
+  - Two probe settings, the same for every probe of a run:
+    - **Nagle:** as before;
+    - **`--nodelay`:** `TCP_NODELAY`.
+  - Every probe also sent a WebSocket ping each second (`--ping`).
+  - 33 runs: C Nagle 8, C `--nodelay` 8, Rust Nagle 3, Rust `--nodelay` 8, deferred Rust 3 of each. The 4 runs of E18
+    (Nagle, no pings) count as well, and 6 browser sessions (below).
+- **Measured per run:** `e2e/s4r/r8-timing.py`, reading the capture, the server trace (spy or animtrace) and the probes.
+  - **Command arrival** (proxy times): how long after the server's last packet each command arrived.
+  - **Turnaround:** from a command to the first server packet acknowledging it.
+  - **Processing:** whether the victim's commands ran in a frame that also built its client frame.
+  - **The respawn:** `fixangle` at the first command after the round-restart spawn, and the first PostThink yaws
+    and blends.
+  - **Hitboxes:** the victim's head hitbox at each shot. Both engines route hitbox traces through the library's
+    `SV_StudioSetupBones` (C `mod_studio.c:400`; Rust `blend.rs`). The bones are now logged on both (`blend.SetupBones`:
+    the spy's wrapper and animtrace), and the head box comes from urban.mdl (group 1, bone 7).
+  - **Headshots:** the windows that registered a head hit.
+- **TCP buffering [ran]:**
+  - With Nagle, on every setup, the victim's commands reach the proxy a median 0.1 ms after a server packet (90-95%
+    within 2 ms; 99-100% without pings, E18). The kernel holds each command until the server's next packet brings the
+    acknowledgement.
+  - With `--nodelay`, the median is 9.4-10.3 ms and 9-11% fall within 2 ms, as expected for commands sent on the
+    probe's own 60 Hz clock against 50 Hz updates.
+  - With Nagle the turnaround is quantised to the next update, about 19.8 ms on every setup, so it hides the engines'
+    difference. With `--nodelay` it is about 10 ms on every setup.
+- **Transmission scheduling [ran, read]:**
+  - Pong times with `--nodelay` (median of the per-probe medians, then the 90th percentile):
+    - C: 6.5 ms and 11.0 ms;
+    - Rust: 1.2 ms and 2.2 ms;
+    - Rust deferred: 5.5 ms and 9.8 ms.
+  - The deferred mode therefore services the socket on C's schedule (once a frame, `net_ws.c:1497-1500`). Immediate
+    Rust answers within its loop's 2 ms sleep. With Nagle the pings are held too, so those figures are not used.
+  - Share of the victim's commands that run in a frame that built its client frame (medians), with Nagle: Rust 0.99,
+    C 0.41, Rust deferred 0.03. With `--nodelay`: 0.49 to 0.50 on all three.
+  - So Nagle plus the server's write timing fixes the phase between a client's commands and its updates. Without
+    Nagle the phase is spread evenly.
+- **The respawn and headshots [ran]:** `fixangle` at the first command after the round-restart spawn:
+
+| Probe | C | Rust | Rust, deferred |
+|---|---|---|---|
+| Nagle, with pings | 1 in 3 of 8 runs | 1 in 0 of 3 | 1 in 3 of 3 |
+| Nagle, no pings (E18) | 1 in 2 of 2 | 1 in 0 of 2 | |
+| `--nodelay` | 1 in 5 of 8 | 1 in 5 of 8 | 1 in 3 of 3 |
+
+  - Four pose paths occur after the spawn, on either server. As first two PostThink yaw/blend pairs:
+    - 255/137 then 90/255: head hits at 20 s, sometimes 26 s, and 38 or 44 s;
+    - 255/137 then 180/244: head hits at 38 and 44 s;
+    - 90/116 then 180/0 (or 90/116 again), and 180/0 then 180/0: head hits at 38 and 44 s.
+  - Every one of the 16 `--nodelay` runs registered head hits at exactly 38 and 44 s, on C and on Rust.
+  - The 20 s head hit of the original M3 report occurs only in the first path. It needs Nagle-held commands and C's
+    deferred write; Rust's deferred mode reproduces it in 3 of 3 runs.
+- **Hitboxes [ran]:**
+  - Runs that took the same path have the same head hitbox at every shot on both servers, to 0.1 unit.
+  - C `--nodelay` runs 4-6 (`fixangle` 1) and Rust `--nodelay` run 2 have identical boxes at every shot.
+  - C Nagle runs 4-7 (`fixangle` 0) and Rust `--nodelay` run 1 likewise.
+  - C Nagle run 8 (`fixangle` 1) and Rust deferred run 1 differ in one sample by 0.1 unit, taken during a transition.
+  - Different paths give different boxes, for example at the 90° facing the head centre is (2.4, -3.9, 22.0)
+    against (7.0, -4.4, 20.4).
+- **Unmodified browser client [ran]:**
+  - `e2e/s4/browser.sh` gains `TRACE=1` and `T_PROBE=1`: a `--nodelay` probe joins the terrorists first, so the game
+    commences when the browser picks its class.
+  - Settings: `mp_roundtime 1`, `mp_round_restart_delay 2`.
+  - Three sessions per server, about 5 minutes each.
+  - The session watchdog's memory-stall guard stopped one (C session 1, at 3,937 of 4,000 MB), as designed.
+  - Some headless browsers sent few commands (Rust session 2: commands in 140 frames). A restart is counted only when
+    the browser's player has commands after it.
+  - **Transport:** the browser's commands are not tied to the server's packets. Median 28.5-29.4 ms after the last
+    one, 3-4% within 2 ms, the same on both servers. Server packets to the browser come every 59.5 ms (C) and
+    59.8 ms (Rust), and turnaround is 28.8-28.9 ms where it could be read. The browser behaves like `--nodelay`.
+  - **Round restarts:**
+    - C: `fixangle` 1 at the browser's first command at 3 of 9 restarts.
+    - Rust: 3 of 6.
+    - Both outcomes occur on both servers, with the same pose for each (PostThink 255/134-140 after
+      `fixangle` 1, and -105/132-140 after 0).
+    - At these counts the rates do not differ (two-sided Fisher exact test, p about 0.6).
+- **Conclusion [inferred from the above]:**
+  - The R8 difference is not in the game, the angle handling, the animation or the hitboxes. Given the same sequence
+    of commands and frames, both servers produce the same pose and the same hitboxes.
+  - It comes from the phase between a client's commands and its client frames. With the probe's Nagle-held commands,
+    C's deferred write fixes that phase one way and Rust's immediate write the other way.
+  - With commands that are not held (`--nodelay`, and the browser), both servers show the same mix of outcomes.
+  - Matching C's deferred write would add about one frame of latency on average (pong 5.5 against 1.2 ms) and only
+    reproduce an artefact of the test client.
+- **Proposal (for the owner, D39):**
+  - Keep immediate transmission.
+  - Record the scheduling difference as a departure (D7): a frame leaves when built; C sends it at the next frame's
+    read.
+  - Make the head-aim comparison phase-robust: probes with `--nodelay`, outcomes compared as distributions over
+    repeated runs.
+  - Close R8 on that.
+  - Remove the experimental deferred mode once the decision is taken.
 
 **E17 (R3, moving targets with simulated latency against C), 2026-12-16** [ran]
 - **Harness (D38, kept for S5.3 and S6):**
@@ -470,7 +570,8 @@ Reported to the owner before being taken as final (D35). Decided 2026-12-16 (D36
 - **P1:** approved.
 - **P2:** approved.
 - **P3:** outstanding.
-- **P4:** provisionally accepted. Direct comparison of moving-target combat against C is not abandoned; it stays a
+- **P4:** approved (D39), with E17's statistical moving-target comparison against C as the direct comparison.
+  ~~provisionally accepted (D36).~~ Direct comparison of moving-target combat against C is not abandoned; it stays a
   requirement, and R3 is not closed without it.
 
 | # | Criterion | Proposal | Why |

@@ -1,8 +1,8 @@
 # STATUS (resume point)
 
-Updated: 2026-12-16, session 35 (**S4-R at its updated completion review checkpoint (D35-D38); final report updated; S5 not begun**).
+Updated: 2026-12-16, session 35 (**S4-R at its updated completion review checkpoint (D35-D39); R3 complete; R8 open for a decision; S5 not begun**).
 Work on branch `s4/r`. Not merged into `stage/s4`; nothing pushed; nothing deployed; no Cloudflare change.
-**The matrix is `docs/s4r-remediation.md`**: every finding of the review, its correction, tests and evidence (E1-E19).
+**The matrix is `docs/s4r-remediation.md`**: every finding of the review, its correction, tests and evidence (E1-E20).
 
 **D36 (2026-12-16):** P1 and P2 are approved; P3 stays outstanding; P4 is provisionally accepted, and direct comparison
 of moving-target combat against C stays required. R9 is accepted; R8 stays open. **The interactive PT phase 2 session
@@ -42,6 +42,16 @@ interpolating test client are approved. R8 tracing goes ahead. The browser compa
 - **Movement anomaly:** turning acceleration and forward displacement are separated; no cause attributed without
   the comparison sessions (`docs/pt2-movement-anomaly.md`). F8 and F9 marks in the browser probe. The three sessions
   wait for the owner (`docs/playtest-pt2.md`).
+
+**D39 (2026-12-16, session 35):** R3 is complete. The oracle, the statistical comparisons, the negative controls and
+the exact restoration checks replace the shot-for-shot criterion. Its limits go into S5.3 and S6. R8: option (c) first.
+- **R8 (E20):** 33 head-aim runs (C, Rust and an experimental C-like deferred-write Rust, each with Nagle-held and
+  `TCP_NODELAY` probes) and 6 browser sessions.
+  - With `TCP_NODELAY` probes, both servers give `fixangle` 1 after the restart in 5 of 8 runs, and identical head hits.
+  - With the browser, both outcomes occur on both servers (3 of 9 on C, 3 of 6 on Rust).
+  - The same pose path gives the same head hitbox.
+  - The M3 difference needs the probe's Nagle buffering plus C's deferred write; Rust's deferred mode reproduces it.
+  - Proposal: keep immediate writes, departure D7, a phase-robust head-aim test, close R8. Open for the owner.
 
 Session 33 (S4-R, D35):
 - **Done:** R1, R4-R7, R10, A1-A5. R9 and R11 are done, pending your check.

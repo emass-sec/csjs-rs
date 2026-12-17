@@ -39,6 +39,11 @@
 # for e2e/s4/replay.sh); ASSET_OBJECTS, a second staged tree whose objects the asset server serves when STAGE lacks
 # them (a profile stage beside the reference stage: `csrs-assets serve --objects`).
 #
+# S4-R R8 (D39): TRACE=1 traces the server's players (GAME=c: the game library behind csrs-spy with its call log,
+# spy/calllog.jsonl, scripts/build-spy.sh first; GAME=library: csrs-gamedll's animtrace, anim-trace.jsonl), for
+# e2e/s4r/r8-timing.py. T_PROBE=1 starts one csrs-probe (target/release/csrs-probe; T_PROBE_ARGS, e.g. --nodelay)
+# that joins the terrorists before the browser loads, so the game commences when the browser picks its class.
+#
 # Usage: GAME_DATA=... STAGE=... VALVE_ZIP=... [GAME=synth|library] [GAMELIB=...] [ACTIONS=...] [CONSOLE_ALL=1]
 #        e2e/s4/browser.sh <run-name>
 # Needs: scripts/cargo.sh build --release -p csrs-host -p csrs-capture -p csrs-assets; e2e/a0/prepare.sh. GAME=library also
@@ -84,7 +89,7 @@ printf 'server=%s\ngit_head=%s\nbrowser_mem=%s\nwatch_floor_mb=%s\nhost_watch=%s
   "$DEADLINE" "$DEADLINE_GRACE" "$PROXY" "$PAGE_METRICS" "${PREDICTION:-0}" "${CONSOLE_MUTE:-0}" "${PW_DEBUG:-}" "${FRAME_DUMP:-0}" "${VIEWPORT:-800x600}" "${CHROME_ARGS:-}" "${IGNORE_DEFAULT_ARGS:-}" > "$OUT/run.txt"
 
 docker network inspect "$NET" >/dev/null 2>&1 || docker network create --internal "$NET" >/dev/null
-CONTAINERS="csrs-s4-client csrs-s4-proxy csrs-s4-server csrs-s4-assets"
+CONTAINERS="csrs-s4-client csrs-s4-proxy csrs-s4-server csrs-s4-assets csrs-s4-tprobe"
 # Runs with set +e: one failing step must not skip the rest (it did in s6c-p5-rust1). Every docker call is bounded.
 cleanup() {
   set +e
@@ -114,6 +119,7 @@ if [ "$GAME" = library ]; then
   [ -n "${GAME_DIR:-}" ] && { LIB_EXTRA="$LIB_EXTRA --mount type=bind,src=$(realpath "$GAME_DIR"),dst=/game,readonly"; LIB_ARGS="$LIB_ARGS --game-dir /game"; }
   : > "$OUT/console.in"; LIB_ARGS="$LIB_ARGS --console /out/console.in"
   [ "${RECORD:-0}" = 1 ] && LIB_ARGS="$LIB_ARGS --record /out/session.rec"
+  [ "${TRACE:-0}" = 1 ] && LIB_EXTRA="$LIB_EXTRA -e CSRS_ANIM_TRACE=/out/anim-trace.jsonl"
   printf 'game_dir=%s
 server_console=%s
 record=%s
@@ -122,11 +128,17 @@ asset_objects=%s
 fi
 if [ "$GAME" = c ]; then
   # SERVER_ARGS are the C engine's own (+cvar value ...).
+  DLL=/csjs/cs_server.so; SPY_ARGS=""
+  if [ "${TRACE:-0}" = 1 ]; then
+    mkdir -p "$OUT/spy"; DLL=/spy/libcsrs_spy.so
+    SPY_ARGS="--mount type=bind,src=$ROOT/target/i686-unknown-linux-gnu/release,dst=/spy,readonly -v $OUT:/out -e CSRS_SPY_OUT=/out/spy -e CSRS_SPY_CALLLOG=1"
+  fi
+  # shellcheck disable=SC2086 # SPY_ARGS is a list of arguments
   docker run -d --name csrs-s4-server --network "$NET" --memory 1g -u "$(id -u):$(id -g)" \
-    --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" \
+    --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" $SPY_ARGS \
     --mount "type=bind,src=$ENGINE,dst=/csjs/xash,readonly" --mount "type=bind,src=$GAMELIB,dst=/csjs/cs_server.so,readonly" \
     --entrypoint /csjs/xash csjs-public-server \
-    -game cstrike -rodir /data -dll /csjs/cs_server.so -console +maxplayers 4 +sys_ticrate 100 +mp_freezetime 0 \
+    -game cstrike -rodir /data -dll "$DLL" -console +maxplayers 4 +sys_ticrate 100 +mp_freezetime 0 \
     $SERVER_ARGS +map de_dust2 > /dev/null
   sleep 6
 elif [ "$GAME" = library ]; then
@@ -153,6 +165,13 @@ OBJ_MOUNT=""; OBJ_ARG=""
 docker run -d --rm --name csrs-s4-assets --network "$NET" -u "$(id -u):$(id -g)" \
   --mount "type=bind,src=$STAGE,dst=/stage,readonly" $OBJ_MOUNT --mount "type=bind,src=$BIN/csrs-assets,dst=/csrs-assets,readonly" \
   -v "$OUT:/out" rust:1-bookworm /csrs-assets serve /stage --listen 0.0.0.0:8081 $OBJ_ARG --log /out/assets.log >/dev/null
+if [ "${T_PROBE:-0}" = 1 ]; then
+  # shellcheck disable=SC2086 # T_PROBE_ARGS is a list of arguments
+  docker run -d --rm --name csrs-s4-tprobe --network "$NET" --memory 512m -u "$(id -u):$(id -g)" \
+    --mount "type=bind,src=$GAME_DATA,dst=/data,readonly" --mount "type=bind,src=$BIN/csrs-probe,dst=/csrs-probe,readonly" \
+    -v "$OUT:/out" rust:1-bookworm /csrs-probe --connect "$WS_HOST:27016" --delta /data/cstrike/delta.lst --root /data \
+    --name t --seconds "$((DEADLINE + 30))" --out /out/probe-t.jsonl --cmd "jointeam 1" --cmd "joinclass 1" ${T_PROBE_ARGS:-} >/dev/null
+fi
 sleep 2
 # The walk goes through console commands (+forward ... -forward): in this headless browser a key hold stretches and
 # only part of it reaches the game (docs/headless-browser-memory.md), while a console command holds until released.

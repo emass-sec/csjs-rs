@@ -270,6 +270,10 @@ where
         println!("csrs-server: recording to {}", path.display());
     }
     let mut t = WsTransport::bind(run.listen).unwrap_or_else(|e| die(&format!("listen {}: {e}", run.listen)));
+    if std::env::var_os("CSRS_EXPERIMENT_DEFER_SEND").is_some() {
+        t.defer_send = true;
+        println!("csrs-server: experimental: writes deferred to the next frame (CSRS_EXPERIMENT_DEFER_SEND)");
+    }
     serve(s, &mut t, clock, run);
 }
 

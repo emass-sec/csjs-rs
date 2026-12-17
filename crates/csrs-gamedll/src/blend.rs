@@ -227,6 +227,9 @@ impl Bones for GameBones {
         }
         // SAFETY: the adapter's array, written by the game during the call above; nothing else writes it.
         let all = unsafe { &*bones };
+        if let Some(e) = req.edict {
+            crate::animtrace::bones(e, req.sequence, req.frame, req.angles, req.origin, req.blending, &all[..numbones]);
+        }
         Ok(all[..numbones].to_vec())
     }
 }
