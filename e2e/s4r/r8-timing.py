@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """S4-R R8 (D39): what decides the victim's pose after the round-restart respawn, for runs of e2e/s4/head-aim.sh on
-either server (C with SPY=1, Rust with ANIMTRACE=1), with or without `PROBE_ARGS=--nodelay` and the experimental
-`DEFER_SEND=1`.
+either server (C with SPY=1, Rust with ANIMTRACE=1), with `--nodelay` probes or Nagle (and, in the E20 runs, the
+Rust server's former experimental `DEFER_SEND=1`, shown as `defer_send`).
 
 Per run:
 - transport, from the capture (times are the proxy's): each probe's commands against the server's packets on its

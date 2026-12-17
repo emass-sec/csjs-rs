@@ -9,8 +9,12 @@
 # in-process map (crates/csrs-gamedll/tests/head_aim.rs) found missing come first, with two taps; then the ones it
 # found hitting the head, one tap each.
 # e2e/s4/head-aim-summary.py <run dir> classifies each window (head, body, none) from what the victim received.
+# The probes set TCP_NODELAY (S4-R R8, D40): with Nagle, a probe's commands leave only when the server's next packet
+# acknowledges them, which ties their phase to the server's send timing (E20). Unlike the browser, whose commands
+# arrive at any phase. PROBE_ARGS="" restores Nagle. Compare outcomes over repeated runs (e2e/s4r/r8-matrix.sh),
+# not single runs: the pose after the round restart depends on that phase on either server.
 #
-# Usage: GAME_DATA=<game-data root> [SERVER=rust|c] [WEAPON=usp|m4a1] e2e/s4/head-aim.sh <run>
+# Usage: GAME_DATA=<game-data root> [SERVER=rust|c] [WEAPON=usp|m4a1] [PROBE_ARGS=--nodelay] e2e/s4/head-aim.sh <run>
 set -eu
 RUN="${1:?run name}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -33,6 +37,7 @@ mkdir -p "$ROOT/private/s6d"
 export VICTIM_ARGS="$BUYV$FACE"
 export SHOOTER_ARGS="--aim head $ATT"
 export SECONDS_RUN="$((W + 6))"
+export PROBE_ARGS="${PROBE_ARGS---nodelay}"
 "$ROOT/e2e/s4/combat.sh" "$RUN"
 printf 'weapon=%s\nschedule=%s\n' "$WEAPON" "$SCHEDULE" >> "$ROOT/private/s6d/$RUN/reference.txt"
 python3 "$ROOT/e2e/s4/head-aim-summary.py" "$ROOT/private/s6d/$RUN"
