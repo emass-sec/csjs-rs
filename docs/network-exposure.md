@@ -1,6 +1,7 @@
 # Network exposure: requirements before untrusted clients
 
-S4-R A2 (D35). Sources: `docs/s4-independent-completion-review.md` M7, M8, section 8 (untrusted input) and section 14.
+S4-R A2 (D35). Sources: `docs/s4-independent-completion-review.md` M7, M8, section 8 (untrusted input) and section 14;
+E16 and E17 from `docs/s4r-independent-review.md` N5 and N6 (D41).
 
 **The Rust server is for trusted local use.** Nothing in this document is optional before **any** client that the
 operator does not control can reach it: a public address, a shared LAN, a tunnel, a reverse proxy open to the internet
@@ -41,6 +42,8 @@ Each has a test; departures from C are listed in `docs/s4r-remediation.md` secti
 | E13 | **Private temporary folder** for the loaded library (L1; S4-R A5). | `fs.rs` used a predictable shared folder | A5's test |
 | E14 | **Fuzz targets for WAD, sprite and `.res`** before any of them can come from a client or a stranger. | Not client-supplied today (review section 8) | Targets and a recorded run |
 | E15 | **A long and full server run**: 32 players or bots for an hour, memory and frame times recorded. | Unmeasured beyond a few players and about 12 minutes (review section 14) | A recorded run |
+| E16 | **Bytes read per connection per poll.** Cap what `ws.rs` `service` reads from one socket in one poll, before frames are parsed and collected, and keep the rest for the next poll. | One connection sending 4-byte messages holds the listener in its read loop: longest poll 27 ms at 50 MB/s; at 100 MB/s the poll did not return in 3.2 s and memory reached 1.2 GB; unlimited reached 13.8 GB. No frames run meanwhile. E5 acts after this loop and does not stop it (S4-R targeted review N5) [review: ran] | A flood test from one connection: polls stay bounded, memory stays bounded, other clients keep getting frames |
+| E17 | **The peer limit counts pending upgrades.** The 64-peer limit is checked at accept only. | With 63 peers and 64 pending upgrades, 127 were connected (S4-R targeted review N6) [review: ran] | A test that fills the peers and the pending upgrades; the total never exceeds the limit |
 
 The asset store and its access control (review 12.1, owner action O3) are a separate decision: access control decides
 who can download, not whether the files may be shared.

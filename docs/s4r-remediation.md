@@ -9,6 +9,11 @@ Branch `s4/r`. This file maps every finding of the review to its correction, its
 **Evidence marks:** **[ran]** run in this milestone, with the command; **[read]** read in the source; **[inferred]**
 reasoning only; **[untested]** behaviour that no test exercises.
 
+**Closed (D41, 2026-12-17).** The targeted review `docs/s4r-independent-review.md` approved R1-R11 with corrections C1
+and C2, both made. R2's community-map round (P3) was **not performed**; it is carried to S5.5. The review's new
+findings N1-N12 are scheduled in `BUILD-PLAN.md` S5, "Prerequisites and scheduled findings (D41)". The rows below are
+kept as they stood at the review.
+
 ## 1. Required corrections (review section 13)
 
 | # | Finding(s) | Status | Implementation | Regression tests | Evidence |
