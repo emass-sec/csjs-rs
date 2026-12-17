@@ -1,6 +1,6 @@
 # STATUS (resume point)
 
-Updated: 2026-12-16, session 35 (**S4-R at its updated completion review checkpoint (D35-D39); R3 complete; R8 open for a decision; S5 not begun**).
+Updated: 2026-12-17, session 35 (**S4-R ready for the targeted review (D35-D40); R3 and R8 closed; implementation commit `9be95df`; S5 not begun**).
 Work on branch `s4/r`. Not merged into `stage/s4`; nothing pushed; nothing deployed; no Cloudflare change.
 **The matrix is `docs/s4r-remediation.md`**: every finding of the review, its correction, tests and evidence (E1-E20).
 
@@ -52,6 +52,17 @@ the exact restoration checks replace the shot-for-shot criterion. Its limits go 
   - The same pose path gives the same head hitbox.
   - The M3 difference needs the probe's Nagle buffering plus C's deferred write; Rust's deferred mode reproduces it.
   - Proposal: keep immediate writes, departure D7, a phase-robust head-aim test, close R8. Open for the owner.
+
+**D40 (2026-12-17, session 35):** R8 is closed on E20.
+- **Transmission:** immediate transmission is permanent. It is departure D7 (matrix section 4), with its latency
+  (pong median 1.2 against C's 6.5 ms) and its timing-dependent difference from C.
+- **Removed:** `CSRS_EXPERIMENT_DEFER_SEND` (`9be95df`). Its code stays in `0569f15` and its results in E20.
+- **Head-aim:** probes use `TCP_NODELAY` by default; repeated runs come from `e2e/s4r/r8-matrix.sh`. The bone and
+  timing diagnostics stay.
+- **Sample sizes:** documented, with no equivalence claimed.
+- **Movement anomaly:** stays a separate investigation.
+- **For the targeted review:** `docs/s4r-final-report.md` section 5 has the implementation commit (`9be95df`), the
+  code areas by finding and the outstanding-items inventory. Final suite: `scripts/test-all.sh` exit 0 on `9be95df` (491 executed and passed, 5 skipped for missing inputs, 0 failed; i686 library 90 passed; Docker smoke 7 clients, 0 failures); Clippy clean.
 
 Session 33 (S4-R, D35):
 - **Done:** R1, R4-R7, R10, A1-A5. R9 and R11 are done, pending your check.

@@ -1,7 +1,7 @@
 # S4-R: the final remediation report
 
-Branch `s4/r`, 2026-12-16 (sessions 33 to 35). This report answers the independent S4 completion review
-(`docs/s4-independent-completion-review.md`, reviewed commit `bf56316`) and the owner's decisions D35 to D39
+Branch `s4/r`, 2026-12-16 and 17 (sessions 33 to 35). This report answers the independent S4 completion review
+(`docs/s4-independent-completion-review.md`, reviewed commit `bf56316`) and the owner's decisions D35 to D40
 (`BUILD-PLAN.md`). The detail for every finding is in the matrix, `docs/s4r-remediation.md`: the correction, the
 tests and the evidence (E1 to E20). This report summarises it and lists what is still open.
 
@@ -25,7 +25,7 @@ gameplay work has not started.
 | R5 the FFI usercmd buffer | M1 | **done**, verified (every byte written; under Miri) | E3 |
 | R6 navigation-mesh hashes | M2 | **done**, verified. The library reads only pinned bytes; an unpinned mesh is refused, with no silent fallback | E4 |
 | R7 deterministic atan2f | M4 | **done**, verified against glibc i386's result, with cross-target tests | E6 |
-| R8 respawn animation | M3 | **open** (D39, option (c) done; the decision is the owner's). Not a game, animation or hitbox difference: the outcome after a round restart depends on the phase between a client's commands and its frames. Under browser-like transport both servers give the same mix of outcomes (section 3) | E15, E18, E20 |
+| R8 respawn animation | M3 | **done** (D40). Not a game, animation or hitbox difference: the outcome after a round restart depends on the phase between a client's commands and its frames, which C's deferred write and Rust's immediate write set differently. Immediate transmission kept (departure D7). Section 3 | E15, E18, E20 |
 | R9 native interfaces | H6, M5 | **accepted** (D36). The grenade spike and the bot-command contract | E13 |
 | R10 recording integrity | M6 | **done**, verified. Pinned recordings, an SSE2 session, strict replay | E10 |
 | R11 documents | H3-H5, M1, M2, M4, M11 | **done**. Corrected in place, old text struck through; waiting for the owner's check | (documents) |
@@ -38,27 +38,31 @@ gameplay work has not started.
 | O1 PT phase 2 manual session | | **done** (D37): 15 of 15 items passed. Outstanding: the intermittent movement anomaly (section 3) | E14 |
 | O2, O3 cloud actions | M9 | **owner** | |
 
-Intentional departures from the C reference, D1 to D6, are in matrix section 4. Each one refuses a denial of service
-or a fault that C allows; none changes play.
+Intentional departures from the C reference, D1 to D7, are in matrix section 4. D1 to D6 each refuse a denial of
+service or a fault that C allows; none changes play. D7 sends each frame when it is built, not at the next frame as C
+does: lower latency, and a different command-to-update phase for the same client timing (R8).
 
 ## 2. Verification on the final head
 
-On the final head (code as of `294fa47`), 2026-12-16 [verified]:
+On the implementation commit `9be95df`, 2026-12-17 [verified]:
 - `GAME_DATA=… scripts/test-all.sh`: exit 0.
-  - Step 1 (the workspace without private inputs): 490 executed and passed, 5 skipped for missing inputs (listed by
-    name), 0 failed, 2 ignored.
+  - Step 1 (the workspace without private inputs): 491 executed and passed, 5 skipped for missing inputs (listed by
+    name), 0 failed, 2 ignored. One fewer than before: the experimental deferred-send test was removed with its mode.
   - Step 2a (the synthetic game on real maps, and the delta oracle, with inputs required): 9 passed.
   - Step 2b (`gamedll-m1.sh`, the real library on i686, both fills): 90 passed.
-  - Step 3 (new, D38: the Docker-network smoke): 7 clients in the game, 0 failures.
-- `scripts/clippy.sh` was last run clean on `294fa47` (host, i686 crates, fuzz targets); no Rust code changed after it.
+  - Step 3 (the Docker-network smoke): 7 clients in the game, 0 failures.
+- `scripts/clippy.sh` clean on `9be95df` (host, i686 crates, fuzz targets).
+- The head-aim default after the switch: one Rust run with no `PROBE_ARGS` (`r8-d40-rust-1`) recorded `--nodelay`.
+  Its commands arrived a median 10.0 ms after a server packet (10% within 2 ms), and it gave the `TCP_NODELAY`
+  pattern of E20 (`fixangle` 1, PostThink 255/137 then 180/244, head hits at 38 and 44 s).
 - The S4-R evidence runs, the PT phase 2 replay (0 differing steps over 138,775 frames), and the comparison
-  sessions of E14 to E18 (E17: 16 latency runs; E18: four traces).
+  sessions of E14 to E20 (E17: 16 latency runs; E18: four traces; E20: 33 head-aim runs and 6 browser sessions).
 
 Found and fixed on the way: R1's local-only default had broken three e2e scripts (`combat.sh`, `rounds.sh`,
 `library-probe.sh`), which no automated suite runs. They now pass `--listen 0.0.0.0:27016` behind their private
 proxy (E15).
 
-## 3. Open items
+## 3. R3, R8 and the open items
 
 ### R3: moving-target combat against C (accepted, D39)
 
@@ -90,11 +94,11 @@ simulated jitter and packet loss.
   `lag-hits.py`.
 - ~~**Proposal:** close R3 on E12 and E17. The decision is the owner's.~~ Decided: closed (D39).
 
-### R8: the respawn animation (option (c) done, D39; open for the owner's decision)
+### R8: the respawn animation (closed, D40)
 
 E18 found the first divergent update: the victim's first command after the round-restart spawn sees `fixangle` 1 on C
-and 0 on Rust. E20 tested option (c). It compared C, Rust, and Rust with an experimental C-like deferred write. Each
-was run with Nagle-held and with `TCP_NODELAY` probes, and against the unmodified browser.
+and 0 on Rust. E20 compared C, Rust, and Rust with a temporary C-like deferred write. Each was run with Nagle-held and
+with `TCP_NODELAY` probes, and against the unmodified browser.
 
 - **TCP buffering:** the probe's commands are held by Nagle until the server's next packet (0.1 ms after it in
   90-100% of cases). With `TCP_NODELAY` they arrive at any phase, and the browser's do too.
@@ -107,19 +111,19 @@ was run with Nagle-held and with `TCP_NODELAY` probes, and against the unmodifie
 - **Headshots:** identical on both servers in all 16 `TCP_NODELAY` runs (38 and 44 s). The 20 s head hit of M3 needs
   Nagle plus C's deferred write.
 - **Hitboxes:** the same pose path gives the same head hitbox on both servers, to 0.1 unit.
-- **Proposal:**
-  - Keep immediate transmission. Matching C would add about a frame of latency only to reproduce a test-client
-    artefact.
-  - Record the scheduling difference as departure D7.
-  - Run the head-aim comparison with `--nodelay` and compare distributions.
-  - Close R8, then remove the experimental deferred mode.
-  - Limits: 3 to 8 runs per setup and 15 browser restarts, enough to show that both outcomes occur on both servers
-    but not to estimate small rate differences.
+- **Decision (D40):**
+  - Immediate transmission stays: departure D7, with the latency figures above.
+  - The head-aim comparison runs with `TCP_NODELAY` probes (`e2e/s4/head-aim.sh`'s default now), compared over
+    repeated runs (`e2e/s4r/r8-matrix.sh`). The bone diagnostics and the timing tools stay.
+  - The experimental deferred mode was removed (`9be95df`); its code and results stay in `0569f15` and E20.
+- **Limits:** 3 to 8 runs per setup and 15 browser restarts show that both outcomes occur on both servers. They do
+  not establish that the rates are equal: no equivalence test was made, and a small rate difference would not show.
+  Carried into S6 (`BUILD-PLAN.md`): phase-dependent outcomes are compared as distributions over repeated runs.
 
 ### PT phase 2: the intermittent movement anomaly
 
-`docs/pt2-movement-anomaly.md`. The two symptoms are now treated separately (D38), and no cause is attributed without
-comparative evidence.
+`docs/pt2-movement-anomaly.md`. Separate from R8 (D40). The two symptoms are treated separately (D38), and no cause is
+attributed without comparative evidence.
 - **Turning acceleration [verified as a fact, cause open]:** single commands turn the view by 45 to 75 degrees in the
   middle of a smooth turn, once every 43 and 64 s of play. The angles come from the clients' own commands, so the jump
   is made on the client side; the server cannot change them. Hypotheses (the browser's pointer-lock input, the browser
@@ -154,3 +158,40 @@ comparative evidence.
 - the client-side cause of the view jumps [inferred].
 - the forward teleport [open].
 - how the improved hostages and bots behave beyond the compared sessions (S4 task 9).
+
+## 5. For the targeted review
+
+**Commits.**
+- Final implementation commit: `9be95df` (branch `s4/r`). Later commits change documents only.
+- Reviewed commit: `bf56316`. The range `bf56316..9be95df` holds 27 commits.
+- Not merged into `stage/s4`; not pushed.
+
+**Where the code changed** (the range, by finding):
+
+| Area | Files | Findings |
+|---|---|---|
+| Client-triggered hang and panic; name storage | `csrs-engine/src/signon.rs`, `csrs-game-synth/tests/client_safety.rs` | R1, D1 |
+| Lag-compensation rewind and exact restore | `csrs-engine/src/unlag.rs`, `pmove.rs`, `snapshot.rs`; `tests/unlag_oracle.rs`; `csrs-game-synth/tests/unlag.rs` | R3, D6 |
+| Network bounds | `csrs-host/src/ws.rs`, `csrs-netchan/src/chan.rs`, `csrs-ws/src/parse.rs` | A1, D2-D5 |
+| Transmission timing (unchanged since the review; the experimental switch added in `0569f15` and removed in `9be95df`) | `csrs-host/src/ws.rs` `send`, `flush`, `csrs-host/src/server.rs` | R8, D7 |
+| FFI usercmd buffer, engine functions, nav pins, private library folder | `csrs-gamedll/src/game.rs`, `engfuncs.rs`, `navpin.rs`, `fs.rs` | R5, R2, R6, A5 |
+| Deterministic `atan2f` | `csrs-math/src/atan2f.rs`, `tests/atan2f.rs` | R7 |
+| Strict call-log comparison | `csrs-gamedll/tests/calllog/mod.rs`, `calllog_faults.rs` | R4 |
+| Test clients and diagnostics (not the server) | `csrs-host/src/bin/csrs-probe.rs` (`--interp`, `--strafe`, `--nodelay`, `--ping`, pongs), `csrs-capture` (`--delay-ms`), `csrs-spy` and `csrs-gamedll/src/animtrace.rs` (view, animation and bones), `e2e/s4r/*` | R3, R8, A6 |
+
+**Outstanding items.**
+
+| Item | State | Waits for | Where |
+|---|---|---|---|
+| R2: the community-map round (P3) | partial; P3 outstanding | the owner: a map, and the P3 decision | matrix R2, section 6 |
+| R11: corrected documents | done, check pending | the owner's check | matrix R11 |
+| PT phase 2 movement anomaly: turning acceleration (client-side, cause open) and forward displacement (open) | open, separate from R8 (D40) | the owner: three browser comparison sessions, prepared with F8 and F9 marks | `docs/pt2-movement-anomaly.md`, `docs/playtest-pt2.md` |
+| O2, O3 cloud actions (M9) | owner | the owner | matrix section 3 |
+| M7 (rest), M8: exposure requirements E1-E15 | documented, not implemented | before any untrusted client or map | `docs/network-exposure.md` |
+| M10: content-based release audit | deferred | a public release | matrix section 3 |
+| L2-L11 | deferred | S5, when the code is touched | review section 14 |
+| R3 limits: hitgroups inferred from damage, one run per case, no armoured enemy target, no jitter or packet loss | carried as requirements | S5.3 and S6 | `BUILD-PLAN.md` |
+| R8 limits: 3 to 8 runs per setup, 15 browser restarts, no equivalence test; outcomes that depend on D7's phase | carried as a requirement | S6 (distributions over repeated runs) | `BUILD-PLAN.md`, matrix E20 |
+| R9: mixed native and Rust entities | accepted (D36); the grenade spike shows a mixed world fails | S5 design | matrix R9, `docs/bot-commands.md` |
+| P1: 32 clients, not 64 | approved (D36) | nothing | section 6 |
+| Headless-browser memory growth in the browser sessions | known test-harness limit; the session watchdog stops the browser at its 4,000 MB limit (once in E20) | nothing; it limits session length | E20 |
