@@ -1,17 +1,17 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# S4-R R8 (D39): e2e/s4/head-aim.sh (WEAPON=m4a1) on three server setups, each with the probes as they were (Nagle on
-# their sockets) and with TCP_NODELAY (`--nodelay`), every probe timing WebSocket pings (`--ping`):
-#   c           the C reference, the game library behind the spy (SPY=1: call log with the view, animation and bones);
-#   rust        the Rust server, writes sent at once (ANIMTRACE=1: the same records);
-#   rust-defer  the Rust server holding its writes until the next frame begins, as C's listener does (DEFER_SEND=1,
-#               experimental).
+# S4-R R8 (D39, D40): e2e/s4/head-aim.sh (WEAPON=m4a1) repeated on both servers, with the probes' TCP_NODELAY
+# (`--nodelay`, head-aim.sh's default) and with Nagle on their sockets, every probe timing WebSocket pings (`--ping`):
+#   c     the C reference, the game library behind the spy (SPY=1: call log with the view, animation and bones);
+#   rust  the Rust server (ANIMTRACE=1: the same records).
+# (E20 also ran rust-defer, the Rust server holding its writes until the next frame as C does: a temporary switch,
+# removed after D40; it is in commit 0569f15.)
 # Binaries are built once and copied, so code edited meanwhile does not change later runs; the spy is built first.
-# Usage: GAME_DATA=<root> [REPEAT=3] [TAG=a] [SETUPS="c rust rust-defer"] [PROBES="nagle nodelay"] e2e/s4r/r8-matrix.sh
+# Usage: GAME_DATA=<root> [REPEAT=3] [TAG=a] [SETUPS="c rust"] [PROBES="nodelay nagle"] e2e/s4r/r8-matrix.sh
 # Runs: private/s6d/r8-<TAG>-<setup>-<probe>-<n>/. Analysis: GAME_DATA=… e2e/s4r/r8-timing.py private/s6d/r8-<TAG>-*
 set -eu
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-REPEAT="${REPEAT:-3}"; TAG="${TAG:-a}"; SETUPS="${SETUPS:-c rust rust-defer}"; PROBES="${PROBES:-nagle nodelay}"
+REPEAT="${REPEAT:-3}"; TAG="${TAG:-a}"; SETUPS="${SETUPS:-c rust}"; PROBES="${PROBES:-nodelay nagle}"
 "$ROOT/scripts/build-spy.sh" -q
 docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/src/target/.cargo-home \
   -e CARGO_NET_OFFLINE=true -v "$ROOT:/src" -w /src csrs-rust-i686 \
@@ -30,8 +30,7 @@ for n in $(seq 1 "$REPEAT"); do
       case $setup in
         c) env="SERVER=c SPY=1" ;;
         rust) env="SERVER=rust ANIMTRACE=1" ;;
-        rust-defer) env="SERVER=rust ANIMTRACE=1 DEFER_SEND=1" ;;
-        *) echo "setup: c, rust or rust-defer" >&2; exit 2 ;;
+        *) echo "setup: c or rust" >&2; exit 2 ;;
       esac
       echo "== $run $(date +%H:%M:%S)"
       # shellcheck disable=SC2086 # env is a list of assignments

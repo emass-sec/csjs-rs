@@ -84,36 +84,17 @@ pub struct WsTransport {
     closed: Vec<Peer>,
     now: f64,
     pub stats: Stats,
-    /// Experimental (S4-R R8, D39), off by default: hold every write until `release_deferred`, which the host calls when
-    /// the next frame begins, as C's WebSocket listener only writes at the next frame's packet read (`NET_WebSocketSend`
-    /// queues; `NET_GetPacket` runs lws, `net_ws.c:1497-1500`). It adds about one frame of latency.
-    /// shortcut: a measurement switch (CSRS_EXPERIMENT_DEFER_SEND), remove once R8 is decided.
-    pub defer_send: bool,
-    releasing: bool,
 }
 
 impl WsTransport {
     pub fn bind(addr: SocketAddr) -> std::io::Result<WsTransport> {
         let listener = TcpListener::bind(addr)?;
         listener.set_nonblocking(true)?;
-        Ok(WsTransport { listener, conns: Vec::new(), next_id: 1, inbox: VecDeque::new(), inbox_bytes: 0, closed: Vec::new(), now: 0.0, stats: Stats::default(), defer_send: false, releasing: false })
+        Ok(WsTransport { listener, conns: Vec::new(), next_id: 1, inbox: VecDeque::new(), inbox_bytes: 0, closed: Vec::new(), now: 0.0, stats: Stats::default() })
     }
 
     pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
         self.listener.local_addr()
-    }
-
-    /// Writes what `defer_send` held back (nothing to do without it).
-    pub fn release_deferred(&mut self) {
-        if !self.defer_send {
-            return;
-        }
-        self.releasing = true;
-        for i in 0..self.conns.len() {
-            // A failed write is found and closed by the next poll.
-            let _ = self.flush(i);
-        }
-        self.releasing = false;
     }
 
     /// Peers whose connection closed since the last call.
@@ -296,9 +277,6 @@ impl WsTransport {
     }
 
     fn flush(&mut self, i: usize) -> bool {
-        if self.defer_send && !self.releasing {
-            return true;
-        }
         let c = &mut self.conns[i];
         while !c.out.is_empty() {
             let (a, _) = c.out.as_slices();
@@ -378,37 +356,6 @@ mod tests {
             t.poll(now);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-    }
-
-    #[test]
-    fn deferred_send_writes_only_when_released() {
-        let (mut t, a) = listener();
-        t.defer_send = true;
-        let mut s = upgraded(&mut t, a, 0.0);
-        let peer = t.conns[0].peer;
-        let mut got = Vec::new();
-        let read = |s: &mut TcpStream, got: &mut Vec<u8>| {
-            let mut b = [0u8; 4096];
-            while let Ok(n) = s.read(&mut b) {
-                if n == 0 {
-                    break;
-                }
-                got.extend_from_slice(&b[..n]);
-            }
-        };
-        t.release_deferred();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        read(&mut s, &mut got);
-        let head = got.len();
-        assert!(head > 0, "the upgrade answer, released");
-        t.send(peer, vec![7; 10]);
-        settle(&mut t, 0.0);
-        read(&mut s, &mut got);
-        assert_eq!(got.len(), head, "held while deferred");
-        t.release_deferred();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        read(&mut s, &mut got);
-        assert_eq!(&got[head..], &frame::encode(frame::OP_BINARY, &[7; 10], None)[..]);
     }
 
     #[test]

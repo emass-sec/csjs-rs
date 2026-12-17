@@ -134,8 +134,6 @@ where
                         self.record_error.get_or_insert(e);
                     }
                 }
-                // Experimental (R8): what the last frame queued leaves now, before this frame reads.
-                t.release_deferred();
                 let began = std::time::Instant::now();
                 let mut rt = Recording { inner: &mut *t, rec: self.recorder.as_mut(), meter: &mut self.meter, error: &mut self.record_error };
                 self.net.frame(&mut self.engine, &mut self.game, &mut rt, f);
