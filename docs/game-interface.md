@@ -954,6 +954,13 @@ Under Miri: 10 tests pass in three modes (Stacked Borrows, strict provenance, Tr
 
 ### 17.5 The store design leaves room for S5 coexistence [verified for two stores; S5 shape inferred]
 
+> **Superseded by D35 (2026-12-16), recorded by D41 (2026-12-17; correction C1 of `docs/s4r-independent-review.md`).**
+> The last bullet below no longer describes S5. S5 does **not** use the C-layout store, and native Rust classes do not
+> sit next to ReGameDLL classes in one world: `csrs-rules` is a pure-Rust game on a native store, and ReGameDLL runs
+> only as the reference, in a separate process (`BUILD-PLAN.md` S5). The C-layout store stays the store of the
+> `csrs-gamedll` compatibility adapter. The first two bullets (the engine is generic over the store; equal hashes on
+> two native representations) still hold. The text is kept for the record.
+
 - The engine is generic over `EntityStore` and reads and writes fields only through the `Record` trait. It never
   names `NativeRecord` or `NativeStore` (checked by search of `crates/csrs-engine/src`).
 - `csrs-game-synth`'s tests run the engine on a **second store representation**: `ChunkedStore`, fixed capacity in
@@ -1091,7 +1098,15 @@ Added for the sign-on and snapshots (`s4-results.md`, 5c-8 and 5c-9):
   reads `entity_state_t` back into `EntityState`. The sign-on comparison then runs with the real game instead of
   the mimic.
 
-### 18.2 Validation carried to task 6 and S5: mixed native and C entity storage [requirement]
+### 18.2 Validation carried to task 6 and S5: mixed native and C entity storage [~~requirement~~ superseded by D35]
+
+> **Superseded by D35 (2026-12-16), recorded by D41 (2026-12-17; correction C1 of `docs/s4r-independent-review.md`).**
+> This is **no longer a requirement**. The S4-R R9 spike (`experiments/mixed-grenade-spike`) showed that native entities
+> in a ReGameDLL world crash it or are skipped by its sphere searches, so D35 rejected the mixed world. S5 builds a
+> pure-Rust game compared side by side with ReGameDLL in a separate process (`BUILD-PLAN.md` S5); item 2 below
+> (native and ReGameDLL classes coexisting in one map) is not to be built or tested. Item 1 was met for the
+> `csrs-gamedll` adapter in task 6 (`dual_store.rs`; `docs/s4-results.md`, 6b review M5); items 1, 3 and 4 now apply
+> to that adapter only, and the Miri case below stays. The text is kept for the record.
 
 Accepted as an explicit requirement on 2026-12-11. 17.5 shows only that the engine runs the same on two native
 store representations. Task 6 (`csrs-gamedll`) and S5 must also show that:
