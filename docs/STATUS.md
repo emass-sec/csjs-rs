@@ -1,8 +1,16 @@
 # STATUS (resume point)
 
-Updated: 2026-12-17, session 35 (**S4-R ready for the targeted review (D35-D40); R3 and R8 closed; implementation commit `9be95df`; S5 not begun**).
-Work on branch `s4/r`. Not merged into `stage/s4`; nothing pushed; nothing deployed; no Cloudflare change.
+Updated: 2026-12-17, session 36 (**S4 closed (D41); `s4/r` integrated into `stage/s4`; disk-usage audit next; S5 not begun**).
+Work on branch `stage/s4` (fast-forwarded from `s4/r`). Nothing pushed; nothing deployed; no Cloudflare change.
 **The matrix is `docs/s4r-remediation.md`**: every finding of the review, its correction, tests and evidence (E1-E20).
+
+**D41 (2026-12-17, session 36): S4-R accepted and S4 closed.** The targeted review (`docs/s4r-independent-review.md`,
+reviewed `d143759`) is committed as written. R1-R11 closed; R2's community-map round not performed, carried to S5.5.
+C1 (`docs/game-interface.md` 17.5 and 18.2 superseded by D35) and C2 (`BUILD-PLAN.md` S5, "Prerequisites and scheduled
+findings (D41)") are made; N5 and N6 are E16 and E17 in `docs/network-exposure.md`. No further premium review before S5.
+- **Next, before S5:** the disk-usage and retention audit, `docs/disk-usage-and-retention-audit.md`. Analysis only:
+  nothing is deleted, pruned or compacted until the owner approves. Then the owner reviews it; S5 starts only after that.
+- **First in S5.1:** N7 (recording integrity) and N8 (comparison tool), then the side-by-side harness with labelled draws.
 
 **D36 (2026-12-16):** P1 and P2 are approved; P3 stays outstanding; P4 is provisionally accepted, and direct comparison
 of moving-target combat against C stays required. R9 is accepted; R8 stays open. **The interactive PT phase 2 session
