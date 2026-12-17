@@ -4,7 +4,7 @@
 //!
 //! Usage: `csrs-probe --connect host:port --delta <delta.lst> [--seconds 20] [--out run.jsonl] [--name probe]
 //! [--walk] [--root <game-data root>] [--cmd <text>]... [--cmd-at <s>:<text>]... [--attack <s0>:<s1>]...
-//! [--aim body|head[:<s0>]...] [--face <degrees>[:<s0>]...] [--interp <ms>] [--strafe]`
+//! [--aim body|head[:<s0>]...] [--face <degrees>[:<s0>]...] [--interp <ms>] [--strafe] [--nodelay] [--ping]`
 //!
 //! Writes one JSON line per server message (`seq`, `frag`, `name`, `debug`), then a summary line. With `--walk`
 //! the probe walks once it is in the game: forward, then turning, then backward, then standing, in 2-second steps.
@@ -27,6 +27,11 @@
 //! `--strafe` (S4-R R3; with `--face`) moves sideways while it faces: right at full speed for a second, left for a
 //! second, then stands for a second, over and over (seconds since it was in the game), so facing the shooter it
 //! crosses the shooter's line of sight.
+//! `--nodelay` (S4-R R8) sets `TCP_NODELAY` on its socket, so each command leaves when it is made. Without it the
+//! kernel holds a small write while an earlier one is unacknowledged (Nagle), which ties the commands to the server's
+//! packets that carry the acknowledgements.
+//! `--ping` (S4-R R8) sends a WebSocket ping every second and reports the pong times in the summary (`pong_ms`: median,
+//! 90th percentile, count): how soon the server's side services the socket, measured the same way on any server.
 //! Without `--walk` or `--aim` the probe stands and keeps the view the server last set (`svc_setangle`), firing
 //! during the `--attack` windows.
 
@@ -61,6 +66,8 @@ fn main() {
     let mut last_view = [0.0f32; 3];
     let mut interp_ms: i16 = 0;
     let mut strafe = false;
+    let mut nodelay = false;
+    let mut ping = false;
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| die(&format!("{a} needs a value")));
         match a.as_str() {
@@ -87,6 +94,8 @@ fn main() {
                 face.push((from.parse().unwrap_or_else(|_| die("bad --face time")), deg.parse().unwrap_or_else(|_| die("bad --face degrees"))));
             }
             "--strafe" => strafe = true,
+            "--nodelay" => nodelay = true,
+            "--ping" => ping = true,
             "--interp" => interp_ms = val().parse().unwrap_or_else(|_| die("bad --interp")),
             "--cmd" => cmds.push(val()),
             "--cmd-at" => {
@@ -119,6 +128,9 @@ fn main() {
         die(&format!("upgrade refused: {}", String::from_utf8_lossy(&head).lines().next().unwrap_or("")));
     }
     s.set_nonblocking(true).unwrap();
+    if nodelay {
+        s.set_nodelay(true).unwrap_or_else(|e| die(&format!("TCP_NODELAY: {e}")));
+    }
     let mut parser = Parser::new(Side::Server);
     parser.push(&head, &mut Vec::new());
     let userinfo = format!("\\name\\{pname}\\rate\\25000\\cl_updaterate\\60\\cl_lw\\1\\cl_lc\\1\\model\\gign\\topcolor\\0\\bottomcolor\\0");
@@ -129,11 +141,15 @@ fn main() {
     }
     let mask = |n: u64| -> [u8; 4] { (n as u32).wrapping_mul(2654435761).to_le_bytes() };
     let mut sent = 0u64;
-    // A binary frame, or with `pong` the answer to a ping (RFC 6455 5.5.3: the C engine's listener sends one after 300
-    // s and hangs up 10 s later without it, as a browser's WebSocket answers by itself).
-    let mut send = |s: &mut TcpStream, d: Vec<u8>, pong: bool| {
+    // A frame of opcode `op`: binary, a ping (`--ping`), or the answer to the server's ping (RFC 6455 5.5.3: the C
+    // engine's listener sends one after 300 s and hangs up 10 s later without it, as a browser's WebSocket answers by
+    // itself).
+    let started = Instant::now();
+    let mut last_ping = Instant::now();
+    let mut pongs: Vec<f64> = Vec::new();
+    let mut send = |s: &mut TcpStream, d: Vec<u8>, op: u8| {
         sent += 1;
-        let f = frame::encode(if pong { frame::OP_PONG } else { frame::OP_BINARY }, &d, Some(mask(sent)));
+        let f = frame::encode(op, &d, Some(mask(sent)));
         let mut at = 0;
         while at < f.len() {
             match s.write(&f[at..]) {
@@ -144,7 +160,7 @@ fn main() {
         }
     };
     for d in p.start() {
-        send(&mut s, d, false);
+        send(&mut s, d, frame::OP_BINARY);
     }
     let start = Instant::now();
     let mut last_resend = start;
@@ -181,11 +197,15 @@ fn main() {
                         last_resend = Instant::now();
                     }
                     for r in replies {
-                        send(&mut s, r, false);
+                        send(&mut s, r, frame::OP_BINARY);
                     }
                 }
                 Event::Control { opcode: frame::OP_CLOSE, .. } => closed = true,
-                Event::Control { opcode: frame::OP_PING, payload } => send(&mut s, payload, true),
+                Event::Control { opcode: frame::OP_PING, payload } => send(&mut s, payload, frame::OP_PONG),
+                Event::Control { opcode: frame::OP_PONG, payload } if payload.len() == 8 => {
+                    let at = u64::from_le_bytes(payload[..8].try_into().expect("8 bytes"));
+                    pongs.push((started.elapsed().as_nanos() as u64).saturating_sub(at) as f64 / 1e6);
+                }
                 Event::Error(e) => die(&format!("frame error: {e}")),
                 _ => {}
             }
@@ -214,7 +234,7 @@ fn main() {
         if due {
             last_resend = Instant::now();
             for d in p.resend() {
-                send(&mut s, d, false);
+                send(&mut s, d, frame::OP_BINARY);
             }
         }
         times.resize(p.log.len(), now);
@@ -293,8 +313,12 @@ fn main() {
                 p.set_command(Command { msec: (dt * 1000.0).round().clamp(1.0, 255.0) as u8, viewangles, buttons: if firing { IN_ATTACK } else { 0 }, ..Command::default() });
             }
             if let Some(d) = p.tick() {
-                send(&mut s, d, false);
+                send(&mut s, d, frame::OP_BINARY);
             }
+        }
+        if ping && last_ping.elapsed() >= Duration::from_secs(1) {
+            last_ping = Instant::now();
+            send(&mut s, (started.elapsed().as_nanos() as u64).to_le_bytes().to_vec(), frame::OP_PING);
         }
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -313,7 +337,7 @@ fn main() {
     let names = p.names();
     let count = |n: &str| names.iter().filter(|x| *x == n).count();
     let summary = format!(
-        "{{\"summary\":true,\"active\":{},\"active_at\":{},\"activations\":{:?},\"messages\":{},\"packetentities\":{},\"deltapacketentities\":{},\"clientdata\":{},\"moves\":{},\"read_errors\":{},\"refused\":{},\"entities_last_frame\":{},\"player_origin\":{:?},\"path\":{:.1},\"sent\":{:?}}}",
+        "{{\"summary\":true,\"active\":{},\"active_at\":{},\"activations\":{:?},\"messages\":{},\"packetentities\":{},\"deltapacketentities\":{},\"clientdata\":{},\"moves\":{},\"read_errors\":{},\"refused\":{},\"entities_last_frame\":{},\"player_origin\":{:?},\"path\":{:.1},\"sent\":{:?},\"pong_ms\":{}}}",
         p.active(),
         active_at.map_or("null".into(), |t| format!("{t:.3}")),
         activations.iter().map(|t| (t * 1000.0).round() / 1000.0).collect::<Vec<_>>(),
@@ -328,6 +352,7 @@ fn main() {
         p.clientdata_origin().unwrap_or_default(),
         path,
         p.sent_commands,
+        pong_summary(&mut pongs),
     );
     writeln!(w, "{summary}").unwrap();
     println!("{summary}");
@@ -395,9 +420,26 @@ fn die(msg: &str) -> ! {
     std::process::exit(2)
 }
 
+/// `[median, 90th percentile, count]` of the pong times in milliseconds, `null` without any.
+fn pong_summary(v: &mut [f64]) -> String {
+    if v.is_empty() {
+        return "null".into();
+    }
+    v.sort_by(f64::total_cmp);
+    let q = |f: f64| v[((v.len() as f64 * f) as usize).min(v.len() - 1)];
+    format!("[{:.2},{:.2},{}]", q(0.5), q(0.9), v.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pong_summary_is_median_p90_and_count() {
+        assert_eq!(super::pong_summary(&mut []), "null");
+        let mut v: Vec<f64> = (1..=10).rev().map(f64::from).collect();
+        assert_eq!(super::pong_summary(&mut v), "[6.00,10.00,10]");
+    }
 
     #[test]
     fn drawn_interpolates_interp_behind_the_client_clock() {

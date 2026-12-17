@@ -1,9 +1,9 @@
 # S4-R: the final remediation report
 
 Branch `s4/r`, 2026-12-16 (sessions 33 to 35). This report answers the independent S4 completion review
-(`docs/s4-independent-completion-review.md`, reviewed commit `bf56316`) and the owner's decisions D35 to D38
+(`docs/s4-independent-completion-review.md`, reviewed commit `bf56316`) and the owner's decisions D35 to D39
 (`BUILD-PLAN.md`). The detail for every finding is in the matrix, `docs/s4r-remediation.md`: the correction, the
-tests and the evidence (E1 to E19). This report summarises it and lists what is still open.
+tests and the evidence (E1 to E20). This report summarises it and lists what is still open.
 
 Nothing has been merged into `stage/s4`, pushed, deployed or uploaded, and no Cloudflare resource has changed. S5
 gameplay work has not started.
@@ -20,12 +20,12 @@ gameplay work has not started.
 |---|---|---|---|
 | R1 client-triggered hang and panic | H1, H2 | **done**, verified. The old engine panicked and hung on the same tests. 32 clients, not 64 (P1, approved) | E1 |
 | R2 TraceModel, NumberOfEntities | H4 | **partial**. Equal to C in two probe sessions (verified). The community-map round waits for a map from the owner (P3, outstanding) | E9 |
-| R3 lag-compensation rewind | H3 | **provisionally accepted** (P4, D36), **kept open** (D38). Bit for bit equal to C's own functions on 20,000 scenes (verified). Moving-target combat with 0 to 200 ms of simulated latency, rewind on and off, matches C within the counts; the negative control discriminates; every put-back bit-exact (verified). Section 3 | E12, E16, E17 |
+| R3 lag-compensation rewind | H3 | **done** (D39; P4 approved).  ~~provisionally accepted (P4, D36), kept open (D38).~~ Bit for bit equal to C's own functions on 20,000 scenes (verified). Moving-target combat with 0 to 200 ms of simulated latency, rewind on and off, matches C within the counts; the negative control discriminates; every put-back bit-exact (verified). Section 3 | E12, E16, E17 |
 | R4 strict call-log comparison | H5 | **done**, verified with injected faults for every compared key type | E5 |
 | R5 the FFI usercmd buffer | M1 | **done**, verified (every byte written; under Miri) | E3 |
 | R6 navigation-mesh hashes | M2 | **done**, verified. The library reads only pinned bytes; an unpinned mesh is refused, with no silent fallback | E4 |
 | R7 deterministic atan2f | M4 | **done**, verified against glibc i386's result, with cross-target tests | E6 |
-| R8 respawn animation | M3 | **open, root cause found** (verified and read). The first divergent update is the victim's first command after the round-restart spawn: C still has `fixangle` set, Rust has already sent the victim its frame. The cause is when each engine writes a client's frame to the WebSocket. A decision for the owner (section 3) | E15, E18 |
+| R8 respawn animation | M3 | **open** (D39, option (c) done; the decision is the owner's). Not a game, animation or hitbox difference: the outcome after a round restart depends on the phase between a client's commands and its frames. Under browser-like transport both servers give the same mix of outcomes (section 3) | E15, E18, E20 |
 | R9 native interfaces | H6, M5 | **accepted** (D36). The grenade spike and the bot-command contract | E13 |
 | R10 recording integrity | M6 | **done**, verified. Pinned recordings, an SSE2 session, strict replay | E10 |
 | R11 documents | H3-H5, M1, M2, M4, M11 | **done**. Corrected in place, old text struck through; waiting for the owner's check | (documents) |
@@ -60,7 +60,12 @@ proxy (E15).
 
 ## 3. Open items
 
-### R3: moving-target combat against C (required by D36; kept open by D38)
+### R3: moving-target combat against C (accepted, D39)
+
+Accepted as complete (D39). The combination below replaces the shot-for-shot criterion. The limits are carried
+into S5.3 (weapons) and S6 (network) as requirements: hitgroups read rather than inferred, several runs per case,
+simulated jitter and packet loss.
+
 
 - **Done [verified], E17:**
   - The capture proxy now delays each direction (`--delay-ms <up>,<down>`). The round trip is their sum: "100 ms" is
@@ -83,35 +88,33 @@ proxy (E15).
   - The e2e scripts' proxy binary was stale.
 - **Kept for S5.3 and S6** (D38; `BUILD-PLAN.md`): the delay, the interpolating and strafing probe, `lag-matrix.sh`,
   `lag-hits.py`.
-- **Proposal:** close R3 on E12 and E17. The decision is the owner's.
+- ~~**Proposal:** close R3 on E12 and E17. The decision is the owner's.~~ Decided: closed (D39).
 
-### R8: the respawn animation (root cause found)
+### R8: the respawn animation (option (c) done, D39; open for the owner's decision)
 
-- **Tools:** traces on both servers of the victim's angles, `v_angle`, `fixangle`, gait and blend at every command,
-  think and client frame: the spy on C, a new native trace in `csrs-gamedll` on Rust (E18). Two runs per server, each
-  pair identical.
-- **First divergent update:** the victim's first command after the round-restart spawn.
-  - Both servers respawn it in StartFrame and set `fixangle`.
-  - On C, the victim's client frame is not due in that frame, so its next command still sees `fixangle` set. The
-    spawn yaw (255°) reaches PostThink: `blending[0]` 137, then 255, 223 and so on.
-  - On Rust, the frame is built before that command, so the command's 90° is copied at once: `blending[0]` 116,
-    then 0, 4 and so on.
-  - The spawn, the `fixangle` rules, the angle copy and the animation code agree. The first spawn, after joining,
-    agrees exactly.
-- **Cause [verified by trace, read in both engines]:**
-  - C's WebSocket listener writes a client's frame only at the next frame's packet read (`NET_GetPacket` calls lws).
-    Rust writes it at once.
-  - The probe's commands follow the frames it receives (no `TCP_NODELAY` [inferred]). So on C they are processed one
-    server frame later, and so is the round restart they trigger. That decides whether the victim's frame is due in
-    the restart frame.
-- **Effect:** the hitbox pose after a round restart (`animation.cpp:1038`). In the head-aim sessions, C hits the head
-  at 20 s and Rust not until 38 s.
-- **Options for the owner:**
-  - (a) Write frames at the next read, as C does (one frame of latency, the same as C).
-  - (b) Record a departure.
-  - (c) First repeat with a probe that sets `TCP_NODELAY`, as browsers do [recalled]. For browsers the phase may
-    vary on both servers [inferred].
-  - Nothing was changed.
+E18 found the first divergent update: the victim's first command after the round-restart spawn sees `fixangle` 1 on C
+and 0 on Rust. E20 tested option (c). It compared C, Rust, and Rust with an experimental C-like deferred write. Each
+was run with Nagle-held and with `TCP_NODELAY` probes, and against the unmodified browser.
+
+- **TCP buffering:** the probe's commands are held by Nagle until the server's next packet (0.1 ms after it in
+  90-100% of cases). With `TCP_NODELAY` they arrive at any phase, and the browser's do too.
+- **Engine scheduling:** C services its WebSocket once a frame. Pong times under `TCP_NODELAY`, median and 90th
+  percentile: C 6.5 and 11.0 ms; Rust 1.2 and 2.2 ms; Rust deferred 5.5 and 9.8 ms.
+- **Outcome after the restart** (`fixangle` 1 at the first command):
+  - Nagle probes: C 3 of 8 runs (2 of 2 without pings); Rust 0 of 5; Rust deferred 3 of 3.
+  - `TCP_NODELAY`: C 5 of 8; Rust 5 of 8.
+  - Browser: C 3 of 9 restarts; Rust 3 of 6.
+- **Headshots:** identical on both servers in all 16 `TCP_NODELAY` runs (38 and 44 s). The 20 s head hit of M3 needs
+  Nagle plus C's deferred write.
+- **Hitboxes:** the same pose path gives the same head hitbox on both servers, to 0.1 unit.
+- **Proposal:**
+  - Keep immediate transmission. Matching C would add about a frame of latency only to reproduce a test-client
+    artefact.
+  - Record the scheduling difference as departure D7.
+  - Run the head-aim comparison with `--nodelay` and compare distributions.
+  - Close R8, then remove the experimental deferred mode.
+  - Limits: 3 to 8 runs per setup and 15 browser restarts, enough to show that both outcomes occur on both servers
+    but not to estimate small rate differences.
 
 ### PT phase 2: the intermittent movement anomaly
 
@@ -143,7 +146,7 @@ comparative evidence.
 
 **Verified:**
 - the corrections and their regression tests;
-- the evidence runs E1 to E19;
+- the evidence runs E1 to E20;
 - the interactive session's server-side data, including the replay with 0 differing steps.
 
 **Not verified by me:**

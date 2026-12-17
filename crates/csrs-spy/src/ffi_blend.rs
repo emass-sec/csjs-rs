@@ -86,7 +86,8 @@ unsafe extern "C" fn setup_bones(model: *mut c_void, frame: f32, sequence: c_int
         return;
     }
     ((*api).setup_bones)(model, frame, sequence, angles, origin, controller, blending, ibone, edict);
-    if !RECORDING.load(Ordering::Relaxed) || model.is_null() {
+    let calllog = crate::ffi_calllog::on();
+    if !(RECORDING.load(Ordering::Relaxed) || calllog) || model.is_null() {
         return;
     }
     let v3 = |p: *const f32| if p.is_null() { [f32::NAN; 3] } else { [*p, *p.add(1), *p.add(2)] };
@@ -96,6 +97,7 @@ unsafe extern "C" fn setup_bones(model: *mut c_void, frame: f32, sequence: c_int
         let hdr = if sapi == 0 { core::ptr::null() } else { extradata(model) };
         if hdr.is_null() { 0 } else { core::ptr::read_unaligned(hdr.add(HDR_NUMBONES) as *const i32).clamp(0, MAX_BONES as i32) as usize }
     };
+    let edict_ptr = edict;
     let e0 = EDICT0.load(Ordering::Relaxed);
     let edict = match (edict as usize).checked_sub(e0) {
         _ if edict.is_null() => -1,
@@ -104,6 +106,23 @@ unsafe extern "C" fn setup_bones(model: *mut c_void, frame: f32, sequence: c_int
     };
     let bones_ptr = BONES.load(Ordering::Relaxed) as *const f32;
     let bones = if bones_ptr.is_null() { Vec::new() } else { core::slice::from_raw_parts(bones_ptr, numbones * 12).to_vec() };
+    // S4-R R8: an entity's bones in the call log (`blend.SetupBones`), where they decide a hitbox trace; the same line
+    // as csrs-gamedll's animtrace writes on the Rust server.
+    // The edict base above is known only while a query session records; the call log asks the engine.
+    let index = if calllog && !edict_ptr.is_null() { crate::ffi_calllog::index_of(edict_ptr.cast()) } else { 0 };
+    if calllog && index > 0 {
+        let edict = index;
+        let mut j = crate::calllog::J::default();
+        let list = |v: &[f32]| format!("[{}]", v.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>().join(","));
+        j.i("e", edict).s("model", Some(&cstr64(model as *const u8))).i("seq", sequence).f("frame", frame);
+        j.raw("ang", &list(&v3(angles))).raw("org", &list(&v3(origin)));
+        j.raw("bl", &format!("{:?}", if blending.is_null() { [0; 2] } else { *(blending as *const [u8; 2]) }));
+        j.raw("bones", &list(&bones));
+        crate::ffi_calllog::leaf("blend.SetupBones", &j, &crate::calllog::J::default());
+    }
+    if !RECORDING.load(Ordering::Relaxed) {
+        return;
+    }
     let rec = BonesRec {
         model: cstr64(model as *const u8), // `model_t::name` is the first field
         frame,

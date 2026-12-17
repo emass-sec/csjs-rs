@@ -315,6 +315,11 @@ unsafe fn v3(p: *const f32) -> Option<[f32; 3]> {
     }
 }
 
+/// The engine's index of an edict (`pfnIndexOfEdict`), for callers outside this module (`ffi_blend`).
+pub(crate) unsafe fn index_of(e: *const Edict) -> c_int {
+    orig::<unsafe extern "C" fn(*const Edict) -> c_int>(E_INDEX_OF_EDICT)(e)
+}
+
 /// `"index.serial:classname"` (JSON string), `"index.serial!free"` for a free edict, `null` for none.
 unsafe fn eref(e: *const Edict) -> String {
     if e.is_null() {
