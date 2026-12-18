@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # S4 task 9 (D33): the C reference session with zBot, for the Rust-hosted comparison
 # (crates/csrs-gamedll/tests/zbot_ref.rs). The reference engine loads ReGameDLL through the spy (engine-call log,
 # CALLLOG=1, docs/calllog-format.md), with a bot profile's files over /csjs/cstrike (game_init.cfg with bot_enable 1,

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # S0.5 coverage session: one map, one scenario, no browser. The spy's director creates fake players
 # and drives them (crates/csrs-spy/src/director.rs); the recorder writes pmove.bin and pmove-v2.bin.
 # Usage: e2e/s05/scenario.sh <scenario.scn> <map> <name>   (output: e2e/s05/out/<name>, gitignored)
