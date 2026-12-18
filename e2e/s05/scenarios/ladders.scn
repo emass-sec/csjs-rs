@@ -1,0 +1,38 @@
+# S0.5 coverage, de_nuke (4 func_ladder): climb up, down, sideways, jump off, on each ladder.
+player A 1
+0 mark ladder 0
+0 A tp ent:func_ladder:0:front
+0.2 A look keep -70
+0.2 A move 250 0 0
+3 A look keep 70
+4.5 A move 0 0 0
+4.6 A look keep -70
+4.6 A move 0 200 0
+5.3 A move 250 0 0
+6.3 A move -250 0 0
+7 A buttons jump
+7.2 A buttons none
+7.2 A move 0 0 0
+8 mark ladder 1
+8 A tp ent:func_ladder:1:front
+8.2 A look keep -60
+8.2 A move 250 0 0
+11 A move 0 0 0
+11.5 A buttons duck
+11.5 A move 250 0 0
+12.5 A buttons none
+12.5 A move 0 0 0
+13 mark ladder 2
+13 A tp ent:func_ladder:2:front
+13.2 A look keep -60
+13.2 A move 250 0 0
+15 A move -250 0 0
+16 A move 0 0 0
+16.5 mark ladder 3
+16.5 A tp ent:func_ladder:3:front
+16.7 A look keep -60
+16.7 A move 250 0 0
+19 A buttons jump
+19.1 A buttons none
+19.1 A move 0 0 0
+20 end

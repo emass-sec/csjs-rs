@@ -1,36 +1,192 @@
 # STATUS (resume point)
 
-Updated: 2026-11-28, session 2. **The study is complete, including question 7 (on-demand assets).** Committed on `main`: `1655192` (study), then the question 7 commit.
+Updated: 2026-12-07, session 7. **A0 signed off by you (2026-12-07). Stage S0.5 (spy shim) closed**, including D12 (every
+world query in `PM_Move`, format v2) and D13 (movement coverage before closing): `docs/s05-results.md`, `docs/golden-messages.md`,
+`docs/pmove-format.md`, `docs/world-query.md`, `docs/movement-coverage.md`, `docs/float-determinism.md`; the headless-browser
+issue stays open as its own item in `docs/headless-browser-memory.md`. Not yet committed, branch `stage/a0`.
+Decisions this session: D12, D13. A0: every exit criterion met, locally and on R2 (`docs/a0-results.md`).
+Decisions in session 6: D8 (local first), D9 (R2 with the `cf` CLI), D10 (keep gzip), D11 (Rust version's page on `<site-origin>`).
 
-## Done
-- Recovery: no docs had survived; the three partial experiments were kept and finished; no stray containers.
-- `FEASIBILITY.md`: final verdict (A, B, C + optional Durable Objects row), risks, enablers, answers to all six question groups.
-  All interim numbers re-verified (159/50/5, protocol 49, map CRC, 66,069 engine lines, 86,539 rule lines).
-- `components.md`, `interfaces.md`, `protocol.md`, `legacy-to-modern.md`, `rust-ecosystem.md`, `licensing.md`, `plan.md`, `sources.md`.
-- Experiments, each with a README:
-  - `bsp-map-crc`: Rust = zlib = engine log, CRC 1159425449 for `de_dust2`.
-  - `abi-layout`: i386 == wasm32 for all 27 measured sizes and offsets.
-  - `rust-gamedll-stub`: a Rust cdylib loaded in the unmodified engine; 101/101 entities created via `SV_CreateEntity`.
-  - `do-tick-jitter` (optional): local workerd only; timers about 1 ms late at 100 Hz.
-  - `map-deps` (question 7): static BSP dependencies vs. files the server opens; de_dust2 needs 47 MB global + 43 MB map-specific.
-- `assets.md` (question 7), with question 7 also added to FEASIBILITY.md, plan.md (stage A0), legacy-to-modern.md (row 15) and sources.md.
-- Final claim re-check: line references spot-checked; 5 corrections made (KeyValue now verified, `server.h` extern count 78,
-  `net_websocket.c` confirmed absent upstream, two line ranges).
+Session 5 (2026-11-29, superseded by D8 and D9): **A0.5 prepared; plan amended 2026-11-29 (section 4b: CORS through the shared cache, 7e checks use GET and test it), and scripted:
+`scripts/a0-hosting.sh` (plan section 0; tested offline against a mock API only). Owner actions not yet run.**
+The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your `bc68c7f` (BUILD-PLAN.md).
+
+## Stage S0.5 progress (`BUILD-PLAN.md`, stage S0.5)
+| Task | State |
+|---|---|
+| Layout | `crates/csrs-spy/layout/run.sh` measures the i386 `playermove_t` offsets the recorder reads (clang to LLVM IR against the engine headers, as `experiments/abi-layout`): size 325,072, `cmd` at 283,736, `numtouch` 283,788, `physinfo` 324,592, `movevars` pointer 324,848, `movevars_t` 160 B, `pmtrace_t` 68 B |
+| Spy library | `crates/csrs-spy` (i686 cdylib, built by `scripts/build-spy.sh` in a local `csrs-rust-i686` image). Exports `GiveFnptrsToDll`, `GetEntityAPI2`, `GetEntityAPI`; links a placeholder `cs_server.so` so ReGameDLL is a `DT_NEEDED` dependency (rpath `/csjs`), which lets the engine's class-name `dlsym` (`sv_game.c:1064`) and `Server_GetPhysicsInterface`/`GetNewDLLFunctions` lookups fall through to it. 159 counting trampolines (generated assembly, PC-relative, no text relocations); typed hooks for `MessageBegin/End`, the 8 `Write*` and `RegUserMsg`; `PM_Move`, `StartFrame`, `ServerDeactivate` wrapped. 6 host tests |
+| Load test | unmodified engine, `-dll` the spy, `de_dust2`, no clients: loads, wraps the table, 43 of 159 slots used during map load |
+| Scripted session | `e2e/s05/run.sh`: two headless clients (T, CT) on the A0 harness. Four runs; run 4 meets the plan (join, buy, walk, jump, duck, shoot, reload, three rounds ended by time). Runs 1-3 found three driver bugs (console commands dropped while the console is closed; buys before the restart or outside the buy zone; `_` in cvar names). Logs in `private/s05/session4/` |
+| Exit: census | 75 of 159 slots used, 1.1 M calls; table and the 84 unused slots in `docs/s05-results.md` |
+| Exit: golden payloads | the eight slice messages with ids, sizes, framing, field layouts (paraphrased) and wire bytes in `docs/golden-messages.md` |
+| Exit: PM_Move | 11,849 records of 1,772 B (state before/after, `usercmd_t`, move vars, physinfo, hulls; no physents, no trace results) |
+| Report | `spy-report` (bin in the crate): census, golden payloads with wire bytes (encoding from `sv_game.c:2717-2830`, `net_buffer.c:441`), `pmove.bin` summary |
+| World queries (D12) | format v2 `pmove-v2.bin` (`src/pmq.rs`, `src/ffi_pm.rs`, `docs/pmove-format.md`): all 30 `playermove_t` callbacks hooked for each `PM_Init`/`PM_Move` (console callbacks via assembly stubs, `*Ex` filters wrapped), entity lists, `rgStuckLast` before every call, client commands. Run 5: 12,427 calls, 78,098 queries, stream valid, identical to v1 in every call, all 53,293 trace entity indices valid. Ladders and stuck handling, not exercised by run 5, are covered by C1-C4 below |
+| Design | `docs/world-query.md`: one interface, three backends (C engine through FFI, recorded replay, native Rust); replay deferred to S2 and not a substitute for map-based tests |
+| Coverage director (D13) | `crates/csrs-spy/src/director.rs` + `ffi_director.rs`: scenario files (`e2e/s05/scenarios/*.scn`) drive fake players created with `pfnCreateFakeClient`, joined through the game's own path, moved by `pfnRunPlayerMove` (the `SV_RunCmd` path of a network client) in 10 ms commands; teleport, push, base velocity, `use`, `kill`, segment marks (new chunk `MARK` 0x41). Runner `e2e/s05/scenario.sh`: no browser, no network, about a minute of server time per session at most |
+| Coverage sessions | C1 `de_dust2` (12,036 calls), C2 `de_nuke` ladders (2,118), C3 `as_oilrig` deep water and elevator (3,170), C4 `de_aztec` shallow water (3,919). Every stream valid, v1 = v2 in every call, every trace entity index valid |
+| Coverage matrix | `spy-report --coverage-only` (rules in `src/coverage.rs`) and `docs/movement-coverage.md`: all `PM_PlayerMove` branches except water jump, dead player, train driving and the `NONE`/`TOSS`/`BOUNCE` movetypes; 19 of the 20 callbacks ReGameDLL references called (the 20th, `PM_Particle`, is unreachable); the other 10 are never referenced. Gaps listed with reasons, confirmed vs assumed |
+| Hidden counters | `experiments/s05-hidden-counters/`: the model for `rgStuckCheckTime` and `iSkipStep` predicts every recorded use (1,283 stuck checks, 16 wading steps); the time must be rounded to `float`. S2 verification plan in `docs/pmove-format.md` |
+| Floating point | `docs/float-determinism.md`: ReGameDLL and the engine compute on x87 (verified with the build flags in GCC 12.2); differences to Rust listed; strict comparison kept, an SSE reference build and a diagnostic mode planned for S2 |
+| Git hygiene | the 42 changed or new files are source, docs and scenarios only (largest 36 KB); `scripts/hygiene.sh` clean on them (checked through a temporary index) and on all tracked files; `private/`, `e2e/s05/out/`, `e2e/a0/{out,work}/`, `target/`, experiment outputs confirmed ignored |
+| Observation | headless browsers slow down after firing and are OOM-killed (or hang) after 2-3 minutes; server unaffected. `docs/headless-browser-memory.md`. Harness hardened (driver deadline, named containers) |
+
+## Stage A0 progress (`BUILD-PLAN.md` section 7, results in `docs/a0-results.md`)
+| Task | State | Commit |
+|---|---|---|
+| A0.0 sign-on timeout probe | done: the server's `sv_connect_timeout` (60 s) drops a held sign-on 61 s after the WebSocket opens; with 180 s, a 120 s hold works | `3c65737` |
+| A0.1 `csrs-assets scan` | done: 12 tests on synthetic data; real data gives 5,095 files and 761,972,562 B, identical to `valve.zip` | `a85c247` |
+| A0.2 `deps <map>` | done: identical to the experiment on `de_dust2`/`cs_office`; all 150 maps parse with every texture resolved; `goldsrc-rs` evaluated (agrees on 150/150 maps, not adopted) | `4ed6528` |
+| `sv_connect_timeout 180` (your decision) | patch in `patches/csjs/`, verified by mounting it in the probe (120 s hold playable). **Applied by you** in the fork: `0a99082` on `main` (only `server.cfg`, same change as the patch file); `csjs-public-server:latest` rebuilt (`5c40287b958b`), its `/csjs/cstrike/server.cfg` checked identical to the committed file | patch file `4ed6528`; fork `0a99082` |
+| A0.3 `trace`, `sets`, `plan-upload` | done: 25 CS maps traced; `global` 499 files / 47.2 MB and the `de_dust2`/`cs_office` sets identical to the study; upload plan 4,887 objects, 54.2 % stored size with gzip; 35 tests | `629bc36` |
+| CDN compression check | done: Cloudflare compresses none of our types by default; your default applies (gzip compressible types, MP3 as is); keys without extension may need a Cache Rule (A0.5) | `792e8e0` |
+| A0.4 manifest format 1 | done: `schema/manifest-v1.schema.json`, `build` field, `stored`/`stored_size` optional; 42 tests; checked with Python `jsonschema` | `792e8e0` |
+| A0.5 hosting, R2 (D9) | **done**: bucket, custom domain, CORS, cache and header rules; 4,889 objects uploaded and checked; browser visits from R2 pass (see Cloudflare section and `a0-results.md`). The session 5 curl script stays parked | `b560e32`, this session |
+| A0.5 local hosting (D8) | `csrs-assets serve`: serves the staged `a/` and `m/` keys with the R2 plan's headers plus CORS, logs each request with bytes sent; 52 tests (45 + 7: serve over loopback, `apply_base`) | `95af123` |
+| A0.6 loader | fork clone `private/csjs-fork`, branch `a0-loader`: `asset-store.ts` (IndexedDB by SHA-256, LRU that never evicts base/global), `manifest-assets.ts`, `server-info.ts` (`info` query to prefetch the server's map), wiring in `client.ts`/`persistence.ts`, website asset URL setting. Mixed-case font name bug found in the browser run and fixed; client tests 63/63; `persist()` asserted, timing flake fixed. **`run.sh visits` passes**: first visit 59.3 MB / 14.0 s vs `valve.zip` 421.9 MB / 28.1 s; second visit 0 B; `changelevel cs_office` 40 files / 8.9 MB, exactly as predicted; corrupted entry re-fetched | fork clone `f6672d2`, `bffad43`, `ca57f7b`, `e313ee7` |
+| A0.7 base set | `csrs-assets` `base` step (`sets.rs`: folds a recorded client-only list into `sets.base`); harness `e2e/a0/` written. First `run.sh trace` crashed the session (see below); **re-run with a 5 GiB browser cap passed**: playable at 28.1 s on `de_dust2`, 639 files / 117,207,295 B read. **Base set: 124 files, 6.5 MB, then 130 / 6.6 MB with the six shell-casing sounds** (map WADs the engine only indexes excluded; `a0-results.md`) | `95af123`, `e2ebc5c` |
+| A0.8 fallbacks | **done**: map-set removal recovered by the server-precache fallback; whole-manifest removal recovered by the engine's `dlfile` over WebSocket (first test of that path); asset server down falls back to `valve.zip` | this session |
+
+## Session 6, Cloudflare (D9; your approval 2026-12-07; all with `cf` 1.0.0-rc.7)
+Read first: the project zone had only its e-mail lock-down TXT records and no zone rulesets; the account had two buckets,
+one holding the existing site's `valve.zip` (left untouched) and an empty misspelled `csrs-assests` from session 5.
+Done, in order:
+1. Deleted the empty `csrs-assests` (your approval).
+2. Bucket `csrs-assets` (Standard, location chosen by Cloudflare). Public `r2.dev` access stays off.
+3. Custom domain `<assets-host>` on the bucket, min TLS 1.2: ownership and SSL active after about 4 minutes.
+4. Bucket CORS: GET and HEAD from `<site-origin>` and `http://localhost:8080` (the e2e page), expose `Content-Length`, `ETag`.
+5. Zone cache rules (new `http_request_cache_settings` entrypoint): `/a/` and `/m/<build>.json` cached at the edge for 1 year
+   (Edge TTL overrides origin, Browser TTL respects origin); `/m/latest.json` never cached at the edge.
+6. Zone response header rules (new `http_response_headers_transform` entrypoint): per allowed origin, when the request's
+   `Origin` equals it, set `Access-Control-Allow-Origin` to it and `Vary: Origin`; set `Cache-Control` to
+   `public, max-age=31536000, immutable, no-transform` (objects), `public, max-age=31536000, immutable` (build manifests),
+   `public, max-age=60` (`latest.json`). Needed because `cf r2 objects put` cannot set `Cache-Control` metadata.
+   Both rulesets were checked first with `--validate-only` (a deliberately broken rule was refused, nothing persisted).
+   The request bodies are in `private/cf/`.
+7. One test object: the key keeps literal slashes even though the dry run printed `%2F`; content type as sent; bytes
+   through `<assets-host>` identical to the staged file. Edge cache `HIT` after a few requests. **Plan 4b verified:** after a
+   request without `Origin` warmed the cache, cache hits still carry the right `Access-Control-Allow-Origin` for each allowed
+   origin, and a foreign origin gets none.
+8. Bulk upload of the staged tree (`private/manifest.base.json`, build `20261207T111002Z`): 4,888 uploads plus the test object
+   in 23 min 51 s with `cf r2 objects put` (3 workers, under the API rate limit), objects first, `m/latest.json` last. 2
+   transient errors (HTTP 522, 503), both fine on retry; 0 failures. **Checked:** all 4,889 keys and sizes in the bucket
+   equal the staged tree; through `<assets-host>`, the pointer (`max-age=60`, not edge-cached), the manifest (1,071,865 B,
+   immutable) and 62 sampled objects (56 gzip, incl. the font and `de_dust2.bsp`) match their SHA-256 and size, with no
+   `Content-Encoding`. Not yet done: a browser session against `<assets-host>`.
 
 ## Waiting on you
-1. Optional: deploy `experiments/do-tick-jitter` to your own Cloudflare account for an edge measurement (I may not).
+1. Your review of S0.5 (including the coverage work) and the go-ahead to commit it.
+2. For S2, when we get there: approval to build an **SSE reference build** of ReGameDLL (same source, `-mfpmath=sse -msse2`; a
+   second image built in this repo, the fork untouched), so strict comparisons can separate logic errors from x87 precision
+   (`docs/float-determinism.md`).
 
-## Next (only when you ask)
-Plan stage 1 (thin A: the client joins and walks), see `plan.md`.
+## Session 6 (2026-12-07)
+- Progress review, then **D8** (see Decisions). `BUILD-PLAN.md`: D8 added to section 12, S6b struck, A0.5 rewritten as local.
+- Committed session 5 as `d699182`. Everything after that is uncommitted: `BUILD-PLAN.md`, `crates/csrs-assets` (`serve.rs`,
+  `sets.rs` base step, `main.rs`, tests), `e2e/a0/` (harness), and the fork clone's `a0-loader` working tree.
+- `e2e/a0/`: `prepare.sh` copies the built client into gitignored `work/` and adds a test-only hook to the copy;
+  `run.sh <trace|visits|fallback-zip>` runs the unmodified `csjs-public-server`, `csrs-assets serve` and headless Chromium
+  (Playwright image) on an `--internal` Docker network; `drive.mjs`, `page.html`, `serve.mjs`. Output in gitignored `out/`.
+- **Crash:** the session ended during the first `run.sh trace` (archive path, `valve.zip` loaded in the browser). Output files
+  were empty and the `csrs-a0-e2e` network was left behind (the cleanup trap never ran). Cause not verified; likely memory
+  (about 400 MB of browser blob storage for `valve.zip`). Recovered from the transcript in a new session; Rust 52/52 and client
+  62/62 re-run and passing after recovery.
+- **Trace re-run (after recovery):** `run.sh` now caps the browser container (`BROWSER_MEM`, default 5g, swap equal, `--shm-size 1g`
+  instead of `--ipc=host`). Result: `valve.zip` served once (421,881,826 B), playable at 28.1 s, visit ended cleanly at 59.4 s,
+  browser peak about 1.9 GiB, host stayed above 9 GB available, containers and network removed. The hook saw 5,101 opens, but
+  about 4,460 are the archive being written into `/rodir` (0 bytes read); **639 files were actually read** (514 `cstrike`,
+  123 `valve`, 2 root `.so`; by type 299 wav, 142 mdl, 76 spr, 40 txt, 38 tga, 31 wad, 4 so, 2 gam, 2 ttf, 1 bsp, ...).
+  The base list must use files with bytes read > 0 (or the hook must record read-mode opens only).
 
-## Decisions applied
-- License: GPL-3.0-or-later (`LICENSE`), `NOTICE`, `licenses/valve-hl1-sdk/LICENSE`, SPDX headers on experiment sources.
-- Cleanup: removed the images `aldanial/cloc` and `node:22-slim`, both `target/` folders and the scratchpad clones.
-- Initial commit made on `main` (`1655192`).
+## Decisions recorded in session 7
+- D12 (2026-12-07): S0.5 records every world query in a versioned format; replay later, in S2, alongside map-based tests (`BUILD-PLAN.md` section 12).
+- D13 (2026-12-07): record-and-replay architecture and the three world-query backends approved; movement coverage gaps closed
+  before S0.5 ends, replay and any Rust movement or collision code stay in S2 (`BUILD-PLAN.md` section 12).
 
-## Machine state created by this study
-- Docker image `rust:1-bookworm` (2.24 GB), kept for plan stage 1. No containers or volumes.
-- `experiments/rust-gamedll-stub/run.log` (gitignored engine log).
-- `experiments/map-deps/out/` and `experiments/map-deps/target/` (gitignored; file lists and build output, owned by you because the container ran as your user).
-- Session scratchpad (temporary, outside the repo): cloc lists and Cloudflare doc copies.
-- Not created by this study, left alone: `csjs-public-server`, `csjs-launcher` and all other images, containers and volumes.
+## Decisions recorded in session 6
+- **D10 (2026-12-07, your decision):** keep `stored: gzip` (answers A0's "ask before continuing"): 59.3 MB instead of 97 MB on
+  a first `de_dust2` visit, and the CDN does not compress these types by default.
+- **D11 (2026-12-07, your decision):** the game page for the **Rust version** will be hosted on `<site-origin>` in the project
+  zone. Nothing is hosted there yet; the CORS and header rules already allow it.
+- **D9 (2026-12-07, your decision; amends D8):** R2 hosting for A0.5 is back. Cloudflare work is allowed with your consent
+  (project CLAUDE.md), done with the `cf` CLI directly (not Terraform: Terraform cannot use the `cf` OAuth login), in the
+  zone you created for this project only. Names in the repo stay placeholders: `<assets-host>` (the bucket's custom
+  domain) and `<site-origin>` (the game page); the real names, account and zone IDs are only in gitignored `private/`.
+  The other D8 points stand (local play first, S6b and `do-tick-jitter` dropped).
+- **D8 (2026-12-07, your decision):** no internet web services for now; running stably on the local machine is the goal. S6b
+  (Durable Objects) dropped; A0.5 uses a local static server instead of R2/Cloudflare (plan and script parked); the
+  production-tunnel timeout check and the `do-tick-jitter` deploy are dropped. S6 (local wasm build) stays.
+
+Earlier (session 5 and before):
+- **History rewritten (2026-11-28, your decision):** the production hostname was in `BUILD-PLAN.md` in five local commits.
+  - `git filter-branch --index-filter` on `main` and `stage/a0` only. It rewrote that one blob, using sed rules from a gitignored
+    file, so the hostname never appeared on a command line. Commit messages and author fields had no hits, so there was no message filter.
+  - Old -> new: `362868d`->`bc68c7f`, `c4cfb5b`->`a85c247`, `5c048eb`->`3c65737`, `876b741`->`4ed6528`, `20e12b1`->`629bc36`,
+    `806f2a5`->`792e8e0`. `1655192` and `0fe2aa7` are unchanged.
+  - Each new commit differs from the old one only in `BUILD-PLAN.md`; messages, authors and dates are unchanged, and the final
+    tree is identical. Then: `refs/original/` deleted, reflog expired, `gc --prune=now`.
+  - Verified clean: `git log --all -S` (with and without `-i`), every blob of every commit, every object in the store, and
+    `hygiene.sh --all`. The backup bundle (kept outside the repo) and the sed rules were deleted after verification.
+  - No remote, nothing pushed.
+- **Timeout config for browser tests (your decision):** A0.6-A0.8 browser runs use the production setting, 180 s, which
+  `csjs-public-server:latest` now ships (fork `0a99082`), so no mount is needed. The key checks (prefetch path, first visit to
+  `de_dust2`) also run once with **60 s**, because the patch is a safety net, not a requirement. Since the rebuild that means
+  mounting the original two-line `server.cfg` (without `sv_connect_timeout`) over the image's, or using your
+  `csjs-public-server:before-timeout` image. Both results are recorded in `a0-results.md`.
+
+- **D6 confirmed (2026-11-28, your decision):** the A0.6 loader keeps the existing `valve.zip` path as a fallback for **at least
+  one release** (`BUILD-PLAN.md` section 12, D6). The on-demand manifest path is the default, and the `.zip` path stays working
+  for when the manifest or CDN path fails. It is removed only in a later release, once the on-demand path has proven itself.
+
+## Tools added this stage
+- `scripts/cargo.sh`: cargo in `rust:1-bookworm` as your user, offline unless `NET=1`.
+- `scripts/a0-hosting.sh`: A0.5 Cloudflare/R2 setup, staging, upload and checks; you run it, with an env file outside the repo.
+- `csrs-assets serve` (D8): local stand-in for R2 + CDN. `e2e/a0/`: the local end-to-end harness (session 6).
+- `scripts/build-spy.sh` (S0.5): builds `crates/csrs-spy` for i686 in a local image `csrs-rust-i686` (rust:1-bookworm plus
+  `gcc-multilib` and the i686 target), offline, as your user. `e2e/s05/run.sh`: the scripted spy session.
+- `scripts/hygiene.sh`: checks staged changes. Private patterns go in the gitignored `private/hygiene-patterns.txt`, created
+  locally with your hostname.
+
+## Machine state created by this study and stage
+- Docker images: `csrs-rust-i686` (S0.5 build image, local only, built from `crates/csrs-spy/build-image.Dockerfile`; remove
+  with `docker rmi csrs-rust-i686`), `rust:1-bookworm` (2.24 GB, kept), `python:3.12-slim` (179 MB, pulled for the A0.4 schema check; you will remove it), **`mcr.microsoft.com/playwright:v1.65.1-noble` (3.67 GB, pulled for A0.0;
+  keep for A0.6-A0.8 browser checks, or remove with `docker rmi`)**. No containers, volumes or networks left
+  (`csrs-a0-probe` was removed after each run).
+- Gitignored folders:
+  - `target/`: build output and `target/.cargo-home` crate cache.
+  - `private/`: `manifest.scan.json` from real data (names, sizes and hashes) and `hygiene-patterns.txt`; from A0.3
+    `traces/` (25 raw traces, paths only), `traces.log`, `manifest.stored.json`, `manifest.sets.json`, `upload-plan.tsv`; from
+    A0.4 `manifest.scan.json`, `manifest.sets.json` and `manifest.json` regenerated as format 1, `sets.log`.
+  - `experiments/a0-signon-timeout/work/`: a client copy and the Playwright driver, about 37 MB.
+  - `experiments/a0-signon-timeout/out/`: probe logs.
+  - `private/s05/session4/`: the S0.5 corpus of run 4 (golden messages, v1 records; 21 MB). `private/s05/session5/`: run 5 with
+    the v2 world-query stream (65 MB). Both contain game data (texture names, `materials.txt` lines): never commit.
+  - `e2e/s05/out/` (S0.5 runs: spy output, server and client logs, Chromium profiles with cached game data: never commit).
+    Coverage sessions `cov-basics`, `cov-ladders`, `cov-oilrig`, `cov-shallow-water` (about 170 MB together; game data inside:
+    never commit). Their coverage reports (counts only) are in `target/cov/`.
+  - `private/s05/maps/`: per-map counts and boxes of ladders, water and movers, read from the local map files (game data).
+  - `e2e/a0/work/` (client copy, zip.js, Playwright, about 37 MB) and `e2e/a0/out/` (run logs and the Chromium profile, which
+    caches game data: never commit; delete with `rm -rf e2e/a0/out`).
+  - `private/csjs-fork/`: a clone of the fork, branch `a0-loader` (the A0.6 loader work). `~/code/csjs` itself is untouched.
+  - `experiments/map-deps/{out,target}/`, `experiments/goldsrc-rs-eval/{out,target}/`.
+  - `private/deps/`: `deps` output from real data (names and sizes). `private/cfg/server.cfg`: the patched config used by the probe.
+  - `experiments/rust-gamedll-stub/run.log`.
+- Not created by this work, left alone: `csjs-public-server`, `csjs-launcher` and all other images and containers. A0.3's
+  `trace` ran `csjs-public-server` (then the pre-timeout build, `965fa9b2f29f`) in `--rm` containers; none are left.
+  You rebuilt `csjs-public-server:latest` from fork `0a99082` (`5c40287b958b`), and the old build is tagged
+  `csjs-public-server:before-timeout` (`965fa9b2f29f`).
+- `~/code/csjs`: at your request a branch `a0-connect-timeout` (`919ef31`, the timeout patch) and image `csjs-public-server:a0`
+  were created; both were later removed outside this session. You then committed the timeout patch on the fork's `main` as
+  `0a99082` (parent `16f4dbc`). The fork is a clean `main` at `0a99082`. This repo still only reads it.
+
+## Next
+1. Commit S0.5 when you ask.
+2. Optional, your action: bring the `a0-loader` branch into `~/code/csjs` (see "Handing over the loader").
+3. Then S1.
+
+## Handing over the loader
+The loader is on branch `a0-loader` of the clone `private/csjs-fork` (your fork's `main` plus 4 commits; `~/code/csjs` is not
+modified). To adopt it: `git -C ~/code/csjs fetch ~/code/csjs-rs/private/csjs-fork a0-loader:a0-loader`, review with
+`git -C ~/code/csjs diff main...a0-loader`, then merge. Without `NEXT_PUBLIC_CSJS_ASSET_URL` set, the site falls back to
+`valve.zip` (one console error); with it set to `https://<assets-host>/`, also add the site's origin to the R2 CORS and header rules.
