@@ -179,8 +179,14 @@ fn movevars() -> MoveVars {
 }
 
 fn player() -> Box<PlayerMove> {
-    // SAFETY: all-zero is valid for `playermove_t` (null pointers, `None` callbacks, numbers).
-    let mut pm: Box<PlayerMove> = unsafe { Box::new_zeroed().assume_init() };
+    // SAFETY: all-zero is valid for `playermove_t` (null pointers, `None` callbacks, numbers), and the
+    // allocation has its layout. (`Box::new_zeroed` would need Rust 1.92, above the crate's 1.84.)
+    let layout = std::alloc::Layout::new::<PlayerMove>();
+    let mut pm: Box<PlayerMove> = unsafe {
+        let p = std::alloc::alloc_zeroed(layout) as *mut PlayerMove;
+        assert!(!p.is_null());
+        Box::from_raw(p)
+    };
     pm.multiplayer = 1;
     pm.movetype = 3;
     pm.gravity = 1.0;

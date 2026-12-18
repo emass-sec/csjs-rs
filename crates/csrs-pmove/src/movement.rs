@@ -785,17 +785,16 @@ impl<W: World> Ctx<'_, W> {
         self.pm.velocity = add(self.pm.velocity, self.pm.basevelocity);
         let mut temp = self.pm.velocity;
         let speed = normalize(&mut temp);
-        let newspeed;
-        if speed != 0.0 {
+        let newspeed = if speed != 0.0 {
             let mut ns = speed - self.mv.friction * self.pm.friction * self.pm.frametime * speed;
             if ns < 0.0 {
                 ns = 0.0;
             }
             self.pm.velocity = scale(self.pm.velocity, ns / speed);
-            newspeed = ns;
+            ns
         } else {
-            newspeed = 0.0;
-        }
+            0.0
+        };
         if wishspeed < 0.1 {
             return;
         }
@@ -876,7 +875,7 @@ impl<W: World> Ctx<'_, W> {
                     self.pm.waterlevel = 3;
                 }
             }
-            if truecont <= CONTENTS_CURRENT_0 && truecont >= CONTENTS_CURRENT_DOWN {
+            if (CONTENTS_CURRENT_DOWN..=CONTENTS_CURRENT_0).contains(&truecont) {
                 const CURRENT_TABLE: [Vec3; 6] =
                     [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
                 let s = (50.0 * self.pm.waterlevel as f64) as f32;

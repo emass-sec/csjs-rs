@@ -1,6 +1,7 @@
 # S2 results: the Rust player movement (`csrs-pmove`) against the C references
 
-Status: **verified** 2026-12-08, session 10 (built, run and measured unless a line says otherwise). Plan: `BUILD-PLAN.md`,
+Status: **closed** 2026-12-08 (D18). **Verified** in session 10 (built, run and measured unless a line says otherwise);
+criterion 3 was measured in S1, session 11. Plan: `BUILD-PLAN.md`,
 stage S2. Decisions: D14 (IEEE baseline), D15 (references), D16 (`csrs-math` approved, scope of S2).
 
 ## Verdict
@@ -9,7 +10,7 @@ stage S2. Decisions: D14 (IEEE baseline), D15 (references), D16 (`csrs-math` app
 |---|---|
 | 10,000+ recorded calls bit-identical to the SSE2 reference | **Met.** 21,346 of 21,346 calls exact on the primary strict reference (`sse2full-cov-*`: SSE2 library and SSE2 engine): C1 12,137, C2 2,120, C3 3,168, C4 3,921. "Exact" means the whole state head, the touch list and every world query with its arguments are equal, byte for byte |
 | Against x87, only the known divergences of `docs/pmove-format.md` | **Met.** 6 calls take a different path, all of them listed in `docs/pmove-format.md`: duck completion (C1 seq 1621, 4919, 7820; C2 1309) and the step-sound threshold (C3 2265, 2295). The numeric differences are the ones the SSE2 C library has too: the per-call reports are **identical files** for the Rust and the SSE2 C library on all eight x87 and mixed recordings |
-| Swapped into the S1 library, a 5-minute walk without rubber-banding | **Not yet run**: S1 (the Rust game library) does not exist yet. `csrs-pmove-dll` already has the game-library interface (below) |
+| Swapped into the S1 library, a 5-minute walk without rubber-banding | **Met as a measurement** in S1 (session 11, `docs/s1-results.md`): 0 prediction errors and 0 teleports in 300 s (18,043 client frames) with `csrs-pmove` in the server. This is measured prediction consistency. Nobody watched the headless session, so the absence of visible rubber-banding is **not visually confirmed** |
 
 Also measured:
 - **WebAssembly.** The same Rust code compiled for `wasm32-unknown-emscripten` (Emscripten 4.0.23, the client's

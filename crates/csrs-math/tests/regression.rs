@@ -158,7 +158,9 @@ fn all_inputs() {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()) as u32;
     let mut per_chunk = vec![[(0u32, 0u32); 4]; chunks as usize];
     if threads > 1 {
-        let parts: Vec<Vec<(u32, [(u32, u32); 4])>> = std::thread::scope(|s| {
+        // One (chunk, per-function (mismatches, max ulp)) list per thread.
+        type Part = Vec<(u32, [(u32, u32); 4])>;
+        let parts: Vec<Part> = std::thread::scope(|s| {
             let hs: Vec<_> = (0..threads).map(|t| s.spawn(move || (t..chunks).step_by(threads as usize).map(|c| (c, chunk(c))).collect())).collect();
             hs.into_iter().map(|h| h.join().unwrap()).collect()
         });

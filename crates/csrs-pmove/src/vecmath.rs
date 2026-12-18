@@ -95,6 +95,8 @@ pub fn angle_vectors(angles: Vec3) -> (Vec3, Vec3, Vec3) {
     let (sp, cp) = csrs_math::sincosf(rad(angles[PITCH]));
     let (sr, cr) = csrs_math::sincosf(rad(angles[ROLL]));
     let forward = [cp * cy, cp * sy, -sp];
+    // `-1 * sr * ...` as in `AngleVectors`; the same as `-sr * ...` except for the sign of a NaN.
+    #[allow(clippy::neg_multiply)]
     let right = [-1.0 * sr * sp * cy + -1.0 * cr * -sy, -1.0 * sr * sp * sy + -1.0 * cr * cy, -1.0 * sr * cp];
     let up = [cr * sp * cy + -sr * -sy, cr * sp * sy + -sr * cy, cr * cp];
     (forward, right, up)

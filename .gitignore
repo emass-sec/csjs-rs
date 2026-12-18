@@ -1,2 +1,5 @@
 target/
 private/
+# Staged asset trees (A0 stage/plan-upload output, game data): never commit
+/csrs-a0-stage/
+/csrs-a0-stage-removed/
