@@ -79,3 +79,91 @@ and SPDX headers on the experiment sources. The docs are covered by the repo-wid
 - Today the experiments contain only original code written from behaviour, plus slot indices and struct layouts taken from
   the headers as facts. `rust-gamedll-stub/src/lib.rs` defines `KeyValueData` (4 fields) as `#[repr(C)]`. That is a tiny
   interface fact, but it is the first HLSDK-shaped item in the repo, so the NOTICE should cover it.
+
+## 4. File-level review of the code already ported (2026-12-08)
+
+Brought forward from S4 (D7) because the movement code was already translated in S2 (D17). Checked against upstream
+`rehlds/ReGameDLL_CS`, cloned on 2026-12-08 into the gitignored `target/license-review/` (HEAD `6433fac`, 2026-12-05,
+845 commits). **[verified]** means read in the files or the git history in this session. **I am not a lawyer.**
+
+### Which upstream state the vendored copy is
+
+The CSJS fork vendors ReGameDLL in `game/cs16-client/3rdparty/ReGameDLL_CS` with no git history.
+- **Closest upstream commit:** `2195b47` (2026-07-10). It differs from the vendored copy in 21 of 548 files under
+  `regamedll/` **[verified]**, so the copy is a snapshot from around that date with a few changes.
+- **Every movement file is byte-identical to upstream.** Blob hashes **[verified]**:
+  - `pm_shared.cpp` equals upstream from `d3fc7ac` (2025-03-28) until `b088984` (2026-08-28), which changed it.
+  - `pm_math.cpp`, `pm_shared.h`, `pm_defs.h`, `pm_movevars.h`, `pm_materials.h`, `pm_info.h`, `pm_math.h`,
+    `pm_debug.*` and `common/mathlib.h` equal upstream HEAD.
+- **The vendored copy includes the July 2025 transition:** `LICENSE` is MIT and `LICENSE-TRANSITION.md` is present.
+
+### What the files and the history say
+
+| File (as ported into `crates/csrs-pmove`) | Header | First commit | Authors by line (`git blame -w` at `2195b47`) |
+|---|---|---|---|
+| `pm_shared/pm_shared.cpp` (3,581 lines) | **none** | `56c2cb6`, 2015-06-30, s1lentq | s1lentq/s1lent 3,260; Garey 188; Francisco Muñoz 84; Alibek Omarov 16; Alejo 15; fl0werD 7; Vaqtincha 5 |
+| `pm_shared/pm_math.cpp` (384) | none | `56c2cb6` | s1lentq/s1lent 384 |
+| `pm_shared/pm_shared.h`, `pm_defs.h`, `pm_movevars.h`, `pm_materials.h`, `pm_info.h` | **GPL-2.0-or-later with the Half-Life linking exception** | `56c2cb6` | mostly s1lentq/s1lent. `pm_shared.h` also has dreamstalker 22, Francisco Muñoz 7, Adrian Cirstea 2 |
+| `common/mathlib.h` (159) | GPL-2.0-or-later with the HL exception | `56c2cb6` | s1lentq/s1lent 105, theAsmodai 46, Alibek Omarov 8 |
+
+- **The repository's licence history [verified]:**
+  - GPL-3.0 from the first import (`56c2cb6`, 2015). A `LICENSE` file has been present since `cf95faa` (2016-10-11).
+  - The MIT transition is `aef0be9` (2025-07-19). It changed `LICENSE`, added `LICENSE-TRANSITION.md` and edited
+    `README.md`. **It changed no source file header.**
+- **`LICENSE-TRANSITION.md` [verified]:**
+  - It names five contributors who agreed: s1lent, Vaqtincha, In-line, wopox, WPMGPRoSToTeMa.
+  - It says all significant contributors agreed, and that previous contributions are MIT "unless otherwise noted".
+- **Provenance [verified, `README.md:2-5`]:** ReGameDLL describes itself as the result of reverse engineering Valve's
+  original CS game library (HLDS build 6153beta), using the debug information embedded in the Linux `cs.so`.
+- **Half-Life SDK [verified, 2026-12-08]:**
+  - Valve's SDK `pm_shared/pm_shared.c` still carries the 1996-2002 notice: non-commercial enhancements to Valve
+    products only.
+  - Valve's `LICENSE` in `ValveSoftware/halflife` was last changed on 2019-06-06 ("Update and fix SDK license"). It is
+    byte-identical to this repo's `licenses/valve-hl1-sdk/LICENSE` (sha256 `131212c5...`). It allows use, modification
+    and distribution free of charge only, and requires the licence text to be included.
+- **The engine interface headers that `crates/csrs-abi` mirrors (S1) [verified, Xash3D tree at fork `f648675`]:**
+  - Valve's 1996-2002 notice: `eiface.h`, `progdefs.h`, `edict.h`, `custom.h`, `entity_state.h`, `weaponinfo.h`,
+    `const.h`, `pm_defs.h`.
+  - GPL-3.0-or-later (Xash3D's own): `physint.h`, `com_model.h`.
+  - GPL-2.0-or-later (from Quake: id Software 1997-2001, with Xash3D changes): `cvardef.h`.
+
+### What that means for this repo (plain terms, not legal advice)
+
+1. **Our licence choice holds [inferred].**
+   - Whichever way the ReGameDLL movement code is read, GPL-3.0-or-later can carry it: MIT (the transition),
+     GPL-2.0-or-later (the headers, which the transition did not touch), or GPL-3.0 (before July 2025).
+   - The Half-Life linking exception is an extra permission. A derivative may drop it, and `csrs-pmove` does not need
+     it, because it links with no proprietary Valve engine.
+   - The NOTICE wording "ReGameDLL: MIT, many files still with GPL-2.0-or-later headers" was correct. It now says that
+     the movement headers are among those files.
+2. **Contributors not named in the transition [inferred].** About 310 of `pm_shared.cpp`'s 3,581 lines (8.7%) were last
+   touched by people who are not among the five names. Their MIT status rests on the project's statement that all
+   significant contributors agreed. That does not matter here: under GPL-3.0-or-later their pre-2025 GPL-3.0
+   contributions are covered either way.
+3. **The Valve-derived part is the real constraint [inferred].**
+   - The movement code descends from the Half-Life SDK's `pm_shared.c` (Valve SDK licence: free distribution only,
+     include the text) and from Valve's closed CS library, recovered by reverse engineering.
+   - The SDK licence covers the first. Nothing grants rights to the second. A reimplementation recovered from a binary
+     is in the same position as ReGameDLL itself: distributed openly for a decade, but without an explicit grant from
+     Valve.
+   - For this repo that means: free distribution only (already in NOTICE), no claim that MIT covers the movement code,
+     and a clear statement that the code descends from ReGameDLL and Valve's SDK. **If you ever want anything beyond a
+     free, non-commercial, source-available project, ask someone qualified first.**
+4. **Interface headers [inferred].**
+   - `csrs-abi` mirrors struct layouts and function-table order from Valve's interface headers, which are
+     interoperability facts. It copies no code bodies.
+   - It falls under the "mirrors HLSDK interface structures" paragraph of NOTICE (Valve SDK terms), plus GPL-3.0-or-later
+     for the two Xash3D headers whose layouts it uses (`physint.h`'s physics interface, and `cvardef.h`'s `cvar_t`).
+     GPL-3.0-or-later is this repo's licence anyway.
+5. **What is easier [inferred].** Files with no Valve or Quake ancestry are clean MIT after the transition: ReGameDLL's
+   own additions, such as its API layer, `REGAMEDLL_ADD` features and later contributors' fixes. The rules code in
+   `dlls/` mostly descends from Valve's CS, as `pm_shared.cpp` does, so the same constraint will apply to S5.
+
+### Attribution actions taken (2026-12-08)
+
+- `NOTICE`, "Derived code": now names the upstream commit range, the GPL-2.0-or-later headers of the movement headers,
+  the reverse-engineering provenance, and `csrs-abi`.
+- `licenses/regamedll/LICENSE` (MIT text) stays. The GPL-2.0 text that the old headers refer to is not added: we
+  distribute under GPL-3.0-or-later, whose text is `LICENSE` [inferred: GPL-2.0-or-later code may be conveyed under a
+  later version].
+- `licenses/valve-hl1-sdk/LICENSE`: re-verified identical to upstream.

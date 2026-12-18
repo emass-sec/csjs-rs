@@ -336,6 +336,10 @@ impl Director {
 }
 
 unsafe fn finish(d: &mut Director, now: f32, why: &str) {
+    let out = std::path::PathBuf::from(std::env::var("CSRS_SPY_OUT").unwrap_or_else(|_| "/out".into()));
+    if let Some(msg) = crate::ffi_reask::run(&out) {
+        server_print(&msg);
+    }
     crate::ffi_pm::mark(now, &format!("director end: {why}"));
     server_print(&format!("director: end ({why})"));
     crate::ffi::flush_all();

@@ -1,0 +1,31 @@
+[package]
+name = "math-parity"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-or-later"
+build = "build.rs"
+
+[dependencies]
+libm = "=0.2.16"
+# The Rust port of Arm's sine and cosine under test (MIT OR Apache-2.0 WITH LLVM-exception).
+csrs-math = { path = "../../crates/csrs-math" }
+
+[profile.release]
+opt-level = 3
+
+[[bin]]
+name = "exhaust"
+path = "src/bin/exhaust.rs"
+
+[[bin]]
+name = "sample2"
+path = "src/bin/sample2.rs"
+
+[[bin]]
+name = "analyze"
+path = "src/bin/analyze.rs"
+
+[[bin]]
+name = "golden"
+path = "src/bin/golden.rs"

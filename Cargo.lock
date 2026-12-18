@@ -62,9 +62,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "csrs-math"
+version = "0.1.0"
+
+[[package]]
+name = "csrs-pmove"
+version = "0.1.0"
+dependencies = [
+ "csrs-math",
+]
+
+[[package]]
+name = "csrs-pmove-dll"
+version = "0.1.0"
+dependencies = [
+ "csrs-pmove",
+]
+
+[[package]]
 name = "csrs-spy"
 version = "0.1.0"
 dependencies = [
+ "csrs-pmove-dll",
  "serde_json",
  "sha2",
 ]

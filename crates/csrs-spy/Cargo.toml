@@ -16,7 +16,14 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # Only the report binary (src/bin) parses JSON; the engine-loaded library does not use it.
 serde_json = "1"
+# pm-replay for Emscripten links the Rust movement library statically (scripts/pm-replay-wasm.sh).
+csrs-pmove-dll = { path = "../csrs-pmove-dll", optional = true }
 
-[target.'cfg(all(target_arch = "x86", target_os = "linux"))'.dependencies]
-# Format v2 records files the movement code loads by hash, never by content.
+[target.'cfg(any(all(target_arch = "x86", target_os = "linux"), target_os = "emscripten"))'.dependencies]
+# Format v2 records files the movement code loads by hash, never by content. pm-replay hashes the
+# library it replays (also when built for Emscripten: experiments/client-parity).
 sha2 = "0.10"
+
+[features]
+# Link csrs-pmove-dll into pm-replay (Emscripten builds, which link their library statically).
+rust-pmove = ["dep:csrs-pmove-dll"]

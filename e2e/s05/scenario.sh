@@ -3,6 +3,10 @@
 # and drives them (crates/csrs-spy/src/director.rs); the recorder writes pmove.bin and pmove-v2.bin.
 # Usage: e2e/s05/scenario.sh <scenario.scn> <map> <name>   (output: e2e/s05/out/<name>, gitignored)
 # Needs: the csjs-public-server image, the spy built by scripts/build-spy.sh, the game data folder.
+# Reference builds (refs/README.md): GAMELIB=<cs_server.so> and/or ENGINE=<xash> replace the image's
+# files (read-only bind mounts); REFERENCE=<label> names the combination (default x87-original). The
+# label and both hashes go into reference.txt and into the stream's STREAM_INFO. An existing output
+# folder is never replaced (the x87 goldens live there): pick a new name.
 set -euo pipefail
 {
 here=$(cd "$(dirname "$0")" && pwd)
@@ -13,10 +17,32 @@ name=$3
 data=${GAME_DATA:-$HOME/code/csjs/website/public/game-data}
 limit=${LIMIT:-120}
 out=$here/out/$name
-rm -rf "$out"; mkdir -p "$out"
+if [ -e "$out" ]; then echo "$out exists; recordings are never overwritten, choose another name" >&2; exit 1; fi
+mkdir -p "$out"
 cp "$scn" "$out/scenario.scn"
 spy=$repo/target/i686-unknown-linux-gnu/release
 test -f "$spy/libcsrs_spy.so" || { echo "build the spy first: scripts/build-spy.sh" >&2; exit 1; }
+reference=${REFERENCE:-x87-original}
+refmounts=()
+if [ -n "${GAMELIB:-}" ]; then
+  gamelib=$(realpath "$GAMELIB"); refmounts+=(--mount "type=bind,src=$gamelib,dst=/csjs/cs_server.so,readonly")
+  gamelib_sha=$(sha256sum "$gamelib" | cut -c1-64)
+else
+  gamelib_sha=$(docker run --rm --network none --entrypoint sha256sum csjs-public-server /csjs/cs_server.so | cut -c1-64)
+fi
+if [ -n "${ENGINE:-}" ]; then
+  engine=$(realpath "$ENGINE"); refmounts+=(--mount "type=bind,src=$engine,dst=/csjs/xash,readonly")
+  engine_sha=$(sha256sum "$engine" | cut -c1-64)
+else
+  engine_sha=$(docker run --rm --network none --entrypoint sha256sum csjs-public-server /csjs/xash | cut -c1-64)
+fi
+# Re-ask mode (crates/csrs-spy/src/ffi_reask.rs): REASK=<pmove-v2.bin> asks that recording's world
+# queries again at the end of the scenario; the report is reask.md in the output folder.
+if [ -n "${REASK:-}" ]; then
+  refmounts+=(--mount "type=bind,src=$(realpath "$REASK"),dst=/reask.bin,readonly" -e CSRS_SPY_REASK=/reask.bin)
+fi
+printf 'reference=%s\ngame_library_sha256=%s\nengine_sha256=%s\nmap=%s\nscenario=%s\n' \
+  "$reference" "$gamelib_sha" "$engine_sha" "$map" "$(basename "$scn")" > "$out/reference.txt"
 cname=csrs-s05-scn-$$
 trap 'docker rm -f "$cname" >/dev/null 2>&1 || true' EXIT
 trap 'exit 130' INT TERM
@@ -27,7 +53,9 @@ docker run --rm --name "$cname" --network none \
   --mount "type=bind,src=$spy,dst=/spy,readonly" \
   --mount "type=bind,src=$out,dst=/out" \
   --mount "type=bind,src=$out/scenario.scn,dst=/scenario.scn,readonly" \
+  "${refmounts[@]}" \
   -e CSRS_SPY_OUT=/out -e CSRS_SPY_SCENARIO=/scenario.scn \
+  -e CSRS_SPY_REFERENCE="$reference" -e CSRS_SPY_GAMELIB_SHA256="$gamelib_sha" -e CSRS_SPY_ENGINE_SHA256="$engine_sha" \
   --user "$(id -u):$(id -g)" \
   --entrypoint timeout csjs-public-server -s INT "$limit" \
   /csjs/xash -game cstrike -rodir /data -dll /spy/libcsrs_spy.so -console \

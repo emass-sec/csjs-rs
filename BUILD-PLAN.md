@@ -21,6 +21,8 @@ This is stage A0 and it does not depend on any Rust server work.
 **Non-goals.**
 - No bots. No `.amxx` plugin compatibility unless stage 7 decides otherwise. No native Steam client support (UDP is optional).
 - No changes to the browser client's engine or protocol: the **unmodified client is the oracle** for every server stage.
+- **No Rust client rewrite (D17, 2026-12-08).** The original browser client (Xash3D FWGS + cs16-client, built with Emscripten) is the
+  compatibility target. Client-side Rust work is limited to test tooling (for example replaying the client's own movement code).
 - No game assets in the repo, ever (`valve.zip`, maps, models, sounds, delta.lst from the game folder, packet captures that may contain file bytes).
 - Cloudflare Durable Objects is a nice-to-have target (stage 6b), never a requirement.
 
@@ -44,10 +46,18 @@ Anything past 2 is a bonus. Stop whenever the learning stops paying off.
    hostnames (listed in the gitignored `private/hygiene-patterns.txt`, never in the repo), project ids and server IPs may not. Test fixtures are **synthetic** (generated in the test).
    Run a grep for those strings before every commit.
 5. **Licensing per file.** New files get `SPDX-License-Identifier: GPL-3.0-or-later`. Anything that mirrors HLSDK structs is listed in
-   `NOTICE`. Before porting code from ReGameDLL (stage 4 start) check `git blame` for which files the MIT transition really covers [verified need, `licensing.md`].
+   `NOTICE`. Before porting code from ReGameDLL check `git blame` for which files the MIT transition really covers [verified need, `licensing.md`].
+   **Done early for the movement code (D17, 2026-12-08): `licensing.md` section 4.** Repeat the review for each newly ported file group (S5).
 6. **Read-only references.** `~/code/csjs` and `~/code/csjs-wasm-server` are never modified from this repo. A0's loader changes go on a
    branch of your fork, not in references.
-7. **Small commits, one stage per branch** (`stage/a0`, `stage/1`, ...), merged to `main` when the stage's exit checks pass.
+7. **Small commits, one stage per branch** (`stage/a0`, `stage/s1`, `stage/s2`, ...), merged to `main` when the stage's exit checks pass.
+   *Reconciled 2026-12-08 (D17), no commit rewritten:* `stage/a0` had also carried S0.5 and the S2 work.
+   - `main` was fast-forwarded to `59ac855`, the end of A0 and S0.5, both signed off.
+   - `stage/a0` points there too, as `origin/stage/a0` does.
+   - The S2 commits (`2ca37fd` and the sessions 9-10 commit) are on `stage/s2`.
+   - `stage/s1` branches from `stage/s2`, because S1 uses `csrs-pmove`.
+   - `stage/s2` merges to `main` once its live criterion passes in S1, and `stage/s1` after that.
+   - Nothing is pushed without your go-ahead.
 8. **Quote nothing long from the references.** Cite file and line, paraphrase.
 
 ---
@@ -108,7 +118,9 @@ csjs-rs/
     csrs-spy/                S0.5 cdylib shim that wraps the real cs_server.so and logs
     csrs-capture/            WebSocket capture proxy (bin)
     csrs-game-thin/          S1 cdylib: thin Rust game library
-    csrs-pmove/              S2 Rust pmove + parity harness
+    csrs-math/               S2 deterministic sinf/cosf/sincosf (Arm port; MIT OR Apache-2.0 WITH LLVM-exception)
+    csrs-pmove/              S2 Rust pmove (parity harness: csrs-spy's pm-replay)
+    csrs-pmove-dll/          S2 csrs-pmove behind GetEntityAPI, for pm-replay and S1
     csrs-bitio/ -lzss/ -netchan/ -delta/ -msg/ -signon/     S3 protocol crates
     csrs-bsp/ csrs-world/    BSP hulls, clipnodes, traces (S4)
     csrs-engine/             S4 host: loop, transport, clients, enginefuncs, hosts a C-ABI game DLL
@@ -237,33 +249,83 @@ on four maps (`docs/movement-coverage.md`).
 
 ### S1. Thin A: a Rust game library, the client joins and walks  (`crates/csrs-abi`, `crates/csrs-game-thin`)
 
-**Builds on:** the stub in `experiments/rust-gamedll-stub` (already loads and creates entities).
+**Builds on:** the stub in `experiments/rust-gamedll-stub` (already loads and creates entities) and `csrs-pmove` (S2).
+
+**Scope (D17).** Join, spawn, walk, jump, duck and the basic HUD only. No weapons, economy, rounds or game rules. The
+client's prediction-only paths, cumulative drift, native collision and the deferred math functions stay with their
+later stages.
 
 **Tasks**
-1. **Decide the FFI layer (D1):** depend on `numas13/xash3d-api` (MIT bindings, active) after a layout check against this tree, or own a small
-   `csrs-abi` with the structs the slice needs. Either way, add compile-time `size_of`/`offset_of` assertions and reuse `experiments/abi-layout`.
+1. **FFI layer (D1, decided 2026-12-08: own `csrs-abi`).** `#[repr(C)]` structs and function tables the slice needs, with compile-time
+   `size_of`/`offset_of` assertions from `experiments/abi-layout` measurements. `csrs-pmove`'s `playermove_t` family moves into it, and
+   `csrs-pmove` re-exports it. The S2 parity is re-checked after the move. All `unsafe` FFI work stays at the ABI boundary.
 2. Fill all 50 `DLL_FUNCTIONS` slots (defaults first, real ones as needed) and export `Server_GetPhysicsInterface`; classname -> constructor
    map for the map's 101 entities; `KeyValue` marking `classname` handled.
 3. Player lifecycle: `ClientConnect`, `ClientPutInServer`, spawn at an `info_player_*`, `ClientDisconnect`, `PlayerPreThink/PostThink`.
 4. Register the eight slice user messages with payloads that match the golden messages from S0.5 (or from reading ReGameDLL, if S0.5 is skipped).
 5. Networked state: `AddToFullPack`, `CreateBaseline`, `UpdateClientData`, `GetHullBounds`, `SetupVisibility`, and the game-DLL delta encoders via
    `RegisterEncoders` / `pfnDeltaAddEncoder`. Test first **without** the encoders to settle the open question "does the client cope?".
-6. **Stepping stone for pmove:** compile the cs16-client's own `pm_shared.cpp` into the cdylib with the `cc` crate so S1 does not depend on
-   Rust pmove parity. Reference it by path from a build-time environment variable instead of copying it into the repo (it is GPL-2.0-or-later
-   with an HL exception; keep the exception text if you ever vendor it).
-7. Use `cl_showerror 1` in the client as the rubber-banding readout.
+6. **pmove (amended by D17, 2026-12-08):** integrate `csrs-pmove` directly. The C++ stepping stone is no longer needed, because
+   `csrs-pmove` exists and is bit-identical to the SSE2 reference (S2). The C reference stays available for **diagnostic comparisons
+   only**: the same live scenario on the unmodified ReGameDLL, and pm-replay. *Original task:* compile cs16-client's `pm_shared.cpp`
+   into the cdylib with the `cc` crate.
+   - `GameInputs` must come from the server's real cvars and player state, not from defaults.
+   - Unsupported settings (`mp_stamina_restore_rate > 0`, which needs `powf`) are rejected before gameplay, not by a panic in `PM_Move`.
+   - The movement state (stuck table, hidden counters, texture table) lives as long as the process, as the C statics do. It must
+     survive players joining and leaving, reconnects and map changes.
+7. Use `cl_showerror 1` in the client as the rubber-banding readout, and record the prediction corrections it reports (count and size).
+8. **Robustness at the C ABI (D17):** every `extern "C"` entry point is reviewed for panics and aborts: invalid edict indices,
+   entity counts, null pointers, and state that comes from the network (client commands, user info, `usercmd_t`). None may unwind
+   across the boundary. Out-of-range input is logged and refused instead.
+9. **Comparison run (D17):** where practical, the same scripted live session runs on the unmodified ReGameDLL, and its prediction
+   metrics are recorded next to the Rust library's.
 
 **Exit criteria**
 - With `-dll librust_game.so` in the unmodified engine image, the browser client joins `de_dust2`, spawns, walks, jumps and ducks.
 - The HUD shows health; `status` lists the player.
-- 5 minutes of walking with `cl_showerror 1` staying near zero.
+- 5 minutes of walking with `cl_showerror 1` staying near zero. Record the prediction corrections (count, sizes) and any visible
+  rubber-banding, and compare them with the ReGameDLL session where practical.
+- The eight golden HUD messages (`docs/golden-messages.md`) are byte-identical to ReGameDLL's, apart from fields that depend on
+  the session (for example entity indices); any difference is listed with its reason.
 - Result recorded for "client copes without the game delta encoders: yes/no".
+- S2's open criterion: the same walk shows no rubber-banding with `csrs-pmove` in the server.
 
 **Ask before continuing:** whether to proceed to S2 or first extend S1 (weapons, a second player) to learn more about entity ownership.
 
 ---
 
 ### S2. Rust pmove with a parity harness  (`crates/csrs-pmove`)
+
+**Status (2026-12-08): implementation complete (D17); live integration validation pending.** Exit criteria 1 and 2 are met.
+Criterion 3, the live walk without rubber-banding, is measured in S1.
+Results: `docs/s2-results.md`.
+- `crates/csrs-math` (D16) and `crates/csrs-pmove`, plus `crates/csrs-pmove-dll`, which puts the movement code behind the
+  game-library ABI.
+- **SSE2 reference:** 21,346 of 21,346 recorded calls bit-identical, natively (i686) and in wasm32.
+- **x87 recordings:** only the 6 known path divergences. The per-call reports are identical files for the Rust and the
+  SSE2 C library.
+- **Paths no recording reaches:** checked against the C by reading.
+- **Routine tests:** `scripts/test-pmove.sh` (x86_64, i686, wasm32). Parity run: `scripts/s2-parity.sh`.
+- **Task 5:** the canonical variant is the reference server's ReGameDLL as compiled. Applied, **for your confirmation**.
+- **FMA:** no compiler flags needed.
+
+Earlier (session 9): the primary strict reference is C1-C4 recorded with the SSE2 library **and** the SSE2 engine
+(`e2e/s05/out/sse2full-cov-*`, D15), replayed bit for bit by the SSE2 library. Task 2 is answered by measurement
+(`docs/math-functions.md`):
+- movement calls one transcendental function, `sincosf`;
+- glibc 2.36's equals Arm optimized-routines' on all 2^32 inputs, and so does a Rust port of it;
+- the browser client's movement code computes exactly what the SSE2 server computes, natively and in wasm. The only
+  exception is the 0.5% of calls where musl's `sinf`/`cosf` differ from glibc's by 1 ULP: numeric only, never a different
+  path (`experiments/client-parity/`).
+- The shared `csrs-math` crate with Arm's `sinf`/`cosf`/`sincosf`: approved (D16) and built.
+
+D14 answers task 1:
+- **Numerical baseline.** `csrs-pmove` uses IEEE semantics and is tested bit for bit against the **SSE2 reference build**.
+- **Diagnostic comparisons.** Results are also compared against the x87 original and, later, the wasm client.
+- **References.** `refs/README.md`.
+- **Measurements.** `docs/float-determinism.md`.
+- **Harness.** The harness of task 3 exists for the C library (`scripts/pm-replay.sh`). It uses the recorded world answers in
+  place of a compiled `pm_shared.cpp`.
 
 **Tasks**
 1. **First, check how the oracle's floats behave [proposal].** The browser client runs as wasm, where every `f32` operation is strict IEEE
@@ -281,7 +343,8 @@ on four maps (`docs/movement-coverage.md`).
    6 blocks disagree. Record the decision.
 
 **Exit criteria**
-- 10,000+ recorded `usercmd_t` sequences produce **bit-identical** results in C and Rust every frame.
+- 10,000+ recorded `usercmd_t` sequences produce **bit-identical** results in C and Rust every frame. "C" means the SSE2 reference
+  and its recordings (D14). Against the x87 recordings, only the known divergences listed in `docs/pmove-format.md` may differ.
 - Swapped into the S1 library, the same 5-minute walk shows no rubber-banding.
 
 **Ask before continuing:** which pmove variant to treat as canonical; whether FMA contraction needed any compiler flags.
@@ -327,6 +390,8 @@ instrument the C engine first as the study recommends.
    Simulation time = tick count × interval; the wall clock is only for scheduling [verified design, `legacy-to-modern.md` rows 5 and 12].
 4. `csrs-bsp`: BSP v29/v30 parsing (evaluate `goldsrc-rs`), hulls and clipnodes, entity lump, vis, map CRC. Server-only: skip lighting and pixel data.
 5. `csrs-world`: traces (`pfnTraceLine`, `TraceHull`, `TraceModel`, `PointContents`), PVS (`SetFatPVS`, `CheckVisibility`), edict/entity storage.
+   Check the traces bit for bit against the **SSE2 engine reference**. The x87 engine answers about 2% of player traces
+   differently in the last bits (D14, `docs/float-determinism.md`).
 6. Implement `enginefuncs_t` in census order: the used slots first, the rest as logging stubs that fail loudly. Report coverage as "N of 159 implemented".
 7. Host the C-ABI game DLL (the 32-bit build loads i386 `cs_server.so` with `libloading`), keeping the 159/50/5 tables.
 8. Sign-on, snapshots (`svc_packetentities` and deltas against acknowledged frames), user messages, `clc_move` to `PM_Move`, reliable messages.
@@ -461,13 +526,17 @@ Update it at every stop. A session that crashes must be resumable from this file
 | D4 | Where the A0 loader lives | A branch of your CSJS fork; this repo keeps the CLI and docs |
 | D5 | Order | A0, then S0.5, then S1 |
 | D6 | Keep the `valve.zip` path as an A0 fallback | Yes for at least one release |
-| D7 | License review point for ReGameDLL-derived code | Before S4 starts, with `git blame` |
+| D7 | License review point for ReGameDLL-derived code | Before S4 starts, with `git blame`. **Brought forward by D17: done 2026-12-08 for the movement code (`docs/licensing.md` section 4)** |
 | D8 | Internet hosting (**decided 2026-12-07, owner**) | **No internet web services for now; running stably on the local machine is the goal.** S6b (Durable Objects) is dropped. A0.5 uses a local static server instead of R2/Cloudflare; the R2 plan and script are parked. The production-tunnel timeout check and the `do-tick-jitter` deploy are dropped. S6 (wasm build hosted by Node/wasmtime) is local and stays in the plan |
 | D9 | R2 hosting for A0.5 (**decided 2026-12-07, owner; amends D8**) | **Back on, with the `cf` CLI** in the project's own zone, with your approval for each change. Names, account and zone IDs stay out of the repo. Local play stays the priority; S6b and `do-tick-jitter` stay dropped |
 | D10 | `stored: gzip` (**decided 2026-12-07, owner**) | Keep it: 59.3 MB instead of 97 MB for a first `de_dust2` visit; the CDN does not compress these types by default |
 | D11 | Game page host (**decided 2026-12-07, owner**) | The Rust version's game page goes on `<site-origin>` in the project zone (already allowed by the asset CORS rules) |
 | D12 | S0.5 pmove record (**decided 2026-12-07, owner**) | Record every world query inside `PM_Init`/`PM_Move` (all `playermove_t` callbacks, their arguments, results and order, the entity lists, hull and surface information, randomness, time, side effects, game state carried between calls) in a versioned format (v2, `docs/pmove-format.md`), so movement can be tested deterministically without a BSP loader or collision engine and replay can detect divergence. v1 and the golden fixtures stay. Long term: interchangeable world-query backends (C engine through FFI, recorded replay, native Rust; `docs/world-query.md`). Replay is built in S2, and it does not replace map-based integration tests |
 | D13 | Movement coverage before closing S0.5 (**decided 2026-12-07, owner**) | Record-and-replay architecture and the three interchangeable world-query backends approved. Close the recording gaps first: a coverage matrix, short targeted sessions (no long headless sessions), v2 validated against v1, gaps listed as confirmed or assumed, floating-point differences documented (strict bit-for-bit comparison kept; numerical-divergence diagnostic mode planned for S2), the hidden-counter verification for S2 documented. Replay itself and any Rust movement or collision code stay in S2. Done: `docs/movement-coverage.md`, `docs/float-determinism.md`, `docs/pmove-format.md` |
+| D14 | Floating-point baseline for S2 (**decided 2026-12-07, owner**) | `csrs-pmove` adopts standard IEEE 754 semantics (no fast-math, no contraction, no x87 emulation unless testing shows a meaningful need), so that the native server and the wasm client can share one movement implementation. Three references are kept apart: the **x87 original** ReGameDLL (historical behaviour, all S0.5 goldens preserved), an **SSE2** ReGameDLL built with only the floating-point flags changed (strict bit-for-bit numerical target), and the **original wasm client** (prediction compatibility; parity with SSE2 not assumed until measured). Instructions and the run-time FP environment are verified, not assumed. Done: `refs/README.md`, `docs/float-determinism.md`, `scripts/build-ref.sh`, `scripts/pm-replay.sh` |
+| D15 | S2 references and math functions (**decided 2026-12-07, owner**) | (1) Commit the S2 reference work. (2) Record C1-C4 with the SSE2 ReGameDLL **and** the SSE2 Xash3D engine; these recordings are the **primary strict numerical parity reference**, and every x87 recording is preserved. (3) Strict bit-for-bit comparison with numerical divergence diagnostics stays; no x87 emulation and no blanket floating-point tolerance exceptions. (4) The final `sinf`/`cosf` implementation waits for the client-parity experiment; preference: one deterministic implementation shared by the native Rust server and the wasm client. If an algorithm is ported, port the permissively licensed upstream Arm optimized-routines (MIT or Apache-2.0 with LLVM exception), not glibc (LGPL-2.1-or-later), keeping all attribution and licence notices. (5) Emscripten image approved, pinned by version and digest. Done: recordings `sse2full-cov-*`, `experiments/math-parity/`, `experiments/client-parity/`, findings and proposal in `docs/math-functions.md` (the `csrs-math` crate: approved, D16) |
+| D16 | `csrs-math` and the S2 scope (**decided 2026-12-08, owner**) | `csrs-math` becomes the small shared deterministic math crate: the validated Rust port of Arm's `sinf`, `cosf`, `sincosf`, with the upstream licence notices, attribution and source revision kept. The exhaustive parity tests stay as reproducible validation tools, and a lightweight regression suite runs routinely. Results must be bit-for-bit equal on the supported native and wasm targets, with no compiler optimisation or platform implementation allowed to change them. `csrs-pmove` builds on it. `atan2f`, `acosf` and `powf` are deferred to the stages that need them; the scope is not expanded. The x87, SSE2 and wasm reference recordings are preserved. The client's prediction-only paths and cumulative movement drift are documented and handled in the client and integration test stages; they do not block S2. Proceed with the Rust movement code and the parity harness. Done: `crates/csrs-math`, `crates/csrs-pmove`, `crates/csrs-pmove-dll`, `docs/s2-results.md` |
+| D17 | End of S2, start of S1 (**decided 2026-12-08, owner**) | (1) Canonical movement variant: the reference server's ReGameDLL as compiled; the SSE2 reference is the strict numerical baseline. (2) No FMA compiler flags; the math restrictions and cross-platform regression tests stay. (3) Commit sessions 9 and 10 after diff, test and hygiene checks. (4) Proceed to S1. (5) D1: own `csrs-abi`, built on the layout experiments, consolidating the existing ABI definitions where it fits. Also: S2 marked implementation complete with the live check pending; S1 task 6 amended (integrate `csrs-pmove` directly, C reference for diagnosis only); `docs/world-query.md` rewritten to the implemented interface; git workflow reconciled without rewriting history (section 2, rule 7); the ReGameDLL file-level licence review brought forward; the hidden-counter checks audited (`docs/pmove-format.md`); the original browser client stays the compatibility target, no Rust client rewrite. S1 stays focused: join, spawn, walk, jump, duck, basic HUD |
 
 ---
 
