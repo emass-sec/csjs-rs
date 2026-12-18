@@ -4,7 +4,7 @@
 # Flags: personal paths, e-mail addresses, IPv4 addresses other than loopback,
 # 0.0.0.0, the RFC 5737 documentation ranges and two checked ReGameDLL versions (5.30.0.0, the reference's own;
 # 5.30.0.814, the pinned release tag; docs/zbot-audit.md), private keys, cloud key prefixes, .env/.tfvars files, game-file
-# extensions, large or binary files, and (staged mode) a commit identity that is not a GitHub no-reply address. Extra private patterns (hostnames,
+# extensions, large or binary files, and (staged mode) a commit identity that is not a GitHub no-reply address or a missing push guard. Extra private patterns (hostnames,
 # project ids) are read from private/hygiene-patterns.txt, which is gitignored,
 # so the patterns themselves are never committed.
 # Usage: scripts/hygiene.sh            (staged changes)
@@ -29,6 +29,10 @@ if [ "${1:-}" != --all ]; then
     git var "$v" 2>/dev/null | sed 's/.*<\(.*\)>.*/\1/' | grep -qE '^[0-9]+\+[A-Za-z0-9-]+@users\.noreply\.github\.com$' ||
       flag "$v is not a GitHub no-reply address (git config user.email)"
   done
+  # Git never installs hooks on clone: refuse commits until the push guard is in place in this clone.
+  hook=$(git rev-parse --git-path hooks/pre-push)
+  [ "$(git config core.hooksPath)" = scripts/git-hooks ] || cmp -s "$hook" scripts/git-hooks/pre-push ||
+    flag "push guard not installed or outdated: cp scripts/git-hooks/pre-push $hook"
 fi
 for f in $FILES; do
   case "$f" in
