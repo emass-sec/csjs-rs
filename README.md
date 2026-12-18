@@ -53,6 +53,14 @@ limitation, and which claims were run, read or inferred.
 Requirements: Docker (every build and test runs in a container, so no Rust toolchain is needed on the host) and a POSIX
 shell. The workspace builds offline from a vendored Cargo home once the dependencies have been fetched.
 
+After cloning, install the push guard once (Git does not install hooks by itself; `scripts/hygiene.sh` refuses commits
+until it is there). It refuses pushes of commits whose author or committer is not a GitHub no-reply address, and of
+the history this repository replaced on 2026-12-18:
+
+```sh
+cp scripts/git-hooks/pre-push .git/hooks/pre-push
+```
+
 ```sh
 NET=1 scripts/cargo.sh fetch            # once, to fetch the crates
 scripts/cargo.sh test --workspace       # the unit and integration tests that need no game files
