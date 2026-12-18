@@ -11,3 +11,4 @@ publish = false
 
 [dependencies]
 csrs-math = { path = "../csrs-math" }
+csrs-abi = { path = "../csrs-abi" }

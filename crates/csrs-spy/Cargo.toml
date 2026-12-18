@@ -16,6 +16,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # Only the report binary (src/bin) parses JSON; the engine-loaded library does not use it.
 serde_json = "1"
+csrs-abi = { path = "../csrs-abi" }
 # pm-replay for Emscripten links the Rust movement library statically (scripts/pm-replay-wasm.sh).
 csrs-pmove-dll = { path = "../csrs-pmove-dll", optional = true }
 

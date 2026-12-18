@@ -153,6 +153,8 @@ fn reduce_large(xi: u32) -> (f64, i32) {
 
 /// Single-precision sine (`sinf`).
 #[inline]
+// `y - y` for an infinite or NaN `y` is upstream's way to return NaN and raise the invalid exception.
+#[allow(clippy::eq_op)]
 pub fn sinf(y: f32) -> f32 {
     let x = y as f64;
     let p = &TABLE[0];
@@ -182,6 +184,8 @@ pub fn sinf(y: f32) -> f32 {
 
 /// Single-precision cosine (`cosf`).
 #[inline]
+// `y - y` for an infinite or NaN `y` is upstream's way to return NaN and raise the invalid exception.
+#[allow(clippy::eq_op)]
 pub fn cosf(y: f32) -> f32 {
     let x = y as f64;
     let p = &TABLE[0];
@@ -212,6 +216,8 @@ pub fn cosf(y: f32) -> f32 {
 /// Sine and cosine together, `(sin, cos)`, like the C `sincosf (y, &s, &c)`. Both results are
 /// identical to `sinf(y)` and `cosf(y)`.
 #[inline]
+// `y - y` for an infinite or NaN `y` is upstream's way to return NaN and raise the invalid exception.
+#[allow(clippy::eq_op)]
 pub fn sincosf(y: f32) -> (f32, f32) {
     let x = y as f64;
     let p = &TABLE[0];

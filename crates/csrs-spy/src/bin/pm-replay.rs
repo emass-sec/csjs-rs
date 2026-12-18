@@ -804,7 +804,7 @@ mod imp {
             eprintln!("the library's function table has no PM_Move or PM_Init");
             return 2;
         }
-        let lib = Lib { pm_init: core::mem::transmute(pm_init), pm_move: core::mem::transmute(pm_move), stuck_last };
+        let lib = Lib { pm_init: core::mem::transmute::<usize, unsafe extern "C" fn(*mut u8)>(pm_init), pm_move: core::mem::transmute::<usize, unsafe extern "C" fn(*mut u8, c_int)>(pm_move), stuck_last };
         let after_load = TRAPS.iter().map(|t| t.load(Ordering::Relaxed)).collect::<Vec<_>>();
         let env_loaded = fpenv::read();
 
@@ -904,7 +904,7 @@ mod imp {
             let _ = writeln!(md, "\n## Numeric differences per field\n\nULP: distance in representable `f32` values. Histogram buckets: {}.\n", compare::BUCKETS.join(", "));
             let _ = writeln!(md, "| Field | Times | Max ULP | Max abs error | Histogram | Worst (seq: recorded / replayed) |\n|---|---:|---:|---:|---|---|");
             let mut v: Vec<_> = stats.fields.iter().collect();
-            v.sort_by(|a, b| b.1.count.cmp(&a.1.count));
+            v.sort_by_key(|f| core::cmp::Reverse(f.1.count));
             for (k, s) in v {
                 let w = s.worst.as_ref().map(|w| format!("{}: {} / {}", w.0, w.1, w.2)).unwrap_or_default();
                 let _ = writeln!(md, "| `{k}` | {} | {} | {:.3e} | {:?} | {w} |", s.count, s.max_ulp, s.max_abs, s.hist);
