@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-lzss"
+version = "0.1.0"
+description = "Stage S3: the engine's LZSS (common.c) with a byte-exact compressor"
+edition.workspace = true
+license.workspace = true
+
+rust-version.workspace = true
+publish = false
+
+[dependencies]

@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-signon"
+version = "0.1.0"
+description = "Stage S3: the protocol 49 sign-on, getchallenge to begin, as typed client and server state machines"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+csrs-msg = { path = "../csrs-msg" }
+csrs-netchan = { path = "../csrs-netchan" }
+
+[dev-dependencies]
+csrs-bitio = { path = "../csrs-bitio" }
+csrs-capture = { path = "../csrs-capture" }
+csrs-delta = { path = "../csrs-delta" }

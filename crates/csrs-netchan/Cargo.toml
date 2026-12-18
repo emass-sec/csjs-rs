@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-netchan"
+version = "0.1.0"
+description = "Stage S3: the engine's netchan (net_chan.c), protocol 49, with NET_EXT_NETCHAN_COOKIE"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+csrs-bitio = { path = "../csrs-bitio" }
+csrs-lzss = { path = "../csrs-lzss" }
+
+[dev-dependencies]
+csrs-capture = { path = "../csrs-capture" }

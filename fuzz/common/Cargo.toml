@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-fuzz-common"
+version = "0.0.0"
+description = "Synthetic fixtures, seed corpora and checks shared by the fuzz targets (no libFuzzer here)"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+csrs-bitio = { path = "../../crates/csrs-bitio" }
+csrs-delta = { path = "../../crates/csrs-delta" }
+csrs-lzss = { path = "../../crates/csrs-lzss" }
+csrs-msg = { path = "../../crates/csrs-msg" }
+csrs-netchan = { path = "../../crates/csrs-netchan" }
+csrs-signon = { path = "../../crates/csrs-signon" }

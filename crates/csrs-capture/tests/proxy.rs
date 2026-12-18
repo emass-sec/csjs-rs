@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The proxy over loopback: a fake upstream answers the upgrade and echoes one datagram back as a
+//! server frame. The client must receive exactly the upstream's bytes, the upstream exactly the
+//! client's, and the capture must hold both datagrams in order.
+
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::time::{Duration, Instant};
+
+use csrs_capture::format::{read_all, Dir, Kind};
+use csrs_capture::proxy;
+
+const REQUEST: &[u8] = b"GET /ws HTTP/1.1\r\nHost: s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
+const RESPONSE: &[u8] = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
+
+fn read_exact_n(s: &mut TcpStream, n: usize) -> Vec<u8> {
+    let mut v = vec![0; n];
+    s.read_exact(&mut v).unwrap();
+    v
+}
+
+#[test]
+fn forwards_unchanged_and_records_both_directions() {
+    let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+    let up_addr = upstream.local_addr().unwrap().to_string();
+    // Client frame: masked binary, 6 bytes (an out-of-band "getc").
+    let key = [9u8, 8, 7, 6];
+    let datagram = [0xff, 0xff, 0xff, 0xff, b'h', b'i'];
+    let mut client_bytes = REQUEST.to_vec();
+    client_bytes.extend([0x82, 0x80 | 6]);
+    client_bytes.extend(key);
+    client_bytes.extend(datagram.iter().enumerate().map(|(i, b)| b ^ key[i % 4]));
+    let reply = [1u8, 0, 0, 0, 0, 0, 0, 0, 42];
+    let mut server_bytes = RESPONSE.to_vec();
+    server_bytes.extend([0x82, reply.len() as u8]);
+    server_bytes.extend(reply);
+
+    let (cb, sb) = (client_bytes.clone(), server_bytes.clone());
+    let fake = std::thread::spawn(move || {
+        let (mut s, _) = upstream.accept().unwrap();
+        let got = read_exact_n(&mut s, cb.len());
+        s.write_all(&sb).unwrap();
+        s.shutdown(Shutdown::Write).unwrap();
+        got
+    });
+
+    let dir = std::env::temp_dir().join(format!("csrs-capture-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cap = dir.join("t.cap");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let cap2 = cap.clone();
+    std::thread::spawn(move || proxy::serve(listener, &up_addr, &cap2));
+
+    let mut c = TcpStream::connect(addr).unwrap();
+    c.write_all(&client_bytes).unwrap();
+    let mut got = Vec::new();
+    c.read_to_end(&mut got).unwrap();
+    assert_eq!(got, server_bytes, "client received the upstream's bytes unchanged");
+    assert_eq!(fake.join().unwrap(), client_bytes, "upstream received the client's bytes unchanged");
+    drop(c);
+
+    // The writer flushes per batch; wait for both ends of stream.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let recs = loop {
+        let r = read_all(&std::fs::read(&cap).unwrap()).unwrap();
+        if r.iter().filter(|r| r.kind == Kind::Close).count() == 2 || Instant::now() > deadline {
+            break r;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    std::fs::remove_dir_all(&dir).unwrap();
+    let kinds: Vec<(Kind, Dir)> = recs.iter().map(|r| (r.kind, r.dir)).collect();
+    assert_eq!(kinds[0], (Kind::Open, Dir::ToServer));
+    let bin: Vec<(Dir, &[u8])> = recs.iter().filter(|r| r.kind == Kind::Binary).map(|r| (r.dir, &r.data[..])).collect();
+    assert_eq!(bin, vec![(Dir::ToServer, &datagram[..]), (Dir::ToClient, &reply[..])]);
+    assert_eq!(recs.iter().filter(|r| r.kind == Kind::Http).count(), 2);
+    assert_eq!(recs.iter().filter(|r| r.kind == Kind::Close).count(), 2);
+    assert!(recs.iter().all(|r| r.conn == 1));
+    assert!(!recs.iter().any(|r| r.kind == Kind::Error));
+}

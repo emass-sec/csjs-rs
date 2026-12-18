@@ -29,3 +29,7 @@ All three agree. BSP version 30.
 
 **Conclusion.** The map CRC is a solved, tiny problem for a Rust server. Gotchas: skip lump 0, and do not apply the final XOR.
 Only metadata is printed. No map content is written anywhere.
+
+**Follow-up (S3 task 6).** The computation is now `crates/csrs-signon/src/map_crc.rs`, read in full from
+`CRC32_MapFile` including its handling of damaged headers, and checked against the map CRC in every
+`svc_serverdata` of the reference captures.

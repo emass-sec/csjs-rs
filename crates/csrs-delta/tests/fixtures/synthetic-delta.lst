@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A synthetic delta description for csrs-delta's tests, written for this repository (not the
+// game's delta.lst). It uses every field type, signed and unsigned, multipliers that are and are
+// not powers of two, post-multipliers, both time windows, strings, and one deliberately glued
+// "DT_SIGNED|DT_FLOAT", which the engine reads as a single unknown token (no flags at all).
+
+event_t none
+{
+	DEFINE_DELTA( flags, DT_INTEGER, 8, 1.0 ),
+	DEFINE_DELTA( entindex, DT_INTEGER, 11, 1.0 ),
+	DEFINE_DELTA( origin[0], DT_SIGNED | DT_FLOAT, 22, 64.0 ),
+	DEFINE_DELTA( origin[1], DT_SIGNED | DT_FLOAT, 22, 10.0 ),
+	DEFINE_DELTA( angles[0], DT_ANGLE, 14, 1.0 ),
+	DEFINE_DELTA( fparam1, DT_FLOAT | DT_SIGNED, 20, 100.0 ),
+	DEFINE_DELTA( iparam1, DT_INTEGER | DT_SIGNED, 16, 1.0 ),
+	DEFINE_DELTA( bparam1, DT_INTEGER, 1, 1.0 ),
+	DEFINE_DELTA( ducking, DT_INTEGER, 1, 1.0 )
+}
+
+usercmd_t none
+{
+	DEFINE_DELTA( lerp_msec, DT_SHORT, 9, 1.0 ),
+	DEFINE_DELTA( msec, DT_BYTE, 8, 1.0 ),
+	DEFINE_DELTA( viewangles[0], DT_ANGLE, 16, 1.0 ),
+	DEFINE_DELTA( viewangles[1], DT_ANGLE, 16, 1.0 ),
+	DEFINE_DELTA( viewangles[2], DT_ANGLE, 8, 1.0 ),
+	DEFINE_DELTA( forwardmove, DT_SIGNED | DT_FLOAT, 12, 1.0 ),
+	DEFINE_DELTA( sidemove, DT_SIGNED | DT_FLOAT, 12, 1.0 ),
+	DEFINE_DELTA( upmove, DT_SIGNED | DT_FLOAT, 12, 1.0 ),
+	DEFINE_DELTA( lightlevel, DT_BYTE, 8, 1.0 ),
+	DEFINE_DELTA( buttons, DT_SHORT, 16, 1.0 ),
+	DEFINE_DELTA( impulse, DT_BYTE, 8, 1.0 ),
+	DEFINE_DELTA( weaponselect, DT_BYTE, 8, 1.0 ),
+	DEFINE_DELTA( impact_index, DT_INTEGER, 6, 1.0 ),
+	DEFINE_DELTA( impact_position[0], DT_SIGNED | DT_FLOAT, 16, 8.0 )
+}
+
+clientdata_t none
+{
+	DEFINE_DELTA( origin[0], DT_SIGNED | DT_FLOAT, 21, 128.0 ),
+	DEFINE_DELTA( velocity[0], DT_SIGNED | DT_FLOAT, 16, 8.0 ),
+	DEFINE_DELTA( health, DT_SIGNED | DT_FLOAT, 10, 1.0 ),
+	DEFINE_DELTA( flags, DT_INTEGER, 32, 1.0 ),
+	DEFINE_DELTA( maxspeed, DT_FLOAT, 12, 1.0 ),
+	DEFINE_DELTA( fov, DT_FLOAT, 8, 3.0 ),
+	DEFINE_DELTA( m_flNextAttack, DT_FLOAT | DT_SIGNED, 22, 1000.0 ),
+	DEFINE_DELTA( waterlevel, DT_INTEGER, 2, 1.0 ),
+	DEFINE_DELTA( physinfo, DT_STRING, 1, 1.0 ),
+	DEFINE_DELTA( iuser1, DT_INTEGER | DT_SIGNED, 16, 128.0 ),
+	DEFINE_DELTA( iuser2, DT_INTEGER, 10, 3.0 ),
+	DEFINE_DELTA_POST( fuser1, DT_FLOAT, 16, 100.0, 0.5 ),
+	DEFINE_DELTA_POST( fuser2, DT_INTEGER, 16, 1.0, 2.0 ),
+	DEFINE_DELTA( fuser3, DT_SIGNED|DT_FLOAT, 16, 1.0 ),
+	DEFINE_DELTA( vuser1[0], DT_TIMEWINDOW_8, 8, 1.0 ),
+	DEFINE_DELTA( vuser1[1], DT_TIMEWINDOW_BIG, 16, 1000.0 ),
+	DEFINE_DELTA( deadflag, DT_BYTE | DT_SIGNED, 3, 1.0 ),
+	DEFINE_DELTA( weaponanim, DT_SHORT | DT_SIGNED, 5, 2.0 )
+}
+
+weapon_data_t none
+{
+	DEFINE_DELTA( m_iId, DT_INTEGER, 6, 1.0 ),
+	DEFINE_DELTA( m_iClip, DT_SIGNED | DT_INTEGER, 10, 1.0 ),
+	DEFINE_DELTA( m_flNextPrimaryAttack, DT_FLOAT | DT_SIGNED, 22, 1000.0 ),
+	DEFINE_DELTA( m_fInReload, DT_INTEGER, 1, 1.0 ),
+	DEFINE_DELTA( iuser1, DT_SIGNED | DT_INTEGER, 16, 128.0 ),
+	DEFINE_DELTA( fuser1, DT_SIGNED | DT_FLOAT, 22, 128.0 )
+}
+
+entity_state_t gamedll Entity_Encode
+{
+	DEFINE_DELTA( animtime, DT_TIMEWINDOW_8, 8, 1.0 ),
+	DEFINE_DELTA( frame, DT_FLOAT, 10, 4.0 ),
+	DEFINE_DELTA( origin[0], DT_SIGNED | DT_FLOAT, 21, 8.0 ),
+	DEFINE_DELTA( angles[0], DT_ANGLE, 16, 1.0 ),
+	DEFINE_DELTA( angles[1], DT_ANGLE, 16, 1.0 ),
+	DEFINE_DELTA( origin[1], DT_SIGNED | DT_FLOAT, 21, 8.0 ),
+	DEFINE_DELTA( origin[2], DT_SIGNED | DT_FLOAT, 21, 8.0 ),
+	DEFINE_DELTA( sequence, DT_INTEGER, 8, 1.0 ),
+	DEFINE_DELTA( modelindex, DT_INTEGER, 10, 1.0 ),
+	DEFINE_DELTA( movetype, DT_INTEGER, 4, 1.0 ),
+	DEFINE_DELTA( solid, DT_SHORT, 3, 1.0 ),
+	DEFINE_DELTA( skin, DT_SHORT | DT_SIGNED, 9, 1.0 ),
+	DEFINE_DELTA( eflags, DT_INTEGER, 2, 1.0 ),
+	DEFINE_DELTA( rendercolor.r, DT_BYTE, 8, 1.0 ),
+	DEFINE_DELTA( controller[0], DT_BYTE, 8, 1.0 ),
+	DEFINE_DELTA( scale, DT_FLOAT, 16, 256.0 ),
+	DEFINE_DELTA( aiment, DT_INTEGER, 11, 1.0 ),
+	DEFINE_DELTA( impacttime, DT_TIMEWINDOW_BIG, 13, 100.0 ),
+	DEFINE_DELTA( starttime, DT_TIMEWINDOW_BIG, 13, 100.0 ),
+	DEFINE_DELTA( health, DT_INTEGER, 10, 1.0 )
+}
+
+entity_state_player_t gamedll Player_Encode
+{
+	DEFINE_DELTA( animtime, DT_TIMEWINDOW_8, 8, 1.0 ),
+	DEFINE_DELTA( frame, DT_FLOAT, 8, 1.0 ),
+	DEFINE_DELTA( origin[0], DT_SIGNED | DT_FLOAT, 18, 32.0 ),
+	DEFINE_DELTA( angles[0], DT_ANGLE, 16, 1.0 ),
+	DEFINE_DELTA( angles[1], DT_ANGLE, 16, 1.0 ),
+	DEFINE_DELTA( origin[1], DT_SIGNED | DT_FLOAT, 18, 32.0 ),
+	DEFINE_DELTA( origin[2], DT_SIGNED | DT_FLOAT, 18, 32.0 ),
+	DEFINE_DELTA( gaitsequence, DT_INTEGER, 8, 1.0 ),
+	DEFINE_DELTA( movetype, DT_INTEGER, 4, 1.0 ),
+	DEFINE_DELTA( aiment, DT_INTEGER, 11, 1.0 ),
+	DEFINE_DELTA( health, DT_INTEGER, 10, 1.0 )
+}
+
+custom_entity_state_t gamedll Custom_Encode
+{
+	DEFINE_DELTA( rendermode, DT_INTEGER, 8, 1.0 ),
+	DEFINE_DELTA( origin[0], DT_SIGNED | DT_FLOAT, 21, 8.0 ),
+	DEFINE_DELTA( origin[1], DT_SIGNED | DT_FLOAT, 21, 8.0 ),
+	DEFINE_DELTA( origin[2], DT_SIGNED | DT_FLOAT, 21, 8.0 ),
+	DEFINE_DELTA( angles[0], DT_SIGNED | DT_FLOAT, 21, 8.0 ),
+	DEFINE_DELTA( angles[1], DT_SIGNED | DT_FLOAT, 21, 8.0 ),
+	DEFINE_DELTA( angles[2], DT_SIGNED | DT_FLOAT, 21, 8.0 ),
+	DEFINE_DELTA( sequence, DT_INTEGER, 16, 1.0 ),
+	DEFINE_DELTA( skin, DT_INTEGER, 16, 1.0 ),
+	DEFINE_DELTA( modelindex, DT_INTEGER, 16, 1.0 ),
+	DEFINE_DELTA( scale, DT_FLOAT, 8, 1.0 ),
+	DEFINE_DELTA( animtime, DT_TIMEWINDOW_8, 8, 1.0 ),
+	DEFINE_DELTA( frame, DT_FLOAT, 8, 1.0 )
+}

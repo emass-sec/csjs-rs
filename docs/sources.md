@@ -289,3 +289,158 @@ Local, read-only; same fork state as above.
   one headless browser client; spy runs of both for the message comparison (`e2e/s1/golden-check.py`, which also reads the
   private S0.5 session 4 and 5 recordings). `nm -D` on the Rust library (its symbol table only). Nothing was disassembled
   or decompiled.
+
+## Read, built and run in sessions 12-13 (S3), 2026-12-08 and 2026-12-09
+
+- **Engine in the fork** (read-only):
+  - `engine/common/net_buffer.c:306-345` (`MSG_WriteUBitLong`), `:352-373` (`MSG_WriteSBitLong`), `:426-439`
+    (`MSG_WriteBitAngle`), `:574-618` (`MSG_ReadUBitLong`), `:673-692` (`MSG_ReadSBitLong`), `:722-790` (signed
+    readers), `:855-1007` (the engine's buffer self-tests);
+  - `engine/common/net_buffer.h:40-100`, `:176-194` (`MSG_Clear`, `MSG_EndBitWriting`, `MSG_StartBitWriting`);
+  - `engine/common/common.c:182-482` (LZSS);
+  - `engine/common/net_chan.c:262-265`, `:679-692`, `:825-866`, `:1000-1012`, `:1178-1195`, `:1348-1361` (LZSS use);
+  - `engine/server/sv_client.c:484-494`, `engine/client/cl_main.c:1704-1727` (netchan flags);
+  - `engine/client/cl_main.c:855-866`, `engine/client/parse/cl_parse.c:1590-1600`, `cl_parse_gs.c` (the alternate
+    sign mode's only users);
+  - `engine/common/net_websocket.c:163-169`, `:215-240` (session 12).
+- **`lzss` crate 0.9.1** (MIT, https://github.com/alexkazik/lzss), read on docs.rs 2026-12-09:
+  - https://docs.rs/lzss/latest/lzss/ and `struct.Lzss.html`;
+  - the source pages `src/lzss/dynamic/compress.rs`, `dynamic/decompress.rs`, `bits.rs`, `generic/mod.rs`;
+  - `Cargo.toml` and `ChangeLog.md`.
+  Finding: an Okumura-style format (flag 1 = literal, absolute ring offsets over a pre-filled window, tokens packed
+  MSB-first, no header or terminator), not the engine's. Not used. The publish date of 0.9.1 was not confirmed
+  (crates.io did not render; the newest ChangeLog entry is 0.9.0, 2023-02-01).
+- **Windows host** (read-only, `powershell.exe` from WSL, 2026-12-09):
+  - the System log's `Microsoft-Windows-Resource-Exhaustion-Detector` events since 2026-11-01;
+  - `Win32_OperatingSystem` memory counters;
+  - `Win32_PageFileUsage`, `Win32_ComputerSystem.AutomaticManagedPagefile`;
+  - the WSL config file's `[wsl2]` memory settings.
+- **Run**: `e2e/s3/capture.sh` `cap1` (2026-12-08, cut short by a VM restart) and `cap2` (2026-12-09), outputs in
+  `private/s3/` (gitignored).
+- **Session 13, task 3** (2026-12-09), read-only:
+  - `engine/common/net_chan.c`:
+    - `:25-36` (fragid macros, limits), `:97` (`net_sequence_window`);
+    - `:231-282` (`Netchan_Setup`, `Netchan_SetCookie`), `:411-490` (`Netchan_Clear`, out-of-band);
+    - `:496-834` (fragment buffers, `Netchan_FragSend`, `Netchan_AddBufferToList`, `Netchan_CreateFragments`,
+      `Netchan_FindBufferById`, `Netchan_CheckForCompletion`);
+    - `:1100-1206` (`Netchan_CopyNormalFragments`), `:1388-1424` (`Netchan_Validate`);
+    - `:1516-1840` (`Netchan_TransmitBits`), `:1842-2050` (`Netchan_Process`);
+  - `engine/common/netchan.h` (constants, `netchan_t`);
+  - `engine/common/net_buffer.c:384-425` (`MSG_WriteBits`), `:838-853` (`MSG_ExciseBits`), `:463`
+    (`MSG_WriteCmdExt`); `net_buffer.h:121-218`;
+  - `engine/common/net_ws.h:36-48`;
+  - `engine/common/net_ws.c`:
+    - `:26-58` (the browser bridge, `NET_USE_FRAGMENTS`, split limits), `:96-103` (`SPLITPACKET`);
+    - `:1262-1360` (`NET_GetLong`), `:1390-1450` (receive paths), `:1540-1600` (`NET_SendLong`),
+      `:1616-1660` (`NET_SendPacketEx`);
+  - `engine/common/common.c:60-151` (`COM_RandomLong`, `ran1`), `:545-587` (`COM_Nibble`, `COM_HexConvert`);
+  - `public/crtlib.c:57-122` (`Q_atoi`);
+  - `engine/server/sv_client.c:161-200` (`SV_GetFragmentSize`), `:320-520` (`SV_ConnectClient`);
+  - `engine/server/sv_main.c:389`;
+  - `engine/client/cl_main.c:1262-1316` (connect packet), `:1704-1731` (client channel setup), `:2640-2694`
+    (reply check), `:3057`;
+  - `engine/common/protocol.h:23`, `:86`, `:174-176`, `:283-284`;
+  - `wscript:188-189`, `:280-290` (low-memory mode only for MAGX);
+  - `game/client/src/client.ts:1097-1101` (the bridge's `send`).
+- **Run** (session 13): `examples/verify_capture.rs` on `private/s3/cap2` and `cap1` (counts only).
+- **Session 13 (continued), task 4** (2026-12-09), read-only:
+  - `engine/common/net_encode.c`:
+    - `:19-336` (the field tables), `:437-503` (finding tables, `Delta_CustomEncode`);
+    - `:532-656` (`Delta_AddField`, `Delta_WriteTableField`, `Delta_ParseTableField`);
+    - `:660-1000` (`Delta_ParseField`, `Delta_ParseTable`, `Delta_InitFields`, `Delta_Init` with the built-in
+      movevars, `Delta_InitClient`, `Delta_Shutdown`);
+    - `:995-1454` (clamp, compare, `Delta_TestBaseline`, write, copy, read);
+    - `:1532-2036` (the per-struct writers and readers, `MSG_WriteDeltaEntity`, `MSG_ReadDeltaEntity`);
+    - `:2100-2191` (`Delta_AddEncoder`, `Delta_FindField`, `Delta_SetFieldByIndex`, `Delta_UnsetFieldByIndex`);
+  - `engine/common/net_encode.h` (table ids, flags); `engine/common/net_buffer.c:306-382`, `:456-490`,
+    `:802-830`; `net_buffer.h:211-242`;
+  - `public/crtlib.c:57-190` (`Q_atoi`, `Q_atof`), `:708-850` (`COM_ParseFileSafe`, `COM_IsSingleChar`);
+    `crtlib.h:234`;
+  - `engine/common/protocol.h:22-100` (svc and clc ids); `common/entity_state.h`, `common/q_client.h`,
+    `common/event_args.h`, `common/weaponinfo.h`, `common/pmove.h`; `xash3d_mathlib.h:70-92`;
+  - `engine/client/cl_main.c:848-1040` (`CL_WriteUsercmd`, `CL_WritePacket`);
+  - `engine/client/parse/cl_parse.c:225-320` (baselines), `:1053-1215` (`CL_ParseClientData`);
+    `engine/client/cl_frame.c:640-900` (`CL_ParsePacketEntities`, `CL_DeltaEntity`, `CL_FlushEntityPacket`);
+  - `engine/server/sv_frame.c:173-345` (`SV_FindBestBaseline`, `SV_EmitPacketEntities`), `:520-720`
+    (`SV_WriteClientdataToMessage`, `SV_SendClientDatagram`); `sv_client.c:1470-1530` (`svc_serverdata`),
+    `:3390-3412`; `sv_pmove.c:900-945`; `sv_init.c:455-545`;
+  - ReGameDLL (MIT) in `game/cs16-client/3rdparty/ReGameDLL_CS`: `regamedll/dlls/client.cpp:106-134`,
+    `:4800-4840`, `:4953-5123`; `extra/cssdk/engine/customentity.h:27-30`;
+  - `cstrike/delta.lst` in the game data folder: read at run time by the tests and the verifier, never copied.
+- **Built and run** (task 4): `experiments/delta-oracle/build.sh` (GCC 12.2 in `csrs-ref-build`, `-m32`, x87 and
+  SSE2), `tests/oracle.rs` against both builds, and `examples/verify_capture.rs` on `private/s3/cap2` and `cap1`
+  with `spy/pmove-v2.bin` (counts only).
+- **Session 13 (continued), task 5** (2026-12-09), read-only:
+  - `engine/common/protocol.h:22-100` (svc and clc ids, sound flags), `:120-180` (limits), `:376-384` (HLTV);
+  - `engine/client/parse/cl_parse.c`:
+    - `:100-420` (view entity, sound, time, signon, movevars, particles, static entities, static decals, sound fade);
+    - `:676-860` (customization, resource request and list, file transfer failure), `:844-1049` (`svc_serverdata`);
+    - `:1056-1220` (`CL_ParseClientData`, spectator path), `:1291-1560` (light style, angles, crosshair,
+      restore, user-message registration, user info, resource, pings);
+    - `:1736-1930` (resources, consistency info, resource list), `:1930-2260` (voice, resource location, HLTV,
+      director, screen shake and fade, cvar queries, exec), `:2295-2374` (`CL_ParseUserMessage`);
+    - `:2391-2753` (finale and cutscene, the common parsers, `CL_ParseServerMessage`);
+  - `engine/client/cl_events.c` (`CL_ParseReliableEvent`, `CL_ParseEvent`);
+  - `engine/client/cl_tent.c:1839-2367` (`CL_ParseTempEntity`, the size word and the type);
+  - `engine/client/dll_int/cl_game.c:956-990` (`CL_LinkUserMessage`); `engine/client/client.h:318-325`;
+  - `engine/client/cl_main.c:960-1015` (`CL_WritePacket`, the move checksum), `:3034-3125` (`CL_ReadNetMessage`);
+  - `engine/common/net_buffer.c:441-453`, `:618-650` (`MSG_ReadBits`), `:754-830` (coords, longs,
+    `MSG_ReadBytes`, `MSG_ReadString`); `net_buffer.h:52-55`, `:126-129`;
+  - `engine/common/net_encode.c:617-660` (`Delta_ParseTableField`), `:946-963` (`Delta_InitClient`), `:1940-2000`
+    (`MSG_ReadDeltaEntity` baseline offsets);
+  - `engine/common/common.h:118-136`, `netchan.h:75-78`, `custom.h:34-54`, `common/xash3d_types.h:20-21`,
+    `public/xash3d_mathlib.h:82`, `public/crclib.c:20-175`, `public/crclib.h:30-42`;
+  - `engine/server/sv_client.c:230-240`, `:650-656`, `:1192-1222`, `:1300-1530` (sign-on writers),
+    `:3341-3470` (`SV_ParseClientMove`), `:3469-3530` (`SV_ParseResourceList`), `:3573-3665` (cvar values,
+    voice), `:3674-3752` (`SV_ExecuteClientMessage`);
+  - `engine/server/sv_custom.c:83-189` (`SV_ParseConsistencyResponse`), `:243-279` (`SV_SendConsistencyList`),
+    `:520-570` (`SV_SendResource`, `SV_SendResources`);
+  - `engine/server/sv_game.c:500-575` (decals, static entities), `:1927-2027` (`SV_BuildSoundMsg`), `:2385-2400`,
+    `:2447-2700` (message rewrite, `pfnMessageBegin`, `pfnMessageEnd`), `:3440-3510` (`SV_SendUserReg`,
+    `pfnRegUserMsg`), `:3755-3765`;
+  - `engine/server/sv_frame.c:365-510` (`SV_EmitEvents`, `SV_EmitPings`); `sv_main.c:1110-1135`;
+    `sv_init.c:85-100`, `:440-448`; `sv_pmove.c:325-340`, `:885-945` (`SV_RunCmd`, the recursive halving);
+    `sv_save.c:1155-1172`.
+- **Built and run** (task 5): `crates/csrs-msg/examples/verify_capture.rs` on `private/s3/cap2` and `cap1` with
+  `spy/pmove-v2.bin` and the game's `delta.lst` mounted read-only (counts only).
+- **Session 13 (continued), task 6** (2026-12-09/10), read-only:
+  - `engine/server/sv_client.c:75-159` (challenges), `:211-232` (`SV_RejectConnection`), `:250-536`
+    (`SV_ConnectClient`), `:594-712` (kick, drop), `:861-975` (bandwidth test, info), `:1300-1440` (put in server,
+    view), `:1464-1625` (reconnect message, serverdata, `SV_New_f`, disconnect), `:2021-2048` (`SV_SendRes_f`),
+    `:2146-2200` (`SV_Spawn_f`, `SV_Begin_f`), `:3060-3175` (command table, `SV_ExecuteClientCommand`), `:3177-3313`
+    (`SV_ConnectionlessPacket`);
+  - `engine/server/sv_main.c:425-465` (fragment read order), `:858-900` (`SV_ProcessUserAgent`), `:1096-1145`
+    (`SV_FinalMessage`); `sv_init.c:455-540`, `:620-700`, `:740-790`, `:855-915` (test packet), `:1028`, `:1040-1060`;
+    `sv_frame.c:924-965` (`SV_InactivateClients`); `sv_save.c:2060-2090`; `sv_custom.c:520-575`;
+    `sv_game.c:360-380`, `:1819`, `:3687`; `server.h:74`, `:85-92`;
+  - `engine/client/cl_main.c:38-61`, `:336-360`, `:418-437`, `:1147-1152`, `:1238-1502` (connect packet, test sizes,
+    `CL_CheckForResend`), `:1651-1680`, `:1740-1830` (reconnect, disconnect), `:1947-1980` (`CL_Reconnect_f`),
+    `:2539-2895` (test packet, `client_connect`, challenge, error, reject), `:2896-2990`
+    (`CL_ConnectionlessPacket`), `:3320-3345`, `:3859-3862`;
+  - `engine/client/parse/cl_parse.c:210-232`, `:520-640`, `:783-795`, `:844-880`, `:930-960`, `:1025-1050`,
+    `:1736-1815`, `:1891-1925`, `:2490-2505`; `cl_frame.c:895-920`; `client.h:102-113`; `ref_api.h:222-230`;
+  - `engine/common/cmd.c:21`, `:123-245` (command buffer), `:574-625` (`Cmd_TokenizeString`);
+    `public/crtlib.c:708-870` (`COM_ParseFileSafe`), `crtlib.h:47-66`, `:129-130`; `common/infostring.c:18`,
+    `:90-128`; `common/net_buffer.c:574-600`, `:722-747`, `:802-836`; `common/net_chan.c:445-488`, `:795-815`;
+    `common/protocol.h:319-366`; `common/common.h:114-116`; `common/mod_bmodel.c:3995-4068`;
+    `filesystem/io.c:520-575`; `common/bspfile.h:31-33`; `com_model.h:419`.
+- **Built and run** (task 6): `crates/csrs-signon/examples/verify_capture.rs` on `private/s3/cap2` and `cap1`,
+  with the game's `cstrike` folder (`delta.lst`, `maps/de_dust2.bsp`) mounted read-only (counts only); the task 5
+  verifier again, now reading the client's fragment buffers.
+- **Session 13 (continued), task 7** (2026-12-10), read-only:
+  - `engine/common/net_chan.c:1388-1418` (`Netchan_Validate`), `:1640-1692` (sender fragment positions),
+    `:1890-1912` (fragment header forms), `:2005-2050` (fragment copy and cut);
+  - `engine/common/net_buffer.h:60-140` (`MSG_StartWriting`, `MSG_SeekToBit`); `net_buffer.c:306-343`
+    (`MSG_WriteUBitLong`), `:563-600` (`MSG_ReadOneBit`, `MSG_ReadUBitLong`), `:618-650` (`MSG_ReadBits`),
+    `:673-693` (`MSG_ReadSBitLong`), `:838-854` (`MSG_ExciseBits`);
+  - `engine/common/infostring.c:405-440`, `:484-493` (`Info_SetValueForStarKey`, `Info_SetValueForKey`);
+  - `engine/client/cl_main.c:1168-1208`, `:1238-1305` (protinfo buffer and keys); `client.h:577`;
+  - `engine/server/sv_client.c:324`, `:379`, `:498-512` (server protinfo buffer, `client_connect`).
+- **Tools and registries** (2026-12-10), read through the build container:
+  - `https://static.rust-lang.org/dist/channel-rust-nightly-date.txt` (latest nightly date);
+  - `https://static.rust-lang.org/dist/2026-12-08/channel-rust-nightly.toml` (pinned nightly exists);
+  - crates.io index (`cargo search`): `cargo-fuzz` 0.13.2, `libfuzzer-sys` 0.4.13;
+  - local image `rust:1-bookworm@sha256:75d26c23…41b94` (rustc 1.100.0).
+- **Built and run** (task 7): the 9 fuzz targets (60 s exploratory runs, a first 600 s pass, a final 600 s pass,
+  and 600 s reruns of `signon_oob` and `signon_state`); `fuzz/coverage.sh`; `scripts/s3-replay.sh` on `cap2` and
+  `cap1` (counts only) and the delta oracle; the workspace tests; `scripts/clippy.sh`.
