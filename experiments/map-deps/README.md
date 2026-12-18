@@ -37,7 +37,7 @@ described in `docs/assets.md` section 3.
 2. It misses **indirect precaches** that the game library derives from classnames and numeric keys (breakable `material` -> gib
    model and debris sounds, door `movesnd`/`stopsnd`, hostage sounds, `smoke.spr`). The server's precache list, recorded once per
    map, is needed for those.
-3. A raw server trace overstates WADs (the filesystem opens all 29) and maps (24 other BSPs). Filter them, or use the server's
+3. A raw server trace overstates WADs (the filesystem opens all 31; first written as 29, corrected in A0.3 from the same `out/` trace) and maps (24 other BSPs). Filter them, or use the server's
    resource list, which includes only WADs with `usage > 0`.
 4. The 499-file global precache set (47 MB) is shared by every map and can be cached once.
 5. The 598 count matches the wasm study's "598 unique files" for the same image and map [inherited]. Here, 36 of the 598 paths are directories, so the study probably counted paths too.

@@ -49,7 +49,52 @@ Every source was read or run on **2026-11-28** unless stated. Local paths use `~
 - Run: `experiments/map-deps` in `rust:1-bookworm` (`--rm`, `--network none`, as the host user); `trace-server.sh` in the
   unmodified `csjs-public-server` image (`--rm`, `strace` installed inside the container) for `de_dust2` and `cs_office`.
 
-## Public source clones (session scratchpad, outside the repo; not built, not executed)
+## Read for A0.3/A0.4 (CDN compression of game files), 2026-11-28
+Read on 2026-11-28 with WebFetch (HTML pages, not the `index.md` versions). The `dateModified` values come from the pages.
+| URL | dateModified | Used for |
+|---|---|---|
+| `https://developers.cloudflare.com/speed/optimization/content/compression/` | 2026-11-25 | default compressed content types, algorithms per plan, 48/50 B minimum, `no-transform` |
+| `https://developers.cloudflare.com/speed/optimization/content/brotli/content-compression/` | (served the same page as above) | |
+| `https://developers.cloudflare.com/rules/compression-rules/` | 2026-08-14 | rules match extension and media type; all plans; need a proxied hostname |
+| `https://developers.cloudflare.com/r2/buckets/public-buckets/` | 2026-11-12 | custom domain needed for Cloudflare Cache; `r2.dev` rate-limited; no word on compression |
+| `https://developers.cloudflare.com/r2/objects/upload-objects/` | not recorded | object metadata (`Content-Type`, `Cache-Control`); `Content-Encoding` not mentioned |
+| `https://developers.cloudflare.com/cache/concepts/default-cache-behavior/` | not recorded | cached-by-extension list (BMP, MP3, BIN; not BSP, WAD, TGA, WAV) |
+
+## Read for A0.5 (hosting plan), 2026-11-28
+Read on 2026-11-28 with WebFetch. Page dates were not recorded.
+| URL | Used for |
+|---|---|
+| `https://developers.cloudflare.com/r2/buckets/cors/` | CORS JSON shape (dashboard) and the different Wrangler shape; purge after CORS changes |
+| `https://developers.cloudflare.com/r2/buckets/public-buckets/` | custom domain steps; same-account zone; r2.dev rate-limited; "Cache Everything" note |
+| `https://developers.cloudflare.com/r2/examples/rclone/` | rclone remote (`provider = Cloudflare`, endpoint, `acl = private`), v1.59+, `no_check_bucket` |
+| `https://developers.cloudflare.com/r2/platform/limits/` | 5 GiB single-part upload, 429 on r2.dev and same-key writes |
+
+## Read for A0.5 (CORS through the cache), 2026-11-29
+Read on 2026-11-29 with WebFetch.
+| URL | Page date | Used for |
+|---|---|---|
+| `https://developers.cloudflare.com/r2/buckets/cors/` | 2026-09-23 | no CORS headers without `Origin`; cached assets keep old CORS headers until refreshed; purge after changes; rule propagation up to 30 s; nothing on `HEAD` or `Vary` |
+| `https://developers.cloudflare.com/cache/concepts/cache-control/` | 2026-06-30 | cache ignores `Vary` by default, honours it only with the Cache Rules Vary setting |
+
+## Read for `scripts/a0-hosting.sh`, 2026-11-29
+Read on 2026-11-29 with WebFetch. The API reference pages show no date.
+| URL | Page date | Used for |
+|---|---|---|
+| `https://developers.cloudflare.com/api/resources/r2/subresources/buckets/methods/create/` and `.../methods/get/` | none | create and get bucket; body `name`; permission Workers R2 Storage Write |
+| `https://developers.cloudflare.com/api/resources/r2/subresources/buckets/subresources/domains/subresources/custom/methods/create/` and `.../get/` | none | body `domain`, `zoneId`, `enabled`, `minTLS`; `status.ownership` / `status.ssl` values |
+| `https://developers.cloudflare.com/api/resources/r2/subresources/buckets/subresources/cors/methods/update/` and `.../get/` | none | REST shape `rules[].allowed.{origins,methods,headers}`, `exposeHeaders`, `maxAgeSeconds`; PUT replaces all |
+| `https://developers.cloudflare.com/r2/api/tokens/` | 2026-10-01 | S3 token dashboard steps, Object Read & Write, bucket scoping, secret shown once |
+| `https://developers.cloudflare.com/cache/how-to/cache-rules/create-api/` | 2026-09-14 | phase `http_request_cache_settings`; PUT on the entrypoint deletes existing rules; permission Cache Rules Edit |
+| `https://developers.cloudflare.com/cache/how-to/cache-rules/settings/` | 2026-10-15 | `cache: true`, `edge_ttl.mode` / `browser_ttl.mode` = `respect_origin` |
+| `https://developers.cloudflare.com/rules/transform/response-header-modification/create-api/` | 2026-08-25 | phase `http_response_headers_transform`, action `rewrite`, `headers.<name>.operation: set`; permissions Transform Rules Edit, Account Rulesets Read; `ref` |
+| `https://developers.cloudflare.com/ruleset-engine/rulesets-api/add-rule/`, `.../update-rule/`, `.../view/` | 2026-04-16 | `POST .../rules`, `PATCH .../rules/{id}` with all fields, GET entrypoint 404 when missing |
+| `https://developers.cloudflare.com/cache/how-to/purge-cache/purge-by-hostname/` | 2026-08-21 | dashboard purge by hostname; it gives no API details, so the script's purge body is [recalled] |
+| `https://rclone.org/docs/#config-file` (environment variables section) | footer 2026-09-24 | `RCLONE_CONFIG_<REMOTE>_<OPTION>`, `_TYPE` required |
+| `https://developers.cloudflare.com/cache/how-to/cache-rules/` and `.../cache-rules/settings/` | "Eligible for cache", field names, Edge and Browser TTL options |
+| `https://developers.cloudflare.com/cache/concepts/default-cache-behavior/` | cache by extension only (list), no JSON by default, origin `Cache-Control` order, 512 MB limit |
+| `https://rclone.org/s3/`, `https://rclone.org/docs/` | `--header-upload` (backend support varies), `--metadata-set`, `--s3-no-check-bucket` |
+
+ (session scratchpad, outside the repo; not built, not executed)
 - `https://github.com/ludufre/metamod-p.git` branch `xash3d-fix`, HEAD `31758f38266bf6ba5e39c0860f914d1bb44a6108` (2026-01-23):
   `GPL.txt`, `metamod/metamod.cpp:1-36`, cloc of `metamod/`.
 - `https://github.com/ludufre/amxmodx.git` tag `v1.9.0-git5302-xash-git2`, HEAD `165f205f42f87320d2a0f8137ef92b9d82b192d3`
@@ -92,3 +137,45 @@ Repo metadata (license, created, pushed, size, default branch), commit counts, r
   baseline) and with the Rust stub.
 - `node:22-slim` (pulled this session): `experiments/do-tick-jitter` under `wrangler dev` (wrangler 4 and ca-certificates inside
   the container). No Cloudflare account used.
+
+## Read and run for S0.5 (spy shim and world queries), 2026-12-07
+Local, read-only; fork `~/code/csjs` at `16f4dbc` plus your `0a99082` (only `server.cfg`).
+- Engine (`game/engine/`): `engine/eiface.h:104-285`, `:411-493` (slot names, extracted mechanically to `crates/csrs-spy/src/names.rs`);
+  `engine/server/sv_game.c:1064`, `:2520-2600` (`pfnMessageBegin`), `:2597-2700` (`pfnMessageEnd`), `:2717-2830` (`pfnWrite*`),
+  `:3448`, `:3498`; `engine/common/net_buffer.c:441-500`; `engine/common/protocol.h:45`, `:59-61`, `:82`, `:125`;
+  `engine/common/common.h:136`; `engine/common/host.c:225-235`, `:395-422`; `engine/client/parse/cl_parse.c:2295-2350`;
+  `engine/client/console.c:1790-1825`; `engine/client/dll_int/cl_gameui.c:33-62`; `common/const.h:643-656`;
+  `common/com_model.h:305-403`; `common/enginefeatures.h:20-35`; `pm_shared/pm_defs.h` (whole, 160-216 in detail).
+  Layouts measured with clang against these headers by `crates/csrs-spy/layout/run.sh` (nothing compiled from them runs).
+- ReGameDLL (`game/cs16-client/3rdparty/ReGameDLL_CS/regamedll/`): `dlls/client.cpp:148-177`, `:3368-3385`;
+  `dlls/player.cpp:1922-1926`, `:2554`, `:3400-3418`, `:3927`, `:4590-4600`, `:6704`, `:7580-7595`; `dlls/weapons.cpp:1381-1383`;
+  `dlls/API/CSPlayer.cpp:545-580`; `public/regamedll/API/CSPlayer.h:51-58`, `:160-195`; `pm_shared/pm_defs.h:94-116`;
+  `pm_shared/pm_shared.cpp` (call sites of every `pmove->` callback; lines 1-20, 68-80, 173-260, 1695-1780, 2001-2370, 2600-2960, 3566-3575).
+- `server/Dockerfile:24-31`, `:79`, `:92` (which source the image's `cs_server.so` comes from).
+- `website/public/valve.zip`: `cstrike/gfx/shell/kb_def.lst` (default key bindings), read with `unzip -p`.
+- `website/public/game-data/cstrike/maps/*.bsp`: `grep -c func_ladder` on seven maps (entity-lump text only).
+- Run: `csjs-public-server` (unmodified) with `-dll` the spy, on an internal Docker network, five scripted sessions plus two load
+  tests; `mcr.microsoft.com/playwright:v1.65.1-noble` (the A0 harness); `csrs-rust-i686` (local build image: `rust:1-bookworm`
+  plus `gcc-multilib` and the i686 target); `rust:1-bookworm` with clang and `libc6-dev-i386` for the layout measurement.
+  `journalctl -k` for the OOM kills.
+
+## Read and run for the S0.5 coverage sessions, 2026-12-07
+Local, read-only; same fork state as above.
+- Engine: `engine/server/sv_game.c:1467-1490` (`FindEntityByString` returns the world when nothing matches), `:1908-1915`
+  (`pfnSetOrigin`), `:2130` (`pfnTraceHull`), `:3785-3820` (`pfnRunPlayerMove` runs `SV_RunCmd`); `engine/server/sv_client.c:533-585`
+  (`SV_FakeConnect`), `:1930-1977` (cheat checks), `:2580-2910` (`ent_fire`, `ent_create`), `:3060-3100` (client command table);
+  `engine/server/sv_pmove.c:495-530` (base velocity, `SV_SetupPMove`), `:549` (`onground` reset), `:599`, `:632-639`;
+  `engine/server/sv_phys.c:170-172`, `:488`; `engine/common/host.c:195` (`sys_ticrate`); `scripts/waifulib/compiler_optimizations.py:60-95`, `:185-215`.
+- ReGameDLL: `pm_shared/pm_shared.cpp:165-290` (`PM_PlayStepSound`, `iSkipStep`), `:340`, `:1600-1660` (`PM_CategorizePosition`),
+  `:1711-1815` (`PM_CheckStuck`), `:2218-2300` (`PM_LadderMove`), `:2590-2610` (`PM_PreventMegaBunnyJumping`), `:2680-2760` (`PM_Jump`),
+  `:2890-2920` (`PM_CheckFalling`), `:3125-3380` (`PM_PlayerMove`); `pm_shared/pm_shared.h:56-74`; `pm_shared/pm_debug.cpp` (callers of
+  `PM_Particle`); `common/mathlib.h:28-40`; `common/const.h:57-82`; `public/strtools.h:103`; `CMakeLists.txt:49-125`;
+  `dlls/client.cpp:3395-3450` (`jointeam`, `joinclass`); `dlls/player.cpp` (`JoiningThink`); `dlls/util.cpp:1661-1692`
+  (`UTIL_AreBotsAllowed`); `dlls/game.cpp:486`; `dlls/multiplay_gamerules.cpp:505-520`; `dlls/bot/cs_bot_init.cpp:31-100`, `:335-360`;
+  `dlls/bot/cs_bot_manager.cpp:262-275`, `:1331-1365`; `game_shared/bot/bot.cpp:60-84`, `:257-300`; `game_shared/bot/bot.h:34`, `:55-80`.
+- `server/Dockerfile:1-31` (build stages and flags).
+- Map files (`website/public/game-data/cstrike/maps/*.bsp`): entity lump, model lump and leaf contents read by local scripts for
+  ladder, water and mover counts and boxes; output only in `private/s05/maps/` (gitignored).
+- Run: `csjs-public-server` (unmodified) with `-dll` the spy and `CSRS_SPY_SCENARIO`, no network, maps `de_dust2`, `de_nuke`,
+  `as_oilrig`, `de_aztec` (sessions C1-C4), plus probes on `de_torn` and `de_survivor`; `csrs-rust-i686` for
+  `gcc -dM -E` and `gcc -Q --help=target` (GCC 12.2.0, Debian bookworm) and the layout measurement.

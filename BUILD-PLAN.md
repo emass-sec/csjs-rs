@@ -130,20 +130,20 @@ private until you have looked at them; commit only small, reviewed excerpts.
 
 ## 6. Milestone map
 
-| ID | Stage | Depends on | Effort (guess) | Done when (short) |
-|---|---|---|---|---|
-| A0 | On-demand assets | nothing | 9-17 d | first visit ~base + 47 MB + 43 MB; 2nd visit manifest only; map change fetches delta only |
-| S0.5 | Spy shim *(proposal)* | nothing | 4-8 d [proposal guess] | logs engine-call census, user-message payloads, pmove traces from a real round |
-| S1 | Thin Rust game library | S0.5 helpful, not required | 10-20 d | unmodified client joins `de_dust2`, walks, jumps, ducks, HUD health, no rubber-banding |
-| S2 | Rust pmove + parity harness | S1 (captures from S0.5) | 10-15 d | bit-identical vs C on 10,000+ recorded usercmds |
-| S3 | Protocol crates | captures | 15-25 d | 100 % of captured packets parse and re-encode byte-identically |
-| S4 | Rust engine hosting unmodified ReGameDLL | S2, S3, S0.5 | 40-80 d | two browsers buy, shoot, finish a round; no prediction errors in 10 min |
-| S5 | Port the rules to Rust | S4 | 80-200+ d | per-feature identical message streams vs ReGameDLL |
-| S6 | WebAssembly build | S5 (or the early slice, see 6.1) | 10-20 d | wasm server plays like S4, memory measured |
-| S6b | Durable Object host *(optional)* | S6 | 5-10 d | one match per DO, <128 MB, tick deviation measured on the edge |
-| S7 | Rust hook API, optional wasm plugins | S4 | 10-20 d | Rust and wasm plugin both do "welcome" and "kick by name"; a trapping plugin is unloaded |
+| ID      | Stage                                                | Depends on                       | Effort (guess)         | Done when (short)                                                                         |
+| ------- | ---------------------------------------------------- | -------------------------------- | ---------------------- | ----------------------------------------------------------------------------------------- |
+| A0      | On-demand assets                                     | nothing                          | 9-17 d                 | first visit ~base + 47 MB + 43 MB; 2nd visit manifest only; map change fetches delta only |
+| S0.5    | Spy shim *(proposal)*                                | nothing                          | 4-8 d [proposal guess] | logs engine-call census, user-message payloads, pmove traces from a real round            |
+| S1      | Thin Rust game library                               | S0.5 helpful, not required       | 10-20 d                | unmodified client joins `de_dust2`, walks, jumps, ducks, HUD health, no rubber-banding    |
+| S2      | Rust pmove + parity harness                          | S1 (captures from S0.5)          | 10-15 d                | bit-identical vs C on 10,000+ recorded usercmds                                           |
+| S3      | Protocol crates                                      | captures                         | 15-25 d                | 100 % of captured packets parse and re-encode byte-identically                            |
+| S4      | Rust engine hosting unmodified ReGameDLL             | S2, S3, S0.5                     | 40-80 d                | two browsers buy, shoot, finish a round; no prediction errors in 10 min                   |
+| S5      | Port the rules to Rust                               | S4                               | 80-200+ d              | per-feature identical message streams vs ReGameDLL                                        |
+| S6      | WebAssembly build                                    | S5 (or the early slice, see 6.1) | 10-20 d                | wasm server plays like S4, memory measured                                                |
+| ~~S6b~~ | ~~Durable Object host~~ **dropped (D8, 2026-12-07)** | S6                               | (5-10 d)               | not attempted: no internet hosting for now                                                |
+| S7      | Rust hook API, optional wasm plugins                 | S4                               | 10-20 d                | Rust and wasm plugin both do "welcome" and "kick by name"; a trapping plugin is unloaded  |
 
-Sum of guesses: about **185-400 focused days** (about 180-390 without S0.5 and 6b). The wide top end is almost all S5.
+Sum of guesses: about **185-400 focused days** (about 180-390 without S0.5 and 6b; S6b is dropped by D8, so 180-390 is the current range). The wide top end is almost all S5.
 
 ### 6.1 Order I recommend
 1. **A0 first.** It is the only stage that serves a product requirement today, it is a small, self-contained first Rust program (a CLI),
@@ -179,7 +179,9 @@ existing `Module.onMapResources` hook.
 4. **A0.3 `trace <map>`, `sets`, `plan-upload`:** wrap `trace-server.sh`; global = intersection of all traces; map set = deps ∪ (trace − global);
    `plan-upload` emits object keys `a/<sha256[0..2]>/<sha256>` and the gzip decision, with no network access.
 5. **A0.4 Freeze manifest v1:** write a JSON schema and a round-trip test; version the format field.
-6. **A0.5 Hosting (your actions):** custom domain on the bucket, CORS rule, `Cache-Control: public, max-age=31536000, immutable` on
+6. **A0.5 Hosting.** *Changed by D8 (2026-12-07): local only.* `csrs-assets serve` serves the staged `a/` and `m/` tree on the local
+   machine with the same headers, and logs the bytes it sends (the transfer measurement for the exit criteria). The R2 plan below
+   (`docs/a0-hosting.md`, `scripts/a0-hosting.sh`) is parked, not deleted. *Original task:* **Hosting (your actions):** custom domain on the bucket, CORS rule, `Cache-Control: public, max-age=31536000, immutable` on
    content-addressed objects, upload with rclone from the plan. The agent writes the plan and the commands; you run them.
 7. **A0.6 Loader (fork branch):** IndexedDB `csjs-assets` store, SHA-256 verification with `crypto.subtle`, `navigator.storage.persist()`,
    write into MEMFS `/rodir`, implement `onMapResources`, prefetch the server's map via an `info` query, LRU eviction that never evicts base/global.
@@ -226,7 +228,10 @@ what pmove inputs and outputs look like (S2). One interceptor answers all three 
 - Golden payloads for the eight slice messages, byte-listed in `docs/golden-messages.md` (field layout paraphrased, no copied text).
 - At least 10,000 `PM_Move` records, or a note on why not.
 
-**Ask before continuing:** whether the pmove record format should include trace results (bigger corpus, more work) or only inputs/outputs.
+**Ask before continuing:** whether the pmove record format should include trace results (bigger corpus, more work) or only inputs/outputs. **Answered 2026-12-07 (D12): include every world query; done as format v2.**
+
+**Status (2026-12-07): complete.** Exit criteria met (`docs/s05-results.md`); D12 world queries recorded; D13 coverage sessions C1-C4
+on four maps (`docs/movement-coverage.md`).
 
 ---
 
@@ -371,7 +376,7 @@ stored with the original map CRC; Node or `wasmtime` as the host. Measure memory
 
 ---
 
-### S6b. Cloudflare Durable Object host  *(optional)*
+### S6b. Cloudflare Durable Object host  *(optional; **dropped by D8, 2026-12-07**, kept for reference)*
 
 Only after S6. One DO per match, WebSocket from the browser to the DO, ticking via `setInterval` (hibernation is off while timers run).
 Check the unmeasured assumption: whether incoming WebSocket messages count toward the **1,000 requests/s soft limit** per object. 16 players
@@ -440,7 +445,7 @@ Update it at every stop. A session that crashes must be resumable from this file
 - Never run containers as root and never leave root-owned files in the repo; remove temporary images and containers you created and list them in STATUS.md.
 - Never put asset bytes, captures, hostnames, project ids or credentials in the repo. Run the hygiene grep before each commit.
 - Do not modify `~/code/csjs` or `~/code/csjs-wasm-server`. Loader work (A0.6) goes on a branch of the fork, and you hand the diff to the owner.
-- Uploads to R2, DNS and Cloudflare changes, and GitHub pushes are **owner actions**: prepare commands, do not run them.
+- Uploads to R2, DNS and Cloudflare changes, and require owner approval, present the commands, do not run them until approved.
 - Report measured numbers against the plan's guesses. If a guess is off by 2x, say so and propose a re-plan.
 - At the end of a stage: update STATUS.md and the stage results doc, commit, then **stop and ask**.
 
@@ -457,6 +462,12 @@ Update it at every stop. A session that crashes must be resumable from this file
 | D5 | Order | A0, then S0.5, then S1 |
 | D6 | Keep the `valve.zip` path as an A0 fallback | Yes for at least one release |
 | D7 | License review point for ReGameDLL-derived code | Before S4 starts, with `git blame` |
+| D8 | Internet hosting (**decided 2026-12-07, owner**) | **No internet web services for now; running stably on the local machine is the goal.** S6b (Durable Objects) is dropped. A0.5 uses a local static server instead of R2/Cloudflare; the R2 plan and script are parked. The production-tunnel timeout check and the `do-tick-jitter` deploy are dropped. S6 (wasm build hosted by Node/wasmtime) is local and stays in the plan |
+| D9 | R2 hosting for A0.5 (**decided 2026-12-07, owner; amends D8**) | **Back on, with the `cf` CLI** in the project's own zone, with your approval for each change. Names, account and zone IDs stay out of the repo. Local play stays the priority; S6b and `do-tick-jitter` stay dropped |
+| D10 | `stored: gzip` (**decided 2026-12-07, owner**) | Keep it: 59.3 MB instead of 97 MB for a first `de_dust2` visit; the CDN does not compress these types by default |
+| D11 | Game page host (**decided 2026-12-07, owner**) | The Rust version's game page goes on `<site-origin>` in the project zone (already allowed by the asset CORS rules) |
+| D12 | S0.5 pmove record (**decided 2026-12-07, owner**) | Record every world query inside `PM_Init`/`PM_Move` (all `playermove_t` callbacks, their arguments, results and order, the entity lists, hull and surface information, randomness, time, side effects, game state carried between calls) in a versioned format (v2, `docs/pmove-format.md`), so movement can be tested deterministically without a BSP loader or collision engine and replay can detect divergence. v1 and the golden fixtures stay. Long term: interchangeable world-query backends (C engine through FFI, recorded replay, native Rust; `docs/world-query.md`). Replay is built in S2, and it does not replace map-based integration tests |
+| D13 | Movement coverage before closing S0.5 (**decided 2026-12-07, owner**) | Record-and-replay architecture and the three interchangeable world-query backends approved. Close the recording gaps first: a coverage matrix, short targeted sessions (no long headless sessions), v2 validated against v1, gaps listed as confirmed or assumed, floating-point differences documented (strict bit-for-bit comparison kept; numerical-divergence diagnostic mode planned for S2), the hidden-counter verification for S2 documented. Replay itself and any Rust movement or collision code stay in S2. Done: `docs/movement-coverage.md`, `docs/float-determinism.md`, `docs/pmove-format.md` |
 
 ---
 

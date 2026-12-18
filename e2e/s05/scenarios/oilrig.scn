@@ -1,0 +1,40 @@
+# S0.5 coverage, as_oilrig: deep water (func_water 192 units), a vertical elevator (func_door "elevator"),
+# ladders, and a long fall.
+player A 1
+0 mark drop into deep water
+0 A tp ent:func_water:0:top
+2.5 mark swim
+2.5 A tp ent:func_water:0:inside
+2.6 A look keep -45
+2.6 A move 250 0 0
+4.5 A look keep 50
+5.5 A look keep -20
+5.5 A buttons jump
+7 A buttons none
+7 A look keep 0
+7 A turn 50
+9 A turn 0
+9 A move 0 0 0
+9.5 A buttons duck
+10.5 A buttons none
+11 mark water 1 surface and edge
+11 A tp ent:func_water:1:inside
+11.1 A look keep -30
+11.1 A move 250 0 0
+13 A turn 90
+15 A turn 0
+15 A move 0 0 0
+15.5 mark elevator ride
+15.5 A tp ent:@elevator:0:top
+16 A use @elevator 0
+21 A move 150 0 0
+22 A move 0 0 0
+22.5 mark ladder
+22.5 A tp ent:func_ladder:0:front
+22.7 A look keep -60
+22.7 A move 250 0 0
+26 A move 0 0 0
+26.5 mark fall from height
+26.5 A tp home
+26.6 A tp high
+30.5 end

@@ -1,0 +1,7 @@
+--- a/server/defaults/cstrike/server.cfg
++++ b/server/defaults/cstrike/server.cfg
+@@ -1,2 +1,4 @@
+ sv_lan 1
+ mp_timelimit 0
++// Browser clients may download map files during sign-on (stage A0); allow 180 s.
++sv_connect_timeout 180

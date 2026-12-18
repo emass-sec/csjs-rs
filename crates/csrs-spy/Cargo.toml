@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-spy"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "S0.5 spy shim: sits between the Xash3D engine and ReGameDLL, forwards every call and logs it"
+
+[lib]
+# cdylib: the library the engine loads (built for i686-unknown-linux-gnu by scripts/build-spy.sh).
+# rlib: so the recorder logic is unit-tested on the host.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Only the report binary (src/bin) parses JSON; the engine-loaded library does not use it.
+serde_json = "1"
+
+[target.'cfg(all(target_arch = "x86", target_os = "linux"))'.dependencies]
+# Format v2 records files the movement code loads by hash, never by content.
+sha2 = "0.10"
