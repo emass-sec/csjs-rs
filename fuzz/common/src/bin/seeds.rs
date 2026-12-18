@@ -87,6 +87,24 @@ fn main() {
     lc.extend([6, 0, 4, 0, 4, 0, 4, 0, 4, 0, 4]);
     write("signon_state", "levelchange", &lc);
     write("signon_state", "faults", &[3, 0, 4, 7, 1, 6, 0, 4, 8, 4, 4, 10, 2, 5, 9, 9, 99, 104, 97, 108, 108, 101, 110, 103, 101, 11, 5, 115, 112, 97, 119, 110, 13, 1, 14, 0, 15, 6]);
+
+    // bsp_load: mode byte (bit 0: not a world, bit 1: entity patch), then a synthetic map from csrs-bsp's
+    // testkit: the minimal world, its Blue Shift layout, animated textures, and a node reached twice.
+    use csrs_bsp::testkit::{name16, Builder, DNode};
+    let minimal = Builder::minimal();
+    let mut blue = minimal.clone();
+    blue.blue_shift = true;
+    let mut anim = minimal.clone();
+    anim.textures = vec![Some((name16("+0lava"), 16, 16)), Some((name16("+1lava"), 16, 16)), Some((name16("+alava"), 16, 16)), None];
+    let mut dag = minimal.clone();
+    dag.nodes.push(DNode { plane: 2, children: [-2, -1], ..DNode::default() });
+    dag.nodes[0].children = [1, 2];
+    dag.nodes[1].children = [2, -3];
+    for (name, b) in [("minimal", &minimal), ("blueshift", &blue), ("anim", &anim), ("dag", &dag)] {
+        for mode in 0..4u8 {
+            write("bsp_load", &format!("{name}-{mode}"), &[[mode].as_slice(), &b.bytes()].concat());
+        }
+    }
 }
 
 fn frame_bytes(d: &[Vec<u8>]) -> Vec<u8> {

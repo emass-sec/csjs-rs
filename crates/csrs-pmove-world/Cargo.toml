@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-pmove-world"
+version = "0.1.0"
+description = "Stage S4: csrs-pmove's World answered by csrs-world (the native movement world, no C engine)"
+edition.workspace = true
+license.workspace = true
+# ptr::without_provenance_mut / addr (the integer tokens in the C struct's pointer fields)
+rust-version = "1.84"
+publish = false
+
+[dependencies]
+csrs-pmove = { path = "../csrs-pmove" }
+csrs-world = { path = "../csrs-world" }
+csrs-game = { path = "../csrs-game" }

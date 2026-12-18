@@ -6,19 +6,48 @@
 <canvas id="canvas" width="800" height="600" tabindex="0"></canvas>
 <script type="module">
 // Query parameters: ws, delivery (manifest|archive), assets (asset base URL),
-// trace=1 (record files opened under /rodir with bytes read), corrupt=<asset name>, name=<player name>.
+// trace=1 (record files opened under /rodir with bytes read, and the paths under /rodir whose open
+// failed), corrupt=<asset name>, name=<player name>,
+// audio=1 (record the level of every block the page's audio graph renders: SDL's ScriptProcessorNode output, as
+// [context time, page seconds, RMS, peak] of channel 0; drive.mjs's `audio:` verb reads and clears them).
 const params = new URLSearchParams(location.search);
 const t0 = performance.now();
 const log = (kind, data = {}) => console.log("E2E " + JSON.stringify({ t: +((performance.now() - t0) / 1000).toFixed(2), kind, ...data }));
 const opened = new Map(); // path -> bytes read
-globalThis.__csrs = { opened, module: undefined };
+const failed = new Set(); // paths under /rodir whose open threw (missing files, or directories probed as files)
+globalThis.__csrs = { opened, failed, module: undefined };
+if (params.get("audio") === "1") {
+  const audio = { blocks: [], rate: 0, nodes: 0 };
+  globalThis.__csrs.audio = audio;
+  const AC = globalThis.AudioContext;
+  const create = AC.prototype.createScriptProcessor;
+  AC.prototype.createScriptProcessor = function (...args) {
+    const node = create.apply(this, args);
+    const ctx = this;
+    audio.rate = ctx.sampleRate; audio.nodes++;
+    let handler = null;
+    // SDL assigns onaudioprocess; keep its handler and call it from one listener, then measure what it wrote.
+    Object.defineProperty(node, "onaudioprocess", { configurable: true, get: () => handler, set: (fn) => { handler = fn; } });
+    node.addEventListener("audioprocess", (e) => {
+      if (handler) handler.call(node, e);
+      const d = e.outputBuffer.getChannelData(0);
+      let sum = 0, peak = 0;
+      for (let i = 0; i < d.length; i++) { const v = d[i]; sum += v * v; if (v > peak) peak = v; else if (-v > peak) peak = -v; }
+      audio.blocks.push([+e.playbackTime.toFixed(4), +((performance.now() - t0) / 1000).toFixed(3), +Math.sqrt(sum / d.length).toFixed(5), +peak.toFixed(4)]);
+      if (audio.blocks.length > 50000) audio.blocks.splice(0, 10000);
+    });
+    return node;
+  };
+}
 globalThis.__csrsOnModule = (module) => {
   globalThis.__csrs.module = module;
   if (params.get("trace") !== "1") return;
   const FS = module.FS;
   const open = FS.open, read = FS.read;
   FS.open = function (path, ...rest) {
-    const stream = open.call(this, path, ...rest);
+    let stream;
+    try { stream = open.call(this, path, ...rest); }
+    catch (e) { if (typeof path === "string" && path.startsWith("/rodir/")) failed.add(path); throw e; }
     const p = typeof path === "string" ? path : stream.path;
     if (stream?.path?.startsWith("/rodir/") && FS.isFile(stream.node.mode) && !opened.has(stream.path)) opened.set(stream.path, 0);
     return stream;

@@ -1,0 +1,5 @@
+# The improved hostages' browser files (S4 task 9, D33): the four models with their sequence-group stubs, and the
+# voices the game names (`SimpleChatter::AddSound`, dlls/hostage/hostage.cpp:1579-1595). The server precaches them
+# when the profile is on; sets.base puts them on the client before the map, as the loader has no fallback fetch.
+cstrike/models/hostage*.mdl
+cstrike/sound/hostage/*/*.wav

@@ -1,7 +1,769 @@
 # STATUS (resume point)
 
-Updated: 2026-12-11, session 14. **S3 accepted and closed (D20); `stage/s3` merged into `main` (fast-forward).**
-S1 and S2 were closed and merged earlier (D18). Nothing pushed.
+Updated: 2026-12-17, session 36 (**S4 closed (D41); `s4/r` integrated into `stage/s4`; disk-usage audit next; S5 not begun**).
+Work on branch `stage/s4` (fast-forwarded from `s4/r`). Nothing pushed; nothing deployed; no Cloudflare change.
+**The matrix is `docs/s4r-remediation.md`**: every finding of the review, its correction, tests and evidence (E1-E20).
+
+**D41 (2026-12-17, session 36): S4-R accepted and S4 closed.** The targeted review (`docs/s4r-independent-review.md`,
+reviewed `d143759`) is committed as written. R1-R11 closed; R2's community-map round not performed, carried to S5.5.
+C1 (`docs/game-interface.md` 17.5 and 18.2 superseded by D35) and C2 (`BUILD-PLAN.md` S5, "Prerequisites and scheduled
+findings (D41)") are made; N5 and N6 are E16 and E17 in `docs/network-exposure.md`. No further premium review before S5.
+- **Next, before S5:** the disk-usage and retention audit, `docs/disk-usage-and-retention-audit.md`. Analysis only:
+  nothing is deleted, pruned or compacted until the owner approves. Then the owner reviews it; S5 starts only after that.
+- **First in S5.1:** N7 (recording integrity) and N8 (comparison tool), then the side-by-side harness with labelled draws.
+
+**D36 (2026-12-16):** P1 and P2 are approved; P3 stays outstanding; P4 is provisionally accepted, and direct comparison
+of moving-target combat against C stays required. R9 is accepted; R8 stays open. **The interactive PT phase 2 session
+is prepared:** `scripts/play-pt2.sh`, runbook `docs/playtest-pt2.md`. It waits for the owner.
+
+**D37 (2026-12-16, session 34):** PT phase 2 was completed manually: all 15 items passed, in session
+`20261216-020626-rust-local`. Outstanding: an intermittent movement anomaly, a forward teleport or a sudden speed-up
+in turning about every one or two minutes. The recording shows single-command view jumps of 45 to 75 degrees from the
+client's own commands. There is no sign of server timing, a burst or a rewind fault. ~~The likely cause is browser
+pointer-lock spikes [inferred].~~ *(Withdrawn, D38: no attribution without comparative evidence.)* The teleport is not visible to the server. See `docs/pt2-movement-anomaly.md`. Tools:
+the move log, the capture move log, `e2e/s4r/browser-diag.js`, and `play-pt2.sh` with `SERVER=c`, `UNLAG` and
+`CAPTURE=1`. The C and lag-compensation comparison sessions wait for the owner.
+- **R3 (E16):** three C/Rust moving-target pairs, plus one with `sv_unlag 0`: the same shots, hits, damage and
+  headshots, within C's own variation. The session does not discriminate the rewind (C counts the same without it),
+  so closing R3 on E12 plus E16 is the owner's decision.
+- **R8 (E15):** the rewind hypothesis is refuted (C with `sv_unlag 0` still sends 255; Rust with R3 still 4 or 11).
+  The first difference: C's victim keeps the spawn yaw for two updates after the spawn, Rust's for one or none. The
+  head-aim hits still differ, because hitboxes use the blended pose. Open; next step, a trace of `fixangle` and
+  `angles` around the spawn on both servers.
+- R1's local-only default had broken `e2e/s4/combat.sh`, `rounds.sh` and `library-probe.sh`; they now pass
+  `--listen 0.0.0.0:27016`.
+- **The final S4-R report: `docs/s4r-final-report.md`.**
+
+**D38 (2026-12-16, session 35):** the PT phase 2 sign-off is accepted. R3 stays open. Latency in the capture proxy and an
+interpolating test client are approved. R8 tracing goes ahead. The browser comparison sessions are to be prepared.
+- **R3 (E17):** 16 runs, C and Rust, round trips 0, 50, 100 and 200 ms, `sv_unlag` 1 and 0, 63 to 146 shots at a
+  strafing teammate per case. Rust's hit rate is within C's in every case. Turning the rewind off lowers it by 0.60
+  to 0.73 on both (the negative control). Damage per hit is 12.80 against 12.73; hitgroups do not differ
+  significantly. Every Rust put-back is bit-exact (19,124). Proposal: close on E12 and E17 (owner).
+- **R8 (E18):** the first divergent update is the victim's first command after the round-restart spawn. C still has
+  `fixangle` set (its frame comes one server frame later); Rust has already written the frame. Cause: C writes a
+  client's frame to the WebSocket at the next frame's packet read, Rust at once. With the probe's commands following
+  the frames, this shifts the round restart by a frame. Options (a) match C's deferred write, (b) departure, or
+  (c) test with `TCP_NODELAY` first: the owner's decision.
+- **Fixed:** the probe answers WebSocket pings (the C listener closed sessions at 310 s); the e2e proxy binary is
+  really built. **Smoke:** `e2e/s4r/docker-net-smoke.sh` in `scripts/test-all.sh` step 3 (E19).
+- **Movement anomaly:** turning acceleration and forward displacement are separated; no cause attributed without
+  the comparison sessions (`docs/pt2-movement-anomaly.md`). F8 and F9 marks in the browser probe. The three sessions
+  wait for the owner (`docs/playtest-pt2.md`).
+
+**D39 (2026-12-16, session 35):** R3 is complete. The oracle, the statistical comparisons, the negative controls and
+the exact restoration checks replace the shot-for-shot criterion. Its limits go into S5.3 and S6. R8: option (c) first.
+- **R8 (E20):** 33 head-aim runs (C, Rust and an experimental C-like deferred-write Rust, each with Nagle-held and
+  `TCP_NODELAY` probes) and 6 browser sessions.
+  - With `TCP_NODELAY` probes, both servers give `fixangle` 1 after the restart in 5 of 8 runs, and identical head hits.
+  - With the browser, both outcomes occur on both servers (3 of 9 on C, 3 of 6 on Rust).
+  - The same pose path gives the same head hitbox.
+  - The M3 difference needs the probe's Nagle buffering plus C's deferred write; Rust's deferred mode reproduces it.
+  - Proposal: keep immediate writes, departure D7, a phase-robust head-aim test, close R8. Open for the owner.
+
+**D40 (2026-12-17, session 35):** R8 is closed on E20.
+- **Transmission:** immediate transmission is permanent. It is departure D7 (matrix section 4), with its latency
+  (pong median 1.2 against C's 6.5 ms) and its timing-dependent difference from C.
+- **Removed:** `CSRS_EXPERIMENT_DEFER_SEND` (`9be95df`). Its code stays in `0569f15` and its results in E20.
+- **Head-aim:** probes use `TCP_NODELAY` by default; repeated runs come from `e2e/s4r/r8-matrix.sh`. The bone and
+  timing diagnostics stay.
+- **Sample sizes:** documented, with no equivalence claimed.
+- **Movement anomaly:** stays a separate investigation.
+- **For the targeted review:** `docs/s4r-final-report.md` section 5 has the implementation commit (`9be95df`), the
+  code areas by finding and the outstanding-items inventory. Final suite: `scripts/test-all.sh` exit 0 on `9be95df` (491 executed and passed, 5 skipped for missing inputs, 0 failed; i686 library 90 passed; Docker smoke 7 clients, 0 failures); Clippy clean.
+
+Session 33 (S4-R, D35):
+- **Done:** R1, R4-R7, R10, A1-A5. R9 and R11 are done, pending your check.
+- **Partial:** R2 (P3: the community-map round needs a map from you) and R3 (P4: the oracle plus the synthetic end-to-end
+  test take the place of the live per-shot comparison until a replay harness exists).
+- **Open:** R8, blocked by the host memory guard (free commit under 8,000 MB at two attempts; not overridden). The
+  tools are committed and checked on the existing captures. The four Rust sessions and the C `sv_unlag 0` sessions
+  remain.
+- **Proposed departures, for your decision:** P1 (32 clients, the protocol maximum, not 64), P2 (the 10 ms frame bound
+  measured on the optimized build), P3, P4 (matrix section 6).
+- **Departures from inherited C bugs (D1-D6):** each is written down with its reason.
+- **R9 result:** a mixed world fails earlier than the review predicted. A solid native entity crashes ReGameDLL; a
+  non-solid one is never damaged and hides later entities from the blast. The bot-command contract is in place
+  (`docs/bot-commands.md`).
+- **The full suite** (`GAME_DATA=… scripts/test-all.sh`, after R9 and the R8 tools): exit 0.
+  - Workspace: 486 executed and passed, 5 skipped for missing inputs, 0 failed, 2 ignored.
+  - Inputs required: 9 passed, among them the unlag oracle, 0 skipped.
+  - `gamedll-m1`: 89 test-binary runs passed, 0 failed.
+  - `scripts/clippy.sh`: clean.
+- **Still yours (O1):** the PT phase 2 manual sign-off, browser play against bots, radio playback, blood effects and
+  session replay.
+
+S4 before S4-R (kept for the record):
+**S4 open (D20, D21, D23, D26-D32): waiting for the independent completion review and the final PT phase 2 session.**
+Work on branch `s4/task-6e` (from `stage/s4` at `8e498f8`; **not integrated into `stage/s4`, by D32**).
+
+Session 32, after D33 (`docs/s4-results.md`, task 9; `docs/s4-exit-report.md`):
+- **Resources** (9-1): Condition Zero is not installed in either Steam library. The files come from the pinned upstream
+  archives, and all 610 match the pinned hashes. They are kept in private profile folders and are not in Git.
+  Navigation meshes were generated on the reference server and pinned (`refs/upstream/nav-meshes.tsv`). The upstream
+  loader fix is pinned in `regamedll-extra.lock`; its patch is kept privately.
+- **zBot and the improved hostages against C** (9-2, 9-3): four C sessions (`dust2-1`, `dust2-2`, `office-hostages-1`,
+  `office-bots-1`). Each is replayed call for call, with every fact both logs record compared, and all four are equal.
+  The sessions include navigation, purchases, combat, radio, bomb plants and defusals, and hostages rescued by bots.
+  Fixed on the way: ~~the usercmd's padding bytes~~ *(corrected, S4-R R11/R5, review M1: only the logged copy was
+  fixed then; the buffer given to the game since S4-R R5)*; dropping fake clients at deactivation; the find services starting at
+  slot 1, with the sphere search requiring spawned clients; `server.cfg` and the per-map configuration files run from
+  the engine's command buffer (9-4).
+- **Players against bots over the network** (9-7): headless players and two bots on the Rust server. The bots killed,
+  planted and won rounds. The replay has 0 differing steps. **The browser session was refused twice by the host
+  memory guard; the guard was not overridden.** The command is in the exit report.
+- **The profile manifest** (9-6): built, staged with shared objects, and served locally. ~~**Nothing uploaded.**~~ *Corrected (S4-R R11, review M11):* true when written; later the Condition Zero profile was uploaded to R2 and, because access to the store is not authenticated, deleted again (608 objects and its manifest; D34).
+- **Waiting on you:** the independent review of `docs/s4-exit-report.md`; approval of any R2 upload of the bot and
+  hostage files; the browser session with bots when the host has the memory; the manual PT phase 2 session (now
+  possible with bots: the exit report, section 6).
+
+Session 31, after D32 (`docs/s4-results.md` 6e-13 to 6e-15):
+- **Radio-fix manifest on R2** (6e-13): `m/20261215T052114Z.json` and the pointer uploaded (no new objects: all 4,887
+  were already there, sizes and ETags checked). Through the asset host, 719 objects of base, global and `de_dust2`
+  answer 200 with the right SHA-256. The previous pointer is backed up (`private/backups/r2-latest.json.before-20261215T052114Z`),
+  and the previous manifest is still served.
+- **zBot and the CZ hostage AI audited** (6e-14, `docs/zbot-audit.md`): zBot is in the reference `cs_server.so`
+  (`BUILD_BOTS` is YaPB's). The bundled code is upstream `2195b47` without the hardened nav loader `2b31a76`. The two
+  upstream archives are pinned (`refs/upstream/`), complete for the code, and absent from the private data. Neither
+  has navigation meshes. **Your decision:** the source of these Condition Zero files (audit section 7). Test profiles
+  are in `configs/` (the reference is unchanged); `configs/zbot` works on the reference. S4 task 9 and the S5
+  roadmap items are in `BUILD-PLAN.md`.
+- **Final PT phase 2 session prepared** (6e-15): `docs/playtest-pt2.md`, `scripts/play-probe.sh`.
+- **Waiting on you:** the independent completion review; the final PT phase 2 session (`docs/playtest-pt2.md`); the
+  source of the Condition Zero files and the go-ahead for task 9; later, integrating `s4/task-6e` into `stage/s4`.
+
+Session 31 (your M3 acceptance, D31; `docs/s4-results.md` 6e):
+- **M3 accepted and integrated** (6e-1): `stage/s4` fast-forwarded from `5a50f66` to `8e498f8` (ancestry checked, the 12
+  commits unchanged).
+- **R2** (6e-2): the bucket already held all 4,887 objects of `m/20261214T015458Z.json` (sizes and ETag MD5s equal to
+  the staged objects, whose SHA-256s equal the manifest); manifest uploaded, then the pointer; the base and `de_dust2`
+  sets (239 objects) checked through the asset host by SHA-256. The previous pointer is kept for rollback.
+- **Radio** (6e-3): the Rust server's radio traffic equals C's (one `SendAudio` per call, no stop, no duplicate, the
+  same sounds and channels). Measured in a headless browser's audio output: delivered radio clips play whole on both
+  servers; 36 of the 42 radio files were not in the delivered sets, so most calls were silent on both. Fixed by a rule
+  (`cstrike/sound/radio/*.wav`); staged locally as `m/20261215T052114Z.json`. A cut-short voice was not reproduced.
+- **Defusing** (6e-4): `tests/objectives.rs` has a fourth round, a defusal without a kit (10 s) after one with a kit
+  (5 s); both fills pass.
+- **Level changes with players** (6e-5): `ChangeLevel`, `IsMapValid`, `Info_RemoveKey`, `Cvar_DirectSet`; the queued
+  change, the `reconnect` twice, `Netchan_Clear`. In process (`tests/map_change.rs`: the time limit, a map cycle, both
+  clients on the next map) and over the network against C (`stufftext.sh mapchange`: the same cycle, the same
+  stufftexts and sign-on messages). Found on the way: eight engine variables the game reads by name were unregistered
+  (`mapcyclefile`, `motdfile`, `violence_*` among them: hits drew no blood), and the map's `cd loop` was never sent.
+- **Hostages** (6e-6): `csrs-fs-stdio`, the `filesystem_stdio.so` the game opens (its `FileExists` answered from the
+  engine's files), `TraceMonsterHull`, `GetApproxWavePlayLen`. `tests/hostages.rs` on cs_office: a hostage used,
+  following, rescued, and another killed; `stufftext.sh office` against C. Found unreachable on the stock data: the
+  Condition Zero hostages (their models are absent), `MoveToOrigin`, and the four map-entity slots (no stock map has
+  the entities). ReGameDLL's bots need `bot_enable`, a console command, a bot profile and navigation files the data
+  lacks; slots 103/104 left fail-stop (the engine's fake clients exist since 6a) and written up.
+- **Head aim by facing** (6e-7): in process (`tests/head_aim.rs`), a line 24 units above the origin hits the head only
+  at some facings, in both the pistol and the rifle pose; the 6d-6 misses are where the duel aims. 6d-5's head hits
+  were on a pistol-pose victim (corrected). Against C: 6e-10.
+- **Coverage table** (6e-8, task 8): `docs/s4-coverage.md`, generated from the suite's slot tables
+  (`scripts/coverage.py`): 105 of 159 implemented, 89 called by the suite, the 54 fail-stop slots each with what
+  reaches it; none reached by the suite.
+- **Head aim against C** (6e-10): run on both servers (9,078 MB free). The differences follow the victim's gait state
+  (ReGameDLL's `StudioEstimateGait`, sent as `blending[0]`), not the hitbox code. The gait states part at the first
+  command after the round-restart respawn and stay apart (the game's dead zone). This is timing-sensitive on both
+  engines: C under the spy gives Rust's results. The trigger was not found. Open S4 compatibility item: a standing
+  player's upper-body twist after a respawn can differ from C. New: `csrs-server --trace`, `combat.sh SPY=1`, and the
+  probe keeps its view when it has no target.
+- **M4** (6e-11): 12 min 22 s of walking, turning and jumping in the unmodified browser on the Rust server with the
+  recorder on (`cl_showerror 1`): no prediction error besides the three `--nudge` controls, all detected; teleports
+  only at spawns and the two round respawns; S3's verifiers report no mismatch. (`s6e-m4-1` did not count: the
+  cvars were missing.)
+- **Closing replay** (6e-12, task 8): `scripts/s4-replay.sh`: the world queries (483,034), the movement corpus through
+  the adapter (21,346 calls, 21,337 chained), the map-load shape, follow relinks, S3's replay, the M1 suite and the
+  session recording, all as recorded.
+- **PT phase 2 tooling** (6e-9): `csrs-server --record/--replay/--metrics/--console`; `csrs-host::record` (the inputs
+  and a per-step digest of the output); run-time trace filters and marks from the console; CPU, memory, frame and
+  traffic figures per second; `scripts/play-report.py`. The `SERVER=rust` play script records every session and writes
+  the report at the end. `e2e/s4/replay.sh`: a 75 s session with two probes on de_dust2 (rounds ending by time, the
+  next starting) replays to the same output at every step (8,517 frames); a replay with another seed differs. The
+  manual two-player round of the *Done when* is yours to play.
+
+- *(Superseded by D32, above.)* At the completion report: the exit criteria against 6e-11/6e-12/6e-8; the accepted
+  deviations (`unsafe` also in `csrs-fs-stdio`, game-interface.md 17.4; the open gait divergence, 6e-10; the
+  movement clock, D23); the radio-fix manifest (uploaded since, 6e-13); a manual `SERVER=rust` round for PT phase 2.
+
+Session 30 (your second playtest report; `docs/s4-results.md` 6d-21 to 6d-27):
+- **The stop** (6d-21): all three sessions ended at `pfnTraceHull`, exit 134, 10 to 20 s after spawning (session 3
+  after planting). A knife swing that hits nothing traces a hull (`wpn_knife.cpp:280-296`, `:492`). A missing engine
+  function, not a regression: it was an out-parameter stub since M1 and no test swung at the air.
+- **`pfnTraceHull`** (6d-22) as C (`pHit` null on a miss). `tests/melee.rs`: swings at the sky, a knife hit, a plant
+  then swings, the explosion breaking site B's crates and the next round restoring them. Over the network
+  (`stufftext.sh knife`): Rust stopped before, runs after, as C.
+- **Audit** (6d-23): every missing slot against the library's call sites; none reachable on de_dust2 with default
+  cvars (limits, map changes, bots, hostages and some map entities stay out).
+- **Assets** (6d-24): both servers send the same resource list; the missing files were client-side ones the A0.7
+  base set never saw. A source scan found them as classes (buy-menu and class images, menu sounds, sprite lists,
+  client-played sounds and sprites); `crates/csrs-assets/rules/client-base.txt` lists them with their source lines,
+  and `csrs-assets base` takes patterns. Staged locally; checked in a headless browser (art shown, sounds read; zip and
+  staged read the same files). R2 not updated.
+- **Diagnostics** (6d-25): per-run `private/play-logs/` (server log streamed, exit state kept before removal, asset
+  requests); the monitor follows each new server; `scripts/play-browser.sh` keeps the browser console.
+- **Waiting on you:** the third playtest (6d-26); the R2 upload of the new manifest if you want `r2` delivery fixed;
+  then the M3 decision.
+
+Session 29 (your playtest report; `docs/s4-results.md` 6d-13 to 6d-18):
+- **The stop** (6d-13): `BuyZoneIcon_Clear` sends `slot10` with `CLIENT_COMMAND` when the buy signal drops (leaving
+  the buy zone, dying) while the server has the buy menu open (`buy`). Exit 139 is the fail-stop's `abort()` under
+  PID 1 (the self-sent SIGABRT is ignored, glibc then faults); with `--init` it is 134. Not a memory error.
+- **`pfnClientCommand`** (6d-14) as `sv_game.c:2345-2375`: active server, a client's edict, no fake clients,
+  256-byte `vsnprintf`, `SV_IsValidCmd`, reliable `svc_stufftext`, C's two console errors. i386 variadic entry point
+  as `AlertMessage`'s. The client keeps its own stuffed-command filter.
+- **Against C** (6d-15, `e2e/s4/stufftext.sh`): the same commands in every scenario (death: two `slot10` on both;
+  walking and surviving a round's expiry alone: none). Regression test `tests/playtest.rs` (expiry, leaving the zone,
+  death). The automated tests had never opened the buy menu (they bought with item commands).
+- **Bomb and grenades** (6d-16, `tests/objectives.rs`): plant, explosion, defusal with a kit, HE, flashbang, smoke.
+  The first run stopped at **`pfnPointContents`**, which the first manual bomb plant would also have hit; implemented
+  (the engine's `SV_PointContents`, failures now recorded). Unimplemented slots still reachable, none on de_dust2 with
+  default cvars: `mp_timelimit` (`pfnCvar_DirectSet`), map changes, `fov`, bots, hostage maps.
+- **Browser** (6d-17): the two library-loading errors appear with C too, at client startup (listen-server library,
+  `vgui_support`); harmless. Missing menu hover sounds: `sound/common/launch_*.wav` are in no download set of the
+  staged manifest, so `local`/`r2` delivery never fetches them (cause inferred; `zip` mode decides it).
+- **Tooling** (6d-18): `play-local.sh` (Rust) runs under `--init` and with `mp_logdetail 3`; the monitor adds ERROR,
+  HIT, OBJ, RES (CPU, memory, host memory) and MARK; `scripts/play-mark.sh "note"` marks an anomaly with a log
+  snapshot.
+- **Waiting on you:** initial manual playtesting (instructions in the session's final message); then the M3 decision.
+  Outstanding S4 requirements recorded in `BUILD-PLAN.md` (hostage animation, the pistol-pose headshot, coverage).
+
+Session 28 (D30; `docs/s4-results.md` 6d):
+- **`pfnTraceTexture`** (6d-1): the texture name of the brush face a shot crosses, as `SV_TraceTexture`; tested on
+  de_dust2 (`-0sand`).
+- **The game's bone setup** (6d-2): `Server_GetBlendingInterface` and the four `server_studio_api_t` callbacks as C;
+  hitbox traces now use the game's animated bones. Animation files (`Mod_LoadCacheFile`, only `hostage.mdl` needs
+  them) fail stop. Unit tests drive the FFI path under Miri with a fake library.
+- **World errors stop the server** in `--game library` (6d-3), so a failed trace is never a silent miss.
+- **Kills in process** (6d-4): three body hits, then one headshot (DeathMsg headshot 1, extended fields as ReGameDLL).
+- **Combat over the network, Rust against C** (6d-5): money, hits (8 × 13, 3 × 43), deaths, friendly-fire messages,
+  round end and event delivery identical; verifiers clean.
+- **M3** (6d-7): `e2e/s4/browser-duel.sh`, two browsers at 4000 MB each with their watchdogs; the server arranges
+  each duel (`csrs-server --duel`: placement and view only, the game is not told). Ten kills, alternately each
+  browser's, ten round ends, verifiers clean, no page errors. Repeated with prediction recording.
+- **Weapon prediction** (6d-8, 6d-9): `weapon_data` discrete fields identical to C's; a shot-count difference traced
+  to the client's command msec (`e2e/s4/shots-check.py` predicts every press of five runs). Prediction corrections
+  in the browsers only at a death, as on C (reference runs on both servers).
+- **Found and explained, not engine faults:** a head aim that missed a pistol-pose victim (inferred geometry; head
+  hits register elsewhere); the bomb given by join order; hits that differ between runs (spread seeded by command
+  sequence numbers, C differs from itself too).
+- **Playtesting** (6d-10): `SERVER=rust scripts/play-local.sh local`, and `scripts/play-monitor.sh` in a second
+  terminal (fail-stops, panics, frame gaps, kills, rounds, players). Smoke-tested; playing in a real browser is yours.
+- **Waiting on you:** the M3 decision; a manual playtest if you want one before it.
+
+Session 27 (D29; `docs/s4-results.md` 6c-17):
+- **Events and engine messages:** `pfnPlaybackEvent` (precache, flags, invoker, fat PAS, recipients, reliable path,
+  64-slot queue, the 31-event limit, packet indexes) and every engine message up to `svc_lastmsg`, tested against
+  the decoded client stream.
+- **`kill` client command (beyond the approval; for review):** `SV_Kill_f`'s refusals and `pfnClientKill`, needed
+  for a round ending by elimination.
+- **Rounds against C (three probes, 190 s):** the same messages per round, including the decal reset event and room
+  type at each restart; verifiers clean; snapshots all explained. **Firing stops the Rust server
+  (`pfnTraceTexture`, M3).**
+- **Browser across round transitions:** both servers restart every 65 s; prediction teleports line up with the
+  respawns, no prediction error on Rust.
+- **Browser memory growth:** 14-29 MB/s in the browser's main process from the spawn, with C and Rust alike; not
+  input, console, polling, proxy, flooding protection, viewport, sound or verbose diagnostics; 8000 MB only delays
+  it. Cause narrowed, not found (`docs/headless-browser-memory.md`).
+- **Harness:** `e2e/lib/guard.sh` (host sampler fails closed, robust cleanup) and `e2e/lib/session-watch.sh`
+  (external deadline, stall and progress watchdog with evidence), tested on frozen containers.
+- **Inventory tool:** command copies keyed by connection; positive baseline offsets reconstructed. The open spawn
+  command case also appears with C: client behaviour.
+- **Waiting on you:** the M2 decision; the `kill` addition; whether to pursue the browser growth further.
+
+Session 26 (you accepted part 3 and the encoder clearing, and asked for the items below; `docs/s4-results.md` 6c-15):
+- **Proxy test failure: cause found, fixed in the test, assertions unchanged.** The capture's header reaches disk
+  only with the writer thread's first batch, so a test that polled before that thread ran read an empty file and
+  panicked. Reproduced every time by delaying the writer (temporary); the test now waits on an unreadable file, then
+  reads it strictly as before.
+- **Performance regression checks, each shown to fail without its fix:**
+  - model caching: 8,867 reads for 2 models with the cache disabled;
+  - cvar sync: there was only an engine-side test before (my part-3 report overstated this). Now `client_net`
+    asserts that every sync has a cause: 8 syncs for 147,170 calls; with the early return removed, 84,640 against a
+    bound of 351.
+- **The re-encode discrepancies, investigated (your second request; 6c-16):** all explained but one command case, and
+  nothing was normalised away.
+  - New tools: a JSON inventory (`verify_capture --inventory`) and the server's own unquantised frames
+    (`csrs-server --frame-dump`, `--server-frames`).
+  - **Entity frames:** all cases, in 9 captures (C included), are redundant float fields of the local player that the
+    sender sent because the raw bits changed while the wire value did not. This is C's own rule (`net_encode.c`).
+    - Where the server's values were recorded, all 435 such fields moved by less than one wire step.
+    - No lost information, no wrong reference or baseline (11,516 references agree).
+    - All 8,850,108 field checks over 12,631 frames decode to the quantised authoritative value.
+  - **Commands:** one command per browser session, right after the spawn, re-sends yaw with an unchanged wire value.
+    Every copy decodes identically.
+    - In 5 of 7 sessions the cause is the client's own angle handling: the engine stores the spawn yaw in
+      (-180°, 180°], and the client DLL's `anglemod` moves it to [0°, 360°). Mechanism verified, instance inferred.
+    - In 2 sessions (yaw +85.6°) that cannot apply, and the cause is open.
+  - **Prediction:** no effect, by analysis, and measured with positive controls (`--nudge`). All three controls were
+    detected, with 0 other corrections over about 7,700 frames of walking.
+  - **Byte-level parity** with C: the same encoding rule and the same discrepancy class in C's and Rust's captures;
+    frames are not compared byte for byte across sessions. **Semantic parity:** shown above.
+- **Found along the way, not fixed:**
+  - **the server stops at the end of a round:** ReGameDLL calls `pfnPlaybackEvent`, unimplemented, and unsupported
+    functions stop the process by design (reproduced with the probe);
+  - **`svc_roomtype` is dropped** (room acoustics only);
+  - **long headless-browser sessions starve and twice closed the page** (inferred: renderer memory).
+- **Browser script library mode** (`GAME=library` in `e2e/s4/browser.sh`): the i686 library server, the join by
+  the team and class menus' number keys, the three verifiers after the run. Synth mode rerun unchanged.
+- **ReGameDLL browser join:** host free commit 18,566 to 19,650 MB before the runs, guard kept and checked.
+  - The first run failed to join. Console commands cannot reach the server while the team menu is up: a harness
+    error, recorded.
+  - The second run, `s6c-lib-browser2`, passes. The player spawns at a counter-terrorist start and walks, the HUD is
+    as in C, and netchan, messages (strict) and sign-on (map CRC equal) all report "mismatches: none".
+- **Next action:** your review of M2. Its check is met; I recommend not marking it complete until a round can end,
+  that is, until `pfnPlaybackEvent` is implemented. Open items:
+  - `pfnPlaybackEvent`, then `svc_roomtype` through `MessageBegin` as C allows;
+  - the open spawn-yaw command (watch the client's raw view angles);
+  - a C browser capture for a message-by-message browser sign-on comparison;
+  - then M3 and PT, which need approval.
+
+Session 25 (you accepted 6b-R, approved its integration and task 6c with carried criteria (D27), and asked for the
+blocked browser join first; details in `docs/s4-results.md` 6c):
+- **Integration:** the untracked copy of the review was byte-identical to the committed one (same blob, same
+  SHA-256); moved to a gitignored backup under `private/`; `stage/s4` fast-forwarded to `4be0b05`.
+- **Memory after the host reboot (16 GB WSL2):** VM 15,312 MB available of 16,380 MB; Windows free commit 23,034 MB
+  of 32,934 MB. Guard kept at 8,000 MB.
+- **Browser join rerun (`s6c-pre-join`), passing:** playable at 9.5 s, 591 assets, 2,146 units walked, netchan and
+  message verifiers "mismatches: none"; equal to the pre-6b run within timing. **No 6b/6b-R regression.**
+- **Found (pre-existing since 5c, not a regression):** the S3 sign-on verifier fails on S4 browser captures (the
+  `info` query unanswered, the challenge's bandwidth-test flag, then a cascade). Same eight lines on the pre-6b
+  capture. Needed for M2, so it is a 6c item.
+- **Task 6c, first part (`docs/s4-results.md` 6c-1 to 6c-5), all verified by runs:**
+  - nine engine slots implemented from the C source (`TraceLine`, `ModelFrames`, `FindEntityByString`,
+    `GetModelPtr`, `StaticDecal`, `VecToYaw`, `EmitAmbientSound`, `DropToFloor`, `FindClientInPVS`): **71 of 159**;
+    native services where engine state is touched; two engine fixes found by the comparison (a sprite's box at
+    `SetModel`; `GetGameDescription` only while `hostname` is empty);
+  - **level changes against C:** a new C recording (`changelevel` through five distinct maps and back to two);
+    `Engine::change_level` in C's order; `tests/level_changes.rs` replays the reference's frames and compares every
+    load and frame run: **42,248/42,248 calls, 113,622/113,622 facts**, under both malloc fills;
+  - **random draws:** never compared before; they differed because C seeds from the clock. Seeds recovered with
+    `rng_oracle` (`seed.txt` beside each log); now every draw matches C;
+  - **the 66 pairs:** compared, compared through the main argument or answer, one documented normalisation (Xash's
+    cvar bookkeeping bits), or on an enforced list of written exclusions. M1 now 16,075/16,075 facts over 78 pairs;
+  - **retention bounded** over the seven loads (asserted by the test): private blocks and files all returned; the
+    arena grows only past the largest map; a map loaded again allocates nothing; one studio block per model.
+  - **first M2 item, the handshake (6c-6):** the engine now answers `info` as `SV_Info` does and offers and runs
+    the bandwidth test as C does (it never offered it before): the two root mismatches of the sign-on verifier.
+    Tested in `csrs-game-synth/tests/net.rs`; the browser capture that shows whether the rest of the cascade clears
+    is still to run.
+- **Checks (6c-7):** `scripts/gamedll-m1.sh` (M1, two maps, level changes; both fills), workspace tests (431
+  passed), Clippy, wasm check, three targets equal and identical to `e1786bf`, hygiene, Miri, Valgrind.
+- **Task 6c, second part (`docs/s4-results.md` 6c-8, 6c-9), all verified by runs:**
+  - the library's client callbacks (`ClientConnect`, `ClientPutInServer`, `ClientCommand` with its tokens,
+    `ClientUserInfoChanged`, `ClientDisconnect`, `InconsistentFile`; per command `CmdStart`, `PlayerPreThink`,
+    `PM_Move`, `PlayerPostThink`, `CmdEnd`);
+  - `PM_Move` through `playermove_t` trampolines into the engine's own movement world;
+  - eighteen more engine slots from the C source: **89 of 159**;
+  - two engine fixes: `sv.current_client` for `SND_FILTER_CLIENT` sounds, and `Info_SetValueForStarKey`'s copy
+    rules (part 1's duplicate helper removed);
+  - **`tests/client_move.rs`:** a client joins `de_dust2`, picks a team and class, spawns, and moves. Over 1,050
+    commands the library's `PM_Move` and the Rust port give **0 differences with the SSE2 build** (D14's strict
+    reference). The x87 build gives 162, its documented rounding, reported as a diagnostic.
+- **Task 6c, third part (`docs/s4-results.md` 6c-10 to 6c-14), all verified by runs:**
+  - **the snapshot callbacks** (`CreateBaseline`, `SetupVisibility` with `SetFatPVS`/`SetFatPAS`, `AddToFullPack`
+    with `CheckVisibility`, `UpdateClientData`, `GetWeaponData`) on the network events, with only the engine's
+    read-only query lent; `GetCurrentPlayer`, `ModelIndex`: **94 of 159** slots. `tests/client_net.rs`: S3's client
+    joins, picks a team, walks; every frame applied, every entity at the server's origin within the wire's step;
+  - **a walking frame took 16.5 ms, now 0.13 ms:** `GetModelPtr` read the model file at every call (a 6c-1 defect),
+    and the cvar mirrors were copied before every call into the library; both fixed, with a regression check;
+  - **`csrs-server --game library`** and `e2e/s4/library-probe.sh` (WebSocket, through the capture proxy, `SERVER=c`
+    for the same session against C). **All three S3 verifiers pass with no mismatches**, on the Rust and the C
+    capture, after three probe fixes that make it behave like the real client (the bandwidth test on, an immediate
+    resend after it, the consistency answer as fragments);
+  - **found against C: this Xash tree never runs the game's delta encoders during play.** `SV_SpawnServer` calls
+    `Delta_Init` again and clears what `RegisterEncoders` linked at load. Measured (C frames re-encode with no
+    encoder: 16 of 950 differ, with ReGameDLL's 506). **The engine now does the same** (for your review: parity
+    with C; reversible, the port stays);
+  - `svs.serverinfo` is one info string as in C, so ReGameDLL's `pmove` key reaches `fullserverinfo`;
+  - **the sign-on equals C's** message for message, **baselines included** (every entity, every field); the one
+    difference is `RoundTime`, the round clock at join (timing). Frames during play are not compared one by one
+    (wall-clock driven); every frame is checked strictly on both sides instead.
+- **Checks (6c-14):** `gamedll-m1.sh` (now with `client_net`), 436 workspace tests (one race-like failure of
+  `csrs-capture`'s proxy test under load, then 3/3 and a clean full rerun; recorded), Clippy, wasm check, three
+  targets equal and identical to `2f63129`, hygiene, Miri (x86-64 and i686, both models), Valgrind (`client_net`:
+  only the library's 5 known contexts; 28 retained blocks, none per frame).
+- **Browser join with ReGameDLL still blocked:** Windows free commit 2,409 MB against the 8,000 MB guard (VM 15,106
+  MB available). Not forced. Freeing it (`wsl --shutdown`, or dropping the VM's page cache as root) is your call.
+- **Next action:** this is the 6c review checkpoint (M2). Open for review: the encoder unlink (6c-13). Left for M2:
+  the browser join with ReGameDLL once host memory allows (needs the browser script's library mode, which mirrors
+  `library-probe.sh`), and the browser capture through the sign-on verifier.
+
+Session 24 (you accepted the 6b review, D24 with modifications, UA/D25, and asked for task 6b-R; details in
+`docs/s4-results.md` 6b-R, the design in `docs/game-interface.md` section 20):
+- **Committed first:** UA in `BUILD-PLAN.md` (`2323c10`), the review unchanged (`b5c90d4`), the decisions D24-D26
+  (`b456deb`), the 6b-R design before code (`da147ff`).
+- **Remediation, all confirmed by tests or runs** (matrix in 6b-R-1): jointly owned C memory with process lifetime
+  under a real library (C1); records cover `entvars_t` only (C2); one hosting per process (C3); a narrow public API
+  with `unsafe trait GameLibrary` (H1); the context lent down to nested `OnFreeEntPrivateData` and `SetAbsBox`
+  through `csrs_game::LegacyHooks` (H2, M7); a growable, reused string arena, lossless bytes, foreign strings (H3,
+  M6, D24); fail-stop stubs (M1); panic poisoning and re-raise (M2); fact comparison against the reference (M3);
+  the synthetic scenario on both stores (M5).
+- **Real library:** M1 6,271/6,271 calls and **3,160/3,160 facts**; `de_dust2` loaded three times in one hosting
+  with no arena growth after the first load, under both fills. A distinct second map stops at unimplemented engine
+  slots (`TraceLine`, `ModelFrames`, `FindEntityByString`, `GetModelPtr`): carried to 6c.
+- **Valgrind** (real library): every error context is in `cs_server.so` (the uninitialized game-rules members
+  behind `ForceCam`); none in the adapter or engine. **Miri:** Stacked and Tree Borrows, strict provenance, clean
+  on x86-64 and on **i686**.
+- **Found and fixed in the engine:** the state hash used string handles for most string fields (M5); the game's
+  time at the pre-map `ResetGlobalState`/`GetGameDescription` was 1 instead of 0 (M3).
+- **Checks:** workspace tests, Clippy, wasm check, three targets equal, hygiene. **Not run:** the browser join (host
+  free commit 2,620 MB, guard 8,000 MB).
+- **Next action: your 6b-R review.** Then 6c, which does not start without approval. `stage/s4` integration: see
+  `docs/s4-results.md` 6b-R-6.
+
+Session 23 (you accepted 6a and the S4-CF preliminary results (D23), asked for 6b up to the review stop; details in
+`docs/s4-results.md` 6b-1 to 6b-7):
+- **`csrs-gamedll`** hosts the real `cs_server.so` (i686) under the Rust engine: `CEdictStore` (C-layout edicts in
+  one allocation, `UnsafeCell` records, region checks by address), the string arena in the store (**D24, proposed**),
+  C-visible memory for private data, lent files and the library's own segments, `dlopen`/`dlsym`, the census-ordered
+  `enginefuncs_t` (62 of 159 implemented, 97 reporting stubs), `catch_unwind` trampolines, nested `SetAbsBox` and
+  `OnFreeEntPrivateData` with the context withdrawn, `GameShutdown`.
+- **M1 passes** (`tests/map_load.rs`): `de_dust2` loads with 6,271 of 6,271 calls equal to the C reference in order
+  and depth through `ServerActivate` and the settle frames; edicts 893/893, arguments 5,955/5,955, answers 817/817;
+  clean teardown (89 private blocks freed through the game). Two named differences: C's doubled `ResetGlobalState`,
+  and a `ForceCam` message that depends on ReGameDLL reading uninitialized members.
+- **Boundary under Miri** (`tests/boundary.rs`, a C-shaped stand-in through the real engine): clean in all four
+  modes (Stacked and Tree Borrows, each with and without strict provenance); `experiments/miri/run.sh` now runs it.
+  Found: `run.sh` failed under Tree Borrows because that model accepts the kept 5a case; it is now required only
+  under Stacked Borrows.
+- **Found:** four engine cvars missing from the native engine (`sv_aim`, `sv_clienttrace`, `skill`, `sv_alltalk`;
+  ReGameDLL dereferences one unchecked, so M1 crashed until they were added); a wrong reason in the decal comment;
+  the stale `synth-run` README.
+- **Checks:** 405 tests pass (native, with game data); `csrs-gamedll` tests on i686; Clippy (now with `csrs-gamedll`
+  on i686), wasm32 builds of 15 crates, three targets equal, `cmd_replay` equal, hygiene clean. **The browser join
+  was not rerun**: its guard needs 8,000 MB of host free commit; 7.8 GB, then 5.9 GB were free. Committed,
+  not pushed.
+- **S4-CF** (`exp/s4-cf`, `94c482f`): pinned versions, local workerd measurements, the texture file and the naming
+  conventions are done and committed there; nothing touched Cloudflare. Deployment waits for your separate approval.
+- **Next action: the independent review of 6b**, then 6c (`PlayerMove` through ReGameDLL, connection events,
+  baselines and delta encoders through the game, M2).
+
+Session 22 (you accepted task 5c, recorded M0-native, and started task 6; details in `docs/s4-results.md` 6a):
+- **The random draws** (6a-1): a traced SSE2 reference engine (`refs/patches/engine-rngtrace.patch`) logs every
+  generator call. Three bot sessions and one real-client session replay call for call on `XashRng` (results and
+  states). The "11 unexplained draws per bot" were seeds of commands the clock gate refused (50 per bot, from the
+  first `SV_CheckCmdTimes`); 5c-4's search had miscounted them. Real clients' commands draw nothing; each real join
+  draws its channel's first sequence. The Rust engine now draws the qport at start and has fake clients
+  (`bot.rs`); a test checks that its own draws follow C's order with nothing in between.
+- **Movement clock** (6a-2): C feeds the stuck check machine uptime as a float; 100 % of 10,100 recorded decisions
+  replay with C's clock, 96.5 % with simulation time, and the difference is float rounding of the uptime. The Rust
+  engine keeps simulation time.
+- **Same-bounds consistency** (6a-3): `studio_bounds` ported; equal bit for bit to the unmodified client's answers
+  for 52 models (260 answers in the S3 captures).
+- **Plan additions:** the playtesting and live diagnostics milestone (PT) in `BUILD-PLAN.md`.
+- **S4-CF** (decision D22) lives on branch `exp/s4-cf` (`e1d8f28`), waiting for your approval before anything touches
+  Cloudflare; see that branch's `docs/cloudflare-feasibility.md`. Its synthetic-game spawn fix is not on this branch yet.
+- **Checks:** 390 tests pass; three targets equal; `cmd_replay` equal; Clippy, wasm-check, Miri (new tests), hygiene
+  clean. The browser join was not rerun (its memory guard refused: 5.4 GB free of 8 GB needed). Committed, not pushed.
+- **Next action: review of 6a**, then 6b (the adapter's foundation, M1).
+
+Session 21, S4 task 5c parts 8-14 (you accepted parts 1-7, approved the scheduler correction and the stale-parent
+deviation, kept the RNG and move-type limitations open, and asked for the sign-on, snapshots and a browser join
+without ReGameDLL; details in `docs/s4-results.md` 5c-8 to 5c-14):
+- **Sign-on payload** (`cvar.rs`, `info.rs`, `msg.rs`, `signon.rs`, `consistency.rs`): delta descriptions, movevars,
+  user messages, light styles, resource list with generic files and consistency, baselines, voice init, view.
+  `signon_compare` against the C captures with a mimic game: 17 differences at first, **0** on both now. `ClientConnect`
+  moved to `new`, as in C.
+- **Snapshots** (`snapshot.rs`, `wire.rs`): a 64-frame ring per client, delta against the acknowledged frame or a full
+  frame when it is out of date, client data and `fixangle`, packet entities through S3's writers, reliable data
+  drained in write order, rate limiting and `cl_updaterate`. Authoritative state stays in records; native network
+  values are full precision; only `csrs-delta` quantizes.
+- **Hosts outside the core**: `csrs-ws` (RFC 6455, SHA-1, base64, no outside crates), `csrs-host` (`csrs-server`,
+  directory files with **game-data root and `materials.txt` validation**, also in `pm_adapter_replay`), `csrs-probe`
+  (a headless client from S3's client code).
+- **Browser**: the unmodified client joins the synthetic game on `de_dust2`, plays at 9.5 s, gets 518 delta frames
+  that decode strictly, and walks about 2,100 units by console commands (`e2e/s4/browser.sh`, demo8).
+- **Found on the way**:
+  - the synthetic game lacked light styles, `fixangle` and most of the movement sounds (fixed);
+  - key holds are unreliable in headless Chromium (the walk uses console commands);
+  - **a movement-trace bug from task 4 part 2**: box-only physents were skipped by `PM_PlayerTrace`, contrary to
+    `pm_trace.c:396-401`, so the player stuck in the synthetic crate. Fixed, with a regression test (`dust2_walk`)
+    that fails without the fix. The 4e item 18 claim is withdrawn. `world_parity` (483,034) and the movement corpus
+    (21,346; 21,337 chained) are unchanged.
+- **Checks**: workspace 373 passed, 1 ignored; i686 225 passed (touched crates); wasm32 builds (14 crates);
+  synth-run equal on three targets; Clippy clean (host, i686, fuzz, experiment); fuzz `net_server` 28,500 runs in 682 s, clean;
+  hygiene clean (the rule now allows the RFC 5737 documentation addresses). A flaky S3 proxy test was fixed.
+- **Waiting on you:** review of 5c, then task 6 (ReGameDLL through `csrs-gamedll`). Open items are in 5c-14.
+- **Machine state:** `private/s4/net/` (browser runs, captures), `private/s4/fuzz-net-server-final.log`; the WSL VM
+  restarted once during an uncapped four-fork fuzz run. Heavy jobs now run one at a time with a memory cap
+  (`FUZZ_MEM`). No containers left running.
+
+Session 20, S4 task 5c (you accepted 5b, approved `csrs-pmove-world` and the split of native engine code from the C
+ABI, accepted the Miri fixes and asked to keep the failing case as a regression test, and asked for the engine core):
+- **Part 1, PVS/PAS, oracle first** (`docs/s4-results.md`, 5c-1): a new spy mode (`VISRANDOM`, format `CSRSVQ01`)
+  records the engine's fat sets, entity leaf states, `CheckVisibility` answers and probe links; `csrs_world::vis`
+  ports them; `vis_parity` is **0 differences on five maps** (49,792 fat sets, 1,026 entities, 22,442 visibility
+  tests, 1,355 of them through the headnode, 3,000 probe links, 333 past 48 leafs, 500 FOLLOW).
+- Engine: `Slot::leafs` (kept across frees and map changes, as C does), PAS built for more than one client slot,
+  `Context::fat_set` and `Context::check_visibility`, leaf state in the state hash.
+- Legacy defect found: `pfnSetFatPVS(NULL)` crashes the engine (`Mod_FatPVS` calls `Mod_PointInLeaf` first).
+- Three targets: `experiments/world-wasm` now also builds for i686; with visibility added, x86_64, i686 and wasm32
+  agree on all 150 maps.
+- Miri: the 5a aliasing case is kept (`tests/miri_regression.rs`); `experiments/miri/run.sh` requires the UB report.
+- Mixed native/C storage written down as an explicit task 6 and S5 requirement (`docs/game-interface.md` 18.2).
+- **Part 2, time and the server frame** (5c-2): `Host_FilterTime` and the dedicated `Host_Autosleep` ported as a
+  `HostTimer` the host feeds from its own clock. The call logs show 1/101 s frames (1,727 of 1,827 steps within 1.5 µs,
+  none early), so the timestep stays variable as in C, and the 5a plan's fixed 100 Hz tick is corrected.
+  `Engine::server_frame` runs the C frame order (`sv_fps` accumulator, `SV_CheckCmdTimes`, `SV_PrepWorldFrame`).
+  Wall clock, host time and simulation time are separate. The game's clock is rounded to float as in C.
+- **Part 3, client commands** (5c-3): `SV_ParseClientMove`, `SV_EstablishTimeBase` and `SV_RunCmd`'s gate and
+  halving are ported as pure functions plus `Engine::client_move`. The new oracle `cmd_replay` puts the S3
+  captures' client packets through them: **22,044 of 22,044 commands the C server ran are reproduced in order,
+  byte for byte**.
+- **RNG investigation** (5c-4): `rng_oracle --pm --where`. The single hidden draws are the movement code's own
+  draws (now placed, so all values reproduce), and the 17 at start fit salts plus qport. 11 draws per joining fake
+  player are still unexplained; six candidate sites are eliminated in the source. *(Resolved in 6a-1.)*
+- **Part 5, transport and connection slots** (5c-5): a datagram `Transport` trait and an in-memory backend; MD5
+  challenges over 16 salts drawn at map load; S3's admission and sign-on machines; a netchan per slot with its first
+  sequence drawn from the engine's generator; `clc_move` into `client_move`; `SV_CheckTimeouts`. A scripted client
+  made only of S3's client code connects, signs on (`new`, `sendres`, `spawn`, `begin`) and its moves run in order.
+  The S3 crates now forbid `unsafe` code, so the engine's whole dependency tree does.
+  Fuzz target `net_server`: 104,212 runs, clean.
+- **Part 6, the remaining move types** (5c-6): `FOLLOW`, `COMPOUND`, `STEP`, `PUSHSTEP` ported whole. FOLLOW against
+  the C engine: 5,270 of 5,270 logged weapon relinks at their player's origin, bit for bit (`follow_oracle`). The others
+  are tested against the C rules; no recording contains them (task 6 compares hostages). The synthetic game now uses
+  all three, and x86_64, i686 and wasm32 still agree on every tick. Found: a hull whose head is the last clip node
+  is empty to the engine.
+- **Part 7, toward continuous movement** (5c-7): `pm_adapter_replay --chain` keeps an edict per player that is never
+  restored after the first command; Rust's result goes through the engine's `SV_FinishPMove` and `SV_SetupPMove`
+  rules (now public as `pmove::finish_to_record`/`setup_from_record`). The strict corpus: 21,337 of 21,337 chained
+  commands exact. Human sessions: only 5.7 % and 2.1 % of commands need an edit from outside movement (deaths,
+  recoil, knockback, respawns, weapon speed, spectating).
+- **Next:** the sign-on payload and per-frame snapshot (the browser client cannot join yet); the engine running the
+  chained commands itself with game edits as events (needs task 6's game).
+
+Session 19, S4 task 5b (you accepted 5a, approved G1-G8, approved Miri and a pinned nightly in a container, and asked
+for the first native slice with seven added requirements):
+- **New crates** (all `#![forbid(unsafe_code)]`): `csrs-game` (handles, `Record`/`EntityStore`, the native record,
+  `Context`, `Game`, `XashRng`), a minimal `csrs-engine` (slots, load path, activation, physics for
+  `NONE`/`NOCLIP`/`TOSS` family/`PUSH`, player commands, call log, state hash), `csrs-pmove-world` (G5 as its own
+  crate, so `csrs-engine` never depends on `csrs-abi`), `csrs-game-synth` (the test game).
+  `csrs-world` now reads entity fields through an `Entities` view.
+- **The seven requirements** are answered in `docs/game-interface.md` section 17: F1 (field writes, abs box, area
+  link, cache), timing of hook data, notifications and `globals->time`, stale handles across reuse and map changes,
+  the C boundary (Miri), S5 coexistence (second store), the acyclic layering, deterministic RNG and lifecycle.
+- **Checks against C:** `world_parity` 483,034 equal / 0 deferred; movement corpus through the adapter 21,346/21,346
+  exact; ReGameDLL's map-load decisions replayed, slot/serial and creates equal on both logged maps; `XashRng`
+  reproduces all 11,061 and 8,044 logged draws once seeded from the capture's clock.
+- **Three targets:** the `de_nuke` scenario gives equal per-tick hashes on x86_64, i686 and wasm32 (3,001 ticks).
+- **Miri** (nightly-2026-12-08, container `csrs-miri`): the spike plus 4 boundary tests pass in three modes. Miri found
+  undefined behaviour in the 5a adapter's store pointer, now fixed; the lesson is a rule for `csrs-gamedll`.
+- **Checks:** workspace 320 tests pass; Clippy clean (host, i686, fuzz, experiments); fuzz `world_query` 120 s clean;
+  hygiene clean. Committed, not pushed.
+- **Next action: 5c** (engine core for M1 and M2: scheduler, transport, client slots, the remaining move types,
+  PVS/PAS oracle first), after your review of 5b.
+- **Machine state:** new images `csrs-miri`; `experiments/synth-run/{target,out}` and the spike's `target/miri`
+  (gitignored); no containers left running.
+
+Session 18, S4 task 5a (you accepted task 4 with the warm-cache limitation, kept the shield case open, and asked for
+the native game interface as a design document, then a stop for review):
+- **`docs/game-interface.md`**, the native game interface derived from measurement:
+  - inputs: census plus call logs (77 of 159 engine slots ever called), a nesting analysis (only `SetAbsBox` and
+    `OnFreeEntPrivateData` are re-entered, and neither calls the engine), the entity lifecycle, frame order and
+    globals from the engine source;
+  - ownership table; `EntityId { index, serial }` and stale handles;
+  - no re-entry into a native game (hook data and notifications); typed services and events;
+  - the `csrs-gamedll` translation table; the `csrs-game-synth` plan; the changes to existing crates;
+  - refined steps 5b, 5c and 6, with the `csrs_pmove::World` adapter (in `csrs-engine`, 5b) and PVS/PAS (in
+    `csrs-world`, oracle first, 5c) placed.
+- **Spike** `experiments/game-interface-spike` (throwaway, std only): one generic engine core drives a native game and a
+  C-style game (raw pointers, `extern "C"` re-entry) to the same state and call structure. 6/6 tests on x86_64 and
+  i686, Clippy clean, builds for wasm32.
+- **Fuzz:** the full 600 s `world_query` run on the final task 4 code: 2,824,274 inputs, clean
+  (`private/s4/world/fuzz-world_query-final600.txt`).
+- **Waiting on you:** review of `docs/game-interface.md`, above all decisions G1-G8 (section 15). G5 moves the
+  `csrs_pmove::World` adapter from `csrs-world` to `csrs-engine` in the crate table; G8 would need the network to add
+  Miri to a container toolchain.
+- **Next action after review: 5b** (`csrs-game` and `csrs-game-synth`, first slice; `csrs-world` reads entity fields
+  through a view; the `World` adapter checked with `pm-replay`).
+- **Machine state:** the spike's `target/` (gitignored); fuzz log added in `private/s4/world/`; no containers left running.
+
+Session 17, S4 task 4 part 2 (studio hitboxes; task 4 is done):
+- **Bones from the game through a trait** (`csrs_world::studio::Bones`): ReGameDLL's bone setup reads private player
+  state, so it stays game logic. `csrs-world` ports `Mod_HullForStudio` with the engine's planes, hitgroups and cache as
+  one shared state, `SV_HullForStudioModel` (client blend, `sv_clienttrace`), the client sphere test and the hitbox loops
+  of the server and movement traces. `.mdl` subset parser with every table checked.
+- **Oracle:** the spy wraps ReGameDLL's `SV_StudioSetupBones` (`ffi_blend.rs`) and records every bone setup during the
+  random queries (`STUDIO_BONES`, `wqr.rs`). New recordings `wq-{dust2,nuke,oilrig,aztec,airstrip}-s1-bones`; older
+  folders kept.
+- **Strict parity, five maps, session replay** (`world_parity --session`): 483,034 queries, **0 differences, 0 deferred**
+  (the 9,740 deferred in part 1 included); 1,789 studio hits, 960 with a hitgroup. The engine's bone calls match ours in
+  order; one extra call of ours on `de_airstrip` comes from the engine's cache being warm before the session.
+- **Found:**
+  - the shield rule drops the last of CS's 21 player hitboxes for every player without a shield (20 hulls), measured;
+  - the sphere test is skipped for slide boxes, and its "radius squared" is a sum of maxima;
+  - ~~a part 1 bug the oracle could not see (a physent without any model must be skipped by `PM_PlayerTrace`), fixed~~
+    (withdrawn in session 21: a misreading; C traces it as a box, see `s4-results.md` 5c-12);
+  - four more engine defects (4f, 5-8).
+- **Checks:** 37 crate tests (11 new on a synthetic studio model, 4 new unit tests); fuzz target extended (studio models, bones, clients,
+  movement queries); native and wasm32 equal on all 150 maps with studio entities (21,453 hitgroup answers); workspace
+  301 passed, 1 ignored; Clippy clean (host, i686, fuzz); hygiene clean.
+- **Next action: task 5, the engine core** (5a first: `docs/game-interface.md`, the native game interface from
+  measurement). It also takes the `csrs_pmove::World` adapter to `csrs-world`, and PVS/PAS.
+- **Machine state:** the five `-bones` recordings with `world-parity.md`; `private/s4/world/` (fuzz logs);
+  `fuzz/corpus/world_query` (gitignored); the spy rebuilt with `ffi_blend.rs`; no containers left running.
+
+Session 16, S4 task 4 part 1 (you accepted task 3 and asked for `csrs-world` in Rust, oracle first, studio hitboxes last):
+- **`crates/csrs-world`** (no `unsafe`, no I/O, no C types): hull walks, box hulls, movement callbacks, surface walk, entity
+  transforms, the area tree, `SV_Move` and the five `pfn*` world queries. Results in `docs/s4-results.md`, task 4.
+- **Strict parity, five maps:** 473,289 movement and game-library queries, **0 differences** (floats and whole trace records
+  by bits); the area tree equal node by node and list by list. 9,740 queries deferred, all studio hitbox traces.
+- **Oracle extended:** the `de_aztec` run showed that link order decides ties, so `sv-random.bin` now carries the engine's
+  area links (`AREA_LINKS`, `wqr.rs`). New recordings `wq-{dust2,nuke,oilrig,aztec,airstrip}-s1-area`; the `-s1` folders
+  are kept. `de_airstrip` was added for its rotating brush entity (89 rotated hits, all equal).
+- **Found:**
+  - a NaN in a move hangs the engine's backup loop forever (fuzz finding); `csrs-world` refuses it;
+  - four Half-Life maps share clip nodes between paths, so walks get a measured visit budget rather than "one visit per
+    node". The deepest real path is 199 nodes, against a cap of 1,024;
+  - nine odd-but-required behaviours, now tested (`s4-results.md` 4e), and the engine defects listed apart (4f).
+- **Checks:** 22 crate tests (14 on a synthetic map); fuzz target `world_query` (one finding, the NaN hang, fixed; then 3.85 M inputs in 600 s, clean); native and wasm32 answers
+  equal on all 150 maps (`experiments/world-wasm`, 3,000,000 answers); workspace 286 passed, 1 ignored; Clippy clean
+  (host, i686, fuzz); hygiene clean.
+- **Next action: task 4 part 2, studio hitboxes.** ReGameDLL's bone setup reads private player state, so bones come from
+  the game through a trait; `csrs-world` keeps `Mod_HullForStudio`, its cache and the hitbox loops. The oracle records the
+  game's bone matrices per call (spy wrapper of `Server_GetBlendingInterface`). The engine's `studio.h` has an extended
+  sequence layout: measure it before parsing `.mdl`.
+- **Machine state:** the five `-area` recordings with `world-parity.md`; `private/s4/world/` (fuzz log);
+  `fuzz/corpus/world_query` and one timeout artifact (gitignored); the spy rebuilt; no containers left running.
+
+Session 15, D21 and S4 task 3 (you accepted 2b and 2d, approved a native Rust game interface during S4 with ReGameDLL
+kept behind an isolated C ABI adapter, and asked for task 3 with oracle-first parity):
+- **D21 written into `BUILD-PLAN.md`:**
+  - new crates `csrs-text`, `csrs-game` (native traits, no `unsafe`) and `csrs-game-synth` (a small synthetic game,
+    native and wasm32);
+  - `csrs-gamedll` becomes the compatibility adapter on top of `csrs-game`, and `csrs-engine` sees games only through
+    `csrs-game`;
+  - task 3 refined into 3a-3d and task 5 into 5a-5c (design from measurement, synthetic game, engine core);
+  - two exit criteria and one riskiest assumption added (one interface for a C-memory game and a typed native game).
+- **Task 3a, the oracle:** spy mode `BSPDUMP=1` dumps every brush model the SSE2 engine loaded (`models.bin`, format
+  `CSRSMD01`), reached through the engine's physics interface. The layouts were measured by `experiments/model-layout`.
+  Recorded on `de_dust2`, `de_nuke`, `as_oilrig` and `de_aztec`, 0 anomalies each.
+- **Task 3b, `csrs-text`:** the engine's tokenizer and number parsers, shared by `csrs-signon` and `csrs-bsp`. 0
+  differences against the engine's `crtlib.c` on 935,670 texts (25.2 M tokens). S3 still verifies.
+- **Task 3c, `csrs-bsp`:** the load-time derivation of `mod_bmodel.c`, quirks kept, refusals where the engine would read
+  or write out of bounds, and an id promise (`Bsp::check_ids`). No `unsafe`, no I/O.
+- **Task 3d, strict parity:**
+  - **0 differences** against the engine's dump on the four maps (653,069 comparisons, floats by bits);
+  - the 2d facts reproduced through `csrs-bsp`;
+  - all 150 maps read with no panic, ids checked;
+  - `goldsrc-rs` agrees on all 150;
+  - built for `wasm32-unknown-unknown`, and in wasm under Node the result equals the native one on all 150 maps;
+  - fuzz target `bsp_load`: three findings, all fixed, then 22.1 M inputs in 600 s with no crash; the corpus
+    replays clean on the final code.
+- **Bugs found by the checks:**
+  - my own crouch-hull constant (18 instead of ReGameDLL's 32), found by the parity run;
+  - three fuzz findings (one over-strict check, two missing refusals, one of them a panic);
+  - three spots of overflow-prone arithmetic, found in review;
+  - a latent bug in the dump reader (an empty file was accepted), found by its own test.
+- **Checks:** workspace 264 passed, 1 ignored; Clippy clean (host, i686, fuzz); hygiene clean. Commits on `stage/s4`:
+  `0a40883` (D21), `de183f5` (task 3). Nothing pushed.
+- **Next action: task 4, `csrs-world`**: plain traces against `sse2full-cov-*` and the 2c random queries, bit for bit, on
+  top of `csrs-bsp`; then entities, then studio hitboxes.
+- **Machine state:**
+  - `e2e/s05/out/mdump-*` (four dumps with `bsp-parity.md`; `mdump-dust2-try1` superseded, kept);
+  - `map-facts-3d.md` beside the 2d reports;
+  - `private/s4/text-parity/` (corpus and answers);
+  - `private/s4/bsp/` (sweep and fuzz logs);
+  - `fuzz/corpus/bsp_load` (gitignored);
+  - the spy rebuilt; no containers left running.
+
+Session 14, S4 tasks 2b and 2d (you approved 2b with the proposed scope, then 2d; instrumentation limited to what M1
+and M2 need, studio hitboxes left to task 4):
+- **Task 2b done: the engine-call log.** Format `csrs-calllog` 1, `docs/calllog-format.md`; results in
+  `docs/s4-results.md`.
+  - `csrs-spy` writes every call across the engine/game boundary in order, with nesting, frame lines, typed
+    arguments, results, output parameters and the state changed. Entities, strings and files are written as stable
+    references (`index.serial:classname`, text, name with SHA-256), never pointers.
+  - Every one of the 159 engine slots has a class: 82 typed, 7 index conversions counted only, 8 message writes in
+    the `MessageEnd` line, 1 summarized, 61 untyped (name only). All 55 game functions are typed.
+  - Recorded on the SSE2 engine with the original ReGameDLL, in two short fake-player scenarios: `de_dust2` (walk,
+    jump, duck, drop and pick up a weapon) twice, and `as_oilrig` (the elevator). **The log and the census agree on
+    every slot in all three runs**, the nesting is valid, and the two `de_dust2` map loads are identical once
+    time, random numbers and seeds are masked.
+  - **Confirmed by fake players:** map load and entity spawn order, precache and user-message order, player commands,
+    the weapon drop, a moving brush entity, session end.
+  - **Not exercised:** 10 engine slots the browser sessions use (`ModelIndex`, `TraceTexture`, `PlaybackEvent`,
+    the PVS and per-client functions, ...). The engine skips the per-client path for fake clients. Those are typed
+    and wait for M2 and M3: fake players do not replace browser tests.
+  - **Found on the way** (verified in source and by measurement):
+    - hibernation ignores bots, so fake-player-only sessions ran at about 20 Hz until `+sv_hibernate_when_empty 0`
+      (new `SERVER_ARGS=` in `scenario.sh`);
+    - the engine's random generator is seeded from the clock;
+    - fake clients lose 0.5 s of commands once, because their `connecttime` is set late;
+    - entity classes are found through `dlsym`.
+- **Task 2d done: BSP facts.** `crates/csrs-spy/examples/map_facts.rs` checks the map file against oracles that
+  already existed:
+  - the S3 map CRC code;
+  - the call log's key/values and hull bounds;
+  - the S3 captures' resource lists and `svc_serverdata`, through a new `--resources` option of `csrs-msg`'s
+    verifier;
+  - A0's WAD usage.
+
+  **All checks pass** on `de_dust2` and `as_oilrig`:
+  - map CRC equal to the engine's and to every `svc_serverdata`;
+  - 101 of 101 entities equal to the file after the engine's documented rewrites (`wad` dropped, `classname` first,
+    `angle` to `angles`);
+  - inline model bounds widened by exactly one unit;
+  - model 1 is the map and `*n` is at n + 1;
+  - every resource-list entry at the call log's index or explained (the map, its inline models, the 2 WADs it uses);
+  - hull sizes equal to `svc_serverdata`.
+- **Checks:** workspace 232 passed, 1 ignored; Clippy clean (host, i686, fuzz); hygiene clean. Commit on
+  `stage/s4`: `8b95aff`. Nothing pushed.
+- **Next action: task 3, `csrs-bsp`** (evaluate `goldsrc-rs` against our reader; synthetic BSPs in tests; real
+  maps checked privately against 2d's six facts).
+- **Machine state:**
+  - `e2e/s05/out/calllog-*` (final set `-v3`, about 37 MB; earlier development runs kept);
+  - `private/s3/cap1/resources.tsv` and `cap2/resources.tsv`;
+  - the spy rebuilt;
+  - no containers running.
+
+Session 14, S4 start (D20: proceed to S4 with the rules in `BUILD-PLAN.md`, stage S4):
+- **`stage/s4`** branches from `main` at `13ef58e`.
+- **`BUILD-PLAN.md`, stage S4, refined:** the D20 rules; four crates (`csrs-bsp`, `csrs-world`, `csrs-engine` with no
+  `unsafe`, and `csrs-gamedll`, the only FFI crate); oracles before code (task 2: SSE2 world queries already
+  recorded, an engine-call log, random queries through the SSE2 engine, BSP facts); milestones M1-M4 against the
+  unmodified client; two exit criteria added (bit-for-bit world queries, `unsafe` confined); riskiest assumptions.
+- **Task 1 done (licensing and provenance)**, `docs/licensing.md` section 5:
+  - all 43 engine files S4 follows are GPL-3.0-or-later; `zone.c` and `filesystem_engine.c` also name id Software,
+    DarkPlaces and Mathieu Olivier;
+  - `studio.h` and `r_studioint.h` carry Valve's 1996-2002 notice and come under NOTICE's SDK paragraph once
+    mirrored;
+  - ReGameDLL is hosted unmodified and not distributed, so its `git blame` review stays with S5;
+  - **gap fixed:** NOTICE now names the S3 protocol crates (and the coming S4 crates) as derived from Xash3D's
+    GPL-3.0-or-later code.
+- **Task 2a done (inventory of the existing SSE2 collision oracle)**, `docs/s4-results.md`:
+  - `crates/csrs-spy/examples/wq_inventory.rs` counted the world queries in `sse2full-cov-*`: about 67,000 player
+    traces, 21,000 position tests and 49,000 point-contents queries over four maps;
+  - gaps found: none of the game library's own `SV_Move` traces (`pfnTraceLine` etc.); no large hull or studio
+    hitboxes; only 522 point-hull traces;
+  - correction made on the way: pmove's `usehull` is not the clip-hull number (`pm_trace.c:148-158`).
+- **Task 2c done (random queries through the SSE2 engine)**, `docs/s4-results.md`:
+  - new spy mode `WQRANDOM=<n>[,<seed>]`: at the end of a fake-player scenario, the running engine answers generated
+    questions;
+  - `sv-random.bin` (new format `CSRSWQ01`, `wqr.rs`) holds the game library's engine functions with an entity
+    snapshot; `pmove-random.bin` holds the pmove callbacks, as a v2 stream with synthetic calls (entry 2);
+  - four maps (`de_dust2`, `de_nuke`, `as_oilrig`, `de_aztec`), seed 1: about 169,000 engine-API and 80,000 pmove
+    queries. Every hull, near-surface cases, players, doors, walls, breakables and water are covered;
+  - reproducible: a second `de_dust2` process gave identical questions and answers;
+  - found on the way: the world edict's `mins`/`maxs` are zero (`sv_game.c:5131-5135`), so the bounds come from
+    `PM_GetModelBounds`;
+  - limit: pmove queries see only the physents near the players, so pmove's water answers stay with the
+    `sse2full-cov-*` recordings.
+- **Checks:** workspace 228 passed, 1 ignored; Clippy clean (host, i686, fuzz); hygiene clean. Commits on
+  `stage/s4`: `2c3c88f` (plan, task 1), `7cf5665` (2a), `70ceb3f` (2c). Nothing pushed.
+- **Next action: task 2b (the engine-call log), then 2d (BSP facts).**
+  - 2b, proposal: typed logging hooks in `csrs-spy` for the census functions whose arguments and results matter to
+    M1 and M2 (precache, model and entity lifecycle, strings, cvars, traces, sounds, light styles, entity
+    searches), plus the order of the engine's `DLL_FUNCTIONS` calls per frame. The 285,000 cheap index
+    conversions are counted only. Recorded on the SSE2 engine with the original ReGameDLL, in a short
+    fake-player scenario.
+  - 2d: map CRC (done in `experiments/bsp-map-crc`), entity key/values in order (from 2b), model indices and
+    submodel bounds (S3 captures).
+- **Machine state:**
+  - `e2e/s05/out/wq-{dust2,nuke,oilrig,aztec}-s1` and `wq-dust2-s1-repeat`, about 21 MB of oracle files plus logs,
+    gitignored;
+  - the spy rebuilt in `target/i686-unknown-linux-gnu/release`;
+  - no containers running.
 
 Session 14, S3 closure (you accepted S3 with its four documented limitations and approved the merge, D20):
 - `docs/s3-results.md`: status closed; the `svc_packetentities` criterion is now described as **partially

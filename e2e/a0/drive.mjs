@@ -2,11 +2,15 @@
 // One visit in headless Chromium with a persistent profile (IndexedDB and HTTP cache
 // survive between visits). Env: VISIT (name), PROFILE (dir), QUERY (page query string),
 // ACTIONS (space-separated: wait:<s> key:<Key> hold:<Key>[+<Key>..]:<s> mouse:<s> (hold the left button)
+// move:<x0>,<y0>,<x1>,<y1>,<steps> (move the mouse across the 800x600 canvas in steps, 0.1 s apart),
 // cmd:<console command> (only works while the console is open) con:<console command> (opens the
 // in-game menu and the console, submits, closes both) mark:<text>; "_" in commands becomes a space unless the command contains "%", then it is URI-decoded),
 // shot:<name> (screenshot to /out/<name>.png), pred:<label> (prediction report so far, PREDICTION=1), mem:<label> (wasm memory sizes; PREDICTION=1 captures them),
 // STAY (seconds to stay after the actions), DEADLINE (hard stop in seconds), FIND (comma-separated file names to look for in the
 // browser's filesystem at the end, e.g. files the engine downloaded itself).
+// METRICS=1 (S4 6c part 5): every 5 s a "metrics" line: wasm memory sizes, the JS heap, Chromium's performance
+// counters, rendered frames per second (requestAnimationFrame), the longest event-loop lag and long tasks; and
+// "page-crash", "page-close" and "browser-disconnected" lines when they happen.
 // Asset bytes are counted in the browser (responses under the page's assets= URL), so runs
 // against R2 are measured the same way as runs against the local asset server.
 // Writes one JSON object per line to stdout.
@@ -16,21 +20,72 @@ import { serve } from "/harness/serve.mjs";
 const out = obj => console.log(JSON.stringify({ visit: process.env.VISIT, ...obj }));
 let zipBytes = 0;
 const server = await serve(8080, size => { zipBytes += size; out({ kind: "valve-zip-served", bytes: size }); });
+// VIEWPORT (WxH, default 800x600), CHROME_ARGS (extra Chromium flags, space-separated) and IGNORE_DEFAULT_ARGS (Playwright's
+// default flags to leave out, space-separated): S4 6c part 5's memory tests.
+const ignore = (process.env.IGNORE_DEFAULT_ARGS ?? "").split(" ").filter(Boolean);
+const [vw, vh] = (process.env.VIEWPORT || "800x600").split("x").map(Number);
 const context = await chromium.launchPersistentContext(process.env.PROFILE, {
-  viewport: { width: 800, height: 600 },
-  args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", ...(process.env.CHROME_LOG === "1" ? ["--enable-logging=stderr", "--v=0"] : [])],
+  viewport: { width: vw, height: vh },
+  ...(ignore.length ? { ignoreDefaultArgs: ignore } : {}),
+  args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", ...(process.env.CHROME_LOG === "1" ? ["--enable-logging=stderr", "--v=0"] : []),
+    ...(process.env.CHROME_ARGS ?? "").split(" ").filter(Boolean)],
 });
 const page = context.pages()[0] ?? await context.newPage();
 // PREDICTION=1: keep a handle on the wasm memory. This client build does not export HEAPU8 (reading it
 // aborts the engine), so the instance's exported memory is captured as the page instantiates it; the
 // client itself is not changed.
-if (process.env.PREDICTION === "1") await page.addInitScript(() => {
+if (process.env.PREDICTION === "1" || process.env.METRICS === "1") await page.addInitScript(() => {
   const mems = globalThis.__csrsMemories = [];
   const keep = r => { const inst = r?.instance ?? r; for (const v of Object.values(inst?.exports ?? {})) if (v instanceof WebAssembly.Memory) mems.push(v); return r; };
   const inst = WebAssembly.instantiate, stream = WebAssembly.instantiateStreaming;
   WebAssembly.instantiate = function (...a) { return inst.apply(this, a).then(keep); };
   if (stream) WebAssembly.instantiateStreaming = function (...a) { return stream.apply(this, a).then(keep); };
 });
+// METRICS=1 or CONSOLE_MUTE=1 (S4 6c part 5): wrap the page's console methods before its scripts run, so the calls
+// and characters are counted (in the metrics lines); with CONSOLE_MUTE=1 they do nothing once the page is playable,
+// and no console message reaches the DevTools protocol. Wrapping, not replacing later, also catches the client's own
+// saved references to console.log.
+if (process.env.METRICS === "1" || process.env.CONSOLE_MUTE === "1") await page.addInitScript(() => {
+  const c = globalThis.__csrsConsole = { calls: 0, chars: 0, muted: 0, mute: false };
+  for (const k of ["log", "info", "warn", "error", "debug", "trace"]) {
+    const orig = console[k];
+    console[k] = function (...a) {
+      c.calls++; for (const x of a) c.chars += typeof x === "string" ? x.length : 16;
+      if (c.mute) { c.muted++; return; }
+      return orig.apply(this, a);
+    };
+  }
+});
+if (process.env.METRICS === "1") {
+  // Its own clock: `started` is set after the page loads.
+  const metricsStart = Date.now();
+  await page.addInitScript(() => {
+    const m = globalThis.__csrsMetrics = { frames: 0, lagMax: 0, longTasks: 0, longTaskMs: 0 };
+    const f = () => { m.frames++; requestAnimationFrame(f); }; requestAnimationFrame(f);
+    let last = performance.now();
+    setInterval(() => { const n = performance.now(); m.lagMax = Math.max(m.lagMax, n - last - 100); last = n; }, 100);
+    try { new PerformanceObserver(l => { for (const e of l.getEntries()) { m.longTasks++; m.longTaskMs += e.duration; } }).observe({ entryTypes: ["longtask"] }); } catch { }
+  });
+  page.on("crash", () => out({ kind: "page-crash", at: +((Date.now() - metricsStart) / 1000).toFixed(1) }));
+  page.on("close", () => out({ kind: "page-close", at: +((Date.now() - metricsStart) / 1000).toFixed(1) }));
+  context.on("close", () => out({ kind: "browser-disconnected", at: +((Date.now() - metricsStart) / 1000).toFixed(1) }));
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("Performance.enable").catch(() => { });
+  let prev = null;
+  setInterval(async () => {
+    const at = (Date.now() - metricsStart) / 1000;
+    const timeout = new Promise(r => setTimeout(() => r({ timeout: true }), 4000));
+    const page_ = page.evaluate(() => {
+      const m = globalThis.__csrsMetrics ?? {}; const r = { ...m, console: { ...(globalThis.__csrsConsole ?? {}) }, wasm: (globalThis.__csrsMemories ?? []).map(x => x.buffer.byteLength), jsHeap: performance.memory?.usedJSHeapSize };
+      m.lagMax = 0; return r;
+    }).catch(e => ({ error: String(e) }));
+    const perf = cdp.send("Performance.getMetrics").then(r => Object.fromEntries(r.metrics.filter(x => ["JSHeapUsedSize", "JSHeapTotalSize", "Nodes", "TaskDuration", "ScriptDuration", "LayoutCount"].includes(x.name)).map(x => [x.name, x.value]))).catch(e => ({ error: String(e) }));
+    const [p, c] = await Promise.all([Promise.race([page_, timeout]), Promise.race([perf, timeout])]);
+    const fps = prev && p.frames !== undefined ? +((p.frames - prev.frames) / (at - prev.at)).toFixed(1) : null;
+    if (p.frames !== undefined) prev = { frames: p.frames, at };
+    out({ kind: "metrics", at: +at.toFixed(1), fps, page: p, cdp: c });
+  }, 5000).unref();
+}
 let playable = false, failed = false, playableCount = 0;
 const assetBase = new URLSearchParams(process.env.QUERY ?? "").get("assets");
 // Per URL: the bytes that came over the network (0 for responses served from the browser cache,
@@ -160,6 +215,7 @@ async function predictionReport() {
 }
 if (playable) {
   await page.click("canvas").catch(() => undefined);
+  if (process.env.CONSOLE_MUTE === "1") out({ kind: "console-mute", ...(await page.evaluate(() => { const c = globalThis.__csrsConsole; c.mute = true; return { calls: c.calls, chars: c.chars }; }).catch(e => ({ error: String(e) }))) });
   if (process.env.PREDICTION === "1") await startPredictionRecorder().catch(e => out({ kind: "prediction-recorder-failed", error: String(e) }));
   for (const action of (process.env.ACTIONS ?? "").split(" ").filter(Boolean)) {
     out({ kind: "action", action, at: +((Date.now() - started) / 1000).toFixed(1) });
@@ -168,6 +224,21 @@ if (playable) {
     if (verb === "wait") await sleep(Number(arg));
     else if (verb === "key") { await page.keyboard.press(arg); await sleep(1); }
     else if (verb === "hold") { const [key, s] = arg.split(":"); const keys = key.split("+"); for (const k of keys) await page.keyboard.down(k); await sleep(Number(s)); for (const k of keys.reverse()) await page.keyboard.up(k); }
+    else if (verb === "move") {
+      const [x0, y0, x1, y1, steps] = arg.split(",").map(Number);
+      const box = await Promise.race([
+        page.evaluate(() => { const r = document.getElementById("canvas")?.getBoundingClientRect(); return r ? { x: r.x, y: r.y } : null; }),
+        sleep(5).then(() => "timeout"),
+      ]).catch(e => String(e));
+      if (!box || typeof box === "string") out({ kind: "move-failed", error: box ?? "no canvas" });
+      else {
+        for (let i = 0; i <= steps; i++) {
+          const ok = await Promise.race([page.mouse.move(box.x + x0 + (x1 - x0) * i / steps, box.y + y0 + (y1 - y0) * i / steps).then(() => true), sleep(5).then(() => false)]);
+          if (!ok) { out({ kind: "move-failed", error: `mouse.move timed out at step ${i}` }); break; }
+          await sleep(0.1);
+        }
+      }
+    }
     else if (verb === "mark") out({ kind: "mark", text: arg.replaceAll("_", " ") });
     else if (verb === "shot") await page.screenshot({ path: `/out/${arg}.png` }).catch(e => out({ kind: "shot-failed", error: String(e) }));
     else if (verb === "mem") out({ kind: "mem", label: arg, ...(await page.evaluate(() => ({ wasm: (globalThis.__csrsMemories ?? []).map(m => m.buffer.byteLength), jsHeap: performance.memory?.usedJSHeapSize })).catch(e => ({ error: String(e) }))) });
@@ -184,6 +255,10 @@ if (playable) {
       await cdp.detach().catch(() => undefined);
     }
     else if (verb === "pred") out({ kind: "prediction", label: arg, ...(await predictionReport()) });
+    else if (verb === "audio") out({ kind: "audio", label: arg, ...(await page.evaluate(() => {
+      const a = globalThis.__csrs.audio; if (!a) return { error: "page without audio=1" };
+      const blocks = a.blocks.splice(0); return { rate: a.rate, nodes: a.nodes, blocks };
+    }).catch(e => ({ error: String(e) }))) });
     else if (verb === "mouse") { await page.mouse.down(); await sleep(Number(arg)); await page.mouse.up(); }
     else if (verb === "cmd" || verb === "con") {
       // CSJS_ConsoleEdit does nothing while the console is closed (engine/client/console.c), so
@@ -228,6 +303,8 @@ if (find.length) {
 }
 const opened = await page.evaluate(() => [...globalThis.__csrs?.opened ?? []]).catch(() => []);
 if (opened.length) out({ kind: "opened", files: opened });
+const failedOpens = await page.evaluate(() => [...globalThis.__csrs?.failed ?? []]).catch(() => []);
+if (failedOpens.length) out({ kind: "failed-opens", files: failedOpens });
 out({ kind: "visit-end", ok: playable && !failed, playableCount, assetBytes: assetBase ? assetBytes() : undefined, zipBytes, seconds: +((Date.now() - started) / 1000).toFixed(1) });
 await context.close();
 server.close();

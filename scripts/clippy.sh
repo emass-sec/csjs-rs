@@ -21,9 +21,10 @@ if [ $# -gt 0 ]; then
 fi
 echo "== host target, workspace"
 run cargo clippy -q --workspace --all-targets -- -D warnings
-echo "== i686: csrs-abi, csrs-pmove, csrs-pmove-dll, csrs-game-thin, csrs-spy"
+echo "== i686: csrs-abi, csrs-pmove, csrs-pmove-dll, csrs-game-thin, csrs-spy, csrs-gamedll, csrs-fs-stdio, csrs-host"
+# csrs-host: csrs-server's `--game library` code is compiled for i686 only.
 run cargo clippy -q --target i686-unknown-linux-gnu -p csrs-abi -p csrs-pmove -p csrs-pmove-dll -p csrs-game-thin \
-  -p csrs-spy --all-targets -- -D warnings
+  -p csrs-spy -p csrs-gamedll -p csrs-fs-stdio -p csrs-host --all-targets -- -D warnings
 # The fuzz targets (fuzz/, a workspace of their own, S3 task 7): checked on stable too, since clippy does not
 # link; their dependencies come from `NET=1 scripts/fuzz.sh fetch`.
 if [ -d "$ROOT/target/.cargo-home-fuzz" ]; then

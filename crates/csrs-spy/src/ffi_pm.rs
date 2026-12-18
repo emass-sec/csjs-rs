@@ -12,6 +12,7 @@ use core::ffi::{c_char, c_int, c_void, CStr};
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
@@ -71,10 +72,29 @@ struct Stream {
 }
 
 static CALL: Mutex<Option<Call>> = Mutex::new(None);
+/// Sequence number of the last call recorded (`u32::MAX`: the last call was not recorded).
+static LAST_SEQ: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// The stream sequence number of the call that just returned, so the call log can point to it.
+pub fn last_seq() -> Option<u32> {
+    let s = LAST_SEQ.load(Ordering::Relaxed);
+    (s != u32::MAX).then_some(s)
+}
 static STREAM: Mutex<Option<Stream>> = Mutex::new(None);
 
 pub fn open(dir: &Path) -> Result<(), String> {
-    let path = dir.join("pmove-v2.bin");
+    open_named(dir, "pmove-v2.bin")
+}
+
+/// Ends the current stream (flushed and closed) and continues in a new file. Used at the end of a scenario
+/// for the synthetic query calls of wq-random mode (`ffi_wqrandom.rs`), so the live recording stays as it was.
+pub fn switch_stream(dir: &Path, name: &str) -> Result<(), String> {
+    flush();
+    open_named(dir, name)
+}
+
+fn open_named(dir: &Path, name: &str) -> Result<(), String> {
+    let path = dir.join(name);
     let file = OpenOptions::new().create(true).write(true).truncate(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut w = BufWriter::with_capacity(4 << 20, file);
     let mut head = pmq::MAGIC.to_vec();
@@ -240,6 +260,10 @@ fn leave(t: Option<(u32, u8, i32)>, f: Fn, args: Enc, result: Enc) {
         if let Some(c) = g.as_mut() {
             c.depth = c.depth.saturating_sub(1);
             c.queries += 1;
+            // Studio bone records the engine's answer caused (random-query sessions only; `ffi_blend`).
+            for b in crate::ffi_blend::take_pending() {
+                pmq::chunk(&mut c.buf, crate::wqr::kind::STUDIO_BONES, &b.encode());
+            }
             pmq::chunk(&mut c.buf, kind::QUERY, &q.encode());
         }
     }
@@ -661,6 +685,7 @@ unsafe fn entities(buf: &mut Vec<u8>, p: *const u8, list: u8, count_off: usize, 
 
 /// Records `call` (the real PM_Init or PM_Move) with all its callbacks. `entry`: 0 PM_Init, 1 PM_Move.
 pub unsafe fn record_call(p: *mut u8, entry: u8, server: i32, time: f32, call: impl FnOnce()) {
+    LAST_SEQ.store(u32::MAX, Ordering::Relaxed);
     if p.is_null() || !CUR.is_null() {
         return call(); // no struct, or a nested call (not expected): forward only
     }
@@ -674,6 +699,7 @@ pub unsafe fn record_call(p: *mut u8, entry: u8, server: i32, time: f32, call: i
         },
         Err(_) => return call(),
     };
+    LAST_SEQ.store(seq, Ordering::Relaxed);
     let mut buf = Vec::with_capacity(8192);
     let mut e = Enc::default();
     e.u32(seq).u8(entry).i32(server).f32(time).i32(rd_i32(p, pm::H_PLAYER_INDEX));

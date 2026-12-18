@@ -1,0 +1,59 @@
+# Client-side files that no map and no server resource list names (S4 M3, second playtest).
+# `csrs-assets base` adds them to sets.base with the A0.7 trace list. A line is a manifest
+# name or a pattern in which `*` stands for any run of characters other than `/`; a line that
+# matches no manifest file is an error (a stale rule). Paths cite the reference tree (~/code/csjs).
+# The A0.7 list came from one browser session that never opened the buy menu nor hovered a menu
+# item, so it missed these.
+
+# mainui buy menu and class menu images: gfx/vgui/<image>.tga
+# (game/cs16-client/3rdparty/mainui_cpp/menus/client/BuyMenu.cpp:429, JoinClass.cpp:163).
+cstrike/gfx/vgui/*.tga
+
+# mainui menu sounds: media/launch_*.wav, else sound/common/launch_*.wav
+# (game/cs16-client/3rdparty/mainui_cpp/BaseMenu.cpp:45-58, :1017-1028; no media/launch_* ships).
+valve/sound/common/launch_*.wav
+
+# Main menu animated banner (mainui_cpp/controls/AnimatedBanner.cpp:24-28, tried at menus/Main.cpp:319).
+valve/resource/logo*.tga
+
+# Sprite lists: hud.txt and sprites/<weapon>.txt for each WeaponList name
+# (game/cs16-client/cl_dll/ammo.cpp:103, hud.cpp:513-536), including weapon_shieldgun, sent
+# when a shield is bought (ReGameDLL dlls/player.cpp:3409). The client uses the 640 rows only
+# (hud.cpp:475), whose sprites the other sets hold.
+cstrike/sprites/*.txt
+
+# autobuy and rebuy (cl_dll/ammo.cpp:987, :1012).
+cstrike/autobuy.txt
+cstrike/rebuy.txt
+
+# Controls menu key lists (mainui_cpp/model/KbActListModel.h:56).
+cstrike/gfx/shell/*.lst
+valve/gfx/shell/*.lst
+
+# Sounds and sprites the client library plays or loads by name:
+# another player's shotgun reload (cl_dll/hud/radio.cpp:79-86, ReloadSound),
+cstrike/sound/weapons/generic_reload.wav
+cstrike/sound/weapons/generic_shot_reload.wav
+# muzzle flash type 3 (cl_dll/entity.cpp:255-273),
+valve/sprites/muzzleflash.spr
+# the kill sound's default path (cl_dll/death.cpp:64, cl_killsound),
+valve/sound/buttons/bell1.wav
+# weather, on a map whose server sends Rain or Snow (cl_dll/environment.cpp:73-77, :1259, :1479),
+cstrike/sprites/effects/rain.spr
+cstrike/sprites/effects/ripple.spr
+cstrike/sprites/effects/snowflake.spr
+valve/sprites/wsplash3.spr
+# vehicles (cl_dll/events/event_vehicle.cpp:34-39),
+cstrike/sound/plats/vehicle*.wav
+# the train HUD, drawn on a map with a train the player drives (cl_dll/train.cpp:47-49; the client's
+# resolution is always 640, hud.cpp:475).
+valve/sprites/640_train.spr
+
+# Radio voices (S4, third playtest). The game sends every radio call as SendAudio with an MRAD_ sentence
+# name (ReGameDLL dlls/player.cpp:468 for CBasePlayer::Radio, dlls/multiplay_gamerules.cpp:188 for the
+# round-end broadcast; the round start at :2787-2850); the client plays it as a sentence on the local
+# player (cl_dll/hud/radio.cpp:47-53, engine/client/dll_int/cl_game.c:3093-3098), whose words
+# cstrike/sound/sentences.txt maps to sound/radio/<name>.wav. Sentence words are in no server resource
+# list, and the A0.7 traces held only the round-start and round-draw ones. One directory only: the
+# bots' chatter under radio/bot/ needs bots.
+cstrike/sound/radio/*.wav

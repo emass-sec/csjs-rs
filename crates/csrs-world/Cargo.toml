@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-world"
+version = "0.1.0"
+description = "Stage S4: the Xash3D server's world queries (hull traces, point contents, box and brush-entity collision, the area tree) on csrs-bsp data, bit for bit"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+csrs-bsp = { path = "../csrs-bsp" }
+# sinf/cosf for brush-entity rotation (Matrix4x4_CreateFromEntity), the same bits as glibc 2.36.
+csrs-math = { path = "../csrs-math" }
+
+[dev-dependencies]
+csrs-bsp = { path = "../csrs-bsp", features = ["testkit"] }

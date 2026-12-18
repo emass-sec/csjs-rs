@@ -12,6 +12,7 @@ download only the files a map needs. Manifests hold **asset names, sizes and SHA
 | `plan-upload <game-data> <manifest> -o plan.tsv [-m manifest.json]` | A0.3 | done |
 | manifest format 1 (`schema/manifest-v1.schema.json`) | A0.4 | frozen |
 | `stage <game-data> <manifest> <out-dir>` | A0.5 | done (upload itself: `docs/a0-hosting.md`, your action) |
+| `base <manifest> <list>... [-o manifest.json]` | A0.7, S4 M3 | done: `sets.base` from lists of names and patterns (`*` within one directory; a pattern that matches nothing fails). `rules/client-base.txt`: the client-side files from the client's source, each with its source line |
 
 ## `scan`
 Walks `<game-data>/valve` and `<game-data>/cstrike` with the same rules as the CSJS packer (`scripts/prepare-assets.py`):

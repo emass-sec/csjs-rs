@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 csrs-msg = { path = "../csrs-msg" }
 csrs-netchan = { path = "../csrs-netchan" }
+csrs-text = { path = "../csrs-text" }
 
 [dev-dependencies]
 csrs-bitio = { path = "../csrs-bitio" }

@@ -99,6 +99,54 @@ pub fn apply(manifest: &mut Manifest, index: &Index, inputs: &BTreeMap<String, (
     Ok(summary)
 }
 
+/// Reads base lists into manifest names. A line is a name or a pattern in which `*` stands for
+/// any run of characters other than `/` (`cstrike/gfx/vgui/*.tga`); `#` starts a comment. A
+/// pattern that matches no manifest file is an error, as a name outside the manifest is in
+/// `apply_base`: a stale rule should fail the build, not shrink the set without a word. Each
+/// list is `(label, text)`; the label names the list in errors.
+pub fn base_names(manifest: &Manifest, lists: &[(String, String)]) -> Result<BTreeSet<String>, String> {
+    let mut names = BTreeSet::new();
+    for (label, text) in lists {
+        for (i, line) in text.lines().enumerate() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if !line.contains('*') {
+                names.insert(line.to_string());
+                continue;
+            }
+            let hits: Vec<&String> = manifest.files.keys().filter(|n| glob(line, n)).collect();
+            if hits.is_empty() {
+                return Err(format!("{label}:{}: {line} matches no manifest file", i + 1));
+            }
+            names.extend(hits.into_iter().cloned());
+        }
+    }
+    Ok(names)
+}
+
+/// `*` matches any run of characters other than `/`; everything else matches itself.
+pub(crate) fn glob(pattern: &str, name: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == name,
+        Some((head, tail)) => {
+            let Some(rest) = name.strip_prefix(head) else { return false };
+            // Try every split of `rest` that keeps the star's part free of `/`.
+            let mut end = 0;
+            loop {
+                if glob(tail, &rest[end..]) {
+                    return true;
+                }
+                match rest[end..].chars().next() {
+                    Some(c) if c != '/' => end += c.len_utf8(),
+                    _ => return false,
+                }
+            }
+        }
+    }
+}
+
 /// What `apply_base` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BaseSummary {

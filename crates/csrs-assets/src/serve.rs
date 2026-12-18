@@ -124,6 +124,10 @@ pub fn read_request(reader: &mut impl BufRead) -> io::Result<Option<Request>> {
 #[derive(Debug, Clone)]
 pub struct Config {
     pub root: PathBuf,
+    /// Another staged tree whose `a/` objects are served when `root` lacks one (`serve --objects`, S4 task 9): a
+    /// profile stage holds its own `m/` and only the objects the reference stage does not, and shares the rest.
+    /// Manifests (`m/`) come from `root` only.
+    pub objects: Option<PathBuf>,
     /// The `Access-Control-Allow-Origin` value: one origin, or `*`.
     pub allow_origin: String,
 }
@@ -178,6 +182,10 @@ pub fn respond(out: &mut impl Write, request: &Request, config: &Config) -> io::
     };
     let Some((key, kind)) = key(&request.path) else { return not_found(out) };
     let file = config.root.join(&key);
+    let file = match (&config.objects, kind) {
+        (Some(shared), Kind::Object) if !file.is_file() => shared.join(&key),
+        _ => file,
+    };
     let Ok(mut f) = File::open(&file) else { return not_found(out) };
     let Ok(meta) = f.metadata() else { return not_found(out) };
     if !meta.is_file() {

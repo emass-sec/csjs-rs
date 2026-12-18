@@ -29,6 +29,7 @@
 //! inserted in order, so the node a new position replaces is always the one 4096 positions back,
 //! whatever the buffer's alignment. Here the chains hold positions, with the same eviction.
 
+#![forbid(unsafe_code)]
 use std::collections::VecDeque;
 
 pub const MAGIC: &[u8; 4] = b"LZSS";

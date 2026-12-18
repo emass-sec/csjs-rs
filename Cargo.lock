@@ -70,8 +70,18 @@ name = "csrs-bitio"
 version = "0.1.0"
 
 [[package]]
+name = "csrs-bsp"
+version = "0.1.0"
+dependencies = [
+ "csrs-text",
+]
+
+[[package]]
 name = "csrs-capture"
 version = "0.1.0"
+dependencies = [
+ "csrs-ws",
+]
 
 [[package]]
 name = "csrs-delta"
@@ -82,11 +92,97 @@ dependencies = [
 ]
 
 [[package]]
+name = "csrs-engine"
+version = "0.1.0"
+dependencies = [
+ "csrs-bitio",
+ "csrs-bsp",
+ "csrs-delta",
+ "csrs-game",
+ "csrs-msg",
+ "csrs-netchan",
+ "csrs-signon",
+ "csrs-text",
+ "csrs-world",
+]
+
+[[package]]
+name = "csrs-fs-stdio"
+version = "0.1.0"
+
+[[package]]
+name = "csrs-game"
+version = "0.1.0"
+dependencies = [
+ "csrs-world",
+]
+
+[[package]]
+name = "csrs-game-synth"
+version = "0.1.0"
+dependencies = [
+ "csrs-bitio",
+ "csrs-bsp",
+ "csrs-delta",
+ "csrs-engine",
+ "csrs-game",
+ "csrs-math",
+ "csrs-msg",
+ "csrs-netchan",
+ "csrs-pmove",
+ "csrs-pmove-world",
+ "csrs-probe",
+ "csrs-signon",
+]
+
+[[package]]
 name = "csrs-game-thin"
 version = "0.1.0"
 dependencies = [
  "csrs-abi",
  "csrs-pmove",
+]
+
+[[package]]
+name = "csrs-gamedll"
+version = "0.1.0"
+dependencies = [
+ "csrs-abi",
+ "csrs-bsp",
+ "csrs-delta",
+ "csrs-engine",
+ "csrs-game",
+ "csrs-game-synth",
+ "csrs-gamedll",
+ "csrs-host",
+ "csrs-math",
+ "csrs-msg",
+ "csrs-pmove",
+ "csrs-pmove-world",
+ "csrs-probe",
+ "csrs-signon",
+ "csrs-world",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "csrs-host"
+version = "0.1.0"
+dependencies = [
+ "csrs-bitio",
+ "csrs-capture",
+ "csrs-delta",
+ "csrs-engine",
+ "csrs-game",
+ "csrs-game-synth",
+ "csrs-gamedll",
+ "csrs-msg",
+ "csrs-netchan",
+ "csrs-probe",
+ "csrs-signon",
+ "csrs-text",
+ "csrs-ws",
 ]
 
 [[package]]
@@ -133,6 +229,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "csrs-pmove-world"
+version = "0.1.0"
+dependencies = [
+ "csrs-game",
+ "csrs-pmove",
+ "csrs-world",
+]
+
+[[package]]
+name = "csrs-probe"
+version = "0.1.0"
+dependencies = [
+ "csrs-bitio",
+ "csrs-delta",
+ "csrs-msg",
+ "csrs-netchan",
+ "csrs-signon",
+]
+
+[[package]]
 name = "csrs-signon"
 version = "0.1.0"
 dependencies = [
@@ -141,6 +257,7 @@ dependencies = [
  "csrs-delta",
  "csrs-msg",
  "csrs-netchan",
+ "csrs-text",
 ]
 
 [[package]]
@@ -148,10 +265,39 @@ name = "csrs-spy"
 version = "0.1.0"
 dependencies = [
  "csrs-abi",
+ "csrs-assets",
+ "csrs-bitio",
+ "csrs-bsp",
+ "csrs-capture",
+ "csrs-delta",
+ "csrs-engine",
+ "csrs-game",
+ "csrs-msg",
+ "csrs-netchan",
+ "csrs-pmove",
  "csrs-pmove-dll",
+ "csrs-pmove-world",
+ "csrs-signon",
+ "csrs-world",
  "serde_json",
  "sha2",
 ]
+
+[[package]]
+name = "csrs-text"
+version = "0.1.0"
+
+[[package]]
+name = "csrs-world"
+version = "0.1.0"
+dependencies = [
+ "csrs-bsp",
+ "csrs-math",
+]
+
+[[package]]
+name = "csrs-ws"
+version = "0.1.0"
 
 [[package]]
 name = "digest"

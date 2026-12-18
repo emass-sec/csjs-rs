@@ -22,6 +22,9 @@ pub trait Encoder {
     fn registered(&self) -> &[&'static str];
     /// The encoder registered as `name`, called with every field active.
     fn encode(&mut self, name: &str, table: &Table, active: &mut [bool], from: &[u8], to: &[u8]);
+    /// What the game's `ENGINE_CURRENT_PLAYER()` (`pfnGetCurrentPlayer`, `sv_game.c`) answers while encoding: the
+    /// 0-based slot of the client whose frame is written (`sv.current_client`), or -1 for none.
+    fn set_current_player(&mut self, _player: i32) {}
 }
 
 /// No game encoders (a game library that registers none).
@@ -110,6 +113,9 @@ fn f32_at(b: &[u8], name: &str) -> f32 {
 const ORIGIN_ANGLES: [&str; 6] = ["origin[0]", "origin[1]", "origin[2]", "angles[0]", "angles[1]", "angles[2]"];
 
 impl Encoder for ReGame {
+    fn set_current_player(&mut self, player: i32) {
+        self.current_player = player;
+    }
     fn registered(&self) -> &[&'static str] {
         &["Entity_Encode", "Custom_Encode", "Player_Encode"]
     }

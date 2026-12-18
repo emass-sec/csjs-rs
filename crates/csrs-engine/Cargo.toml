@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-engine"
+version = "0.1.0"
+description = "Stage S4: the native engine core (slots, store, map load, entity physics, player commands) behind csrs-game"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+# D21 exit criterion: the engine depends on csrs-game and never on csrs-abi (no C ABI, no unsafe).
+[dependencies]
+csrs-game = { path = "../csrs-game" }
+csrs-world = { path = "../csrs-world" }
+csrs-bsp = { path = "../csrs-bsp" }
+csrs-text = { path = "../csrs-text" }
+# S3 protocol crates (task 5c): netchan, messages, delta tables, sign-on decisions. None depends on csrs-abi or
+# uses unsafe code.
+csrs-bitio = { path = "../csrs-bitio" }
+csrs-delta = { path = "../csrs-delta" }
+csrs-msg = { path = "../csrs-msg" }
+csrs-netchan = { path = "../csrs-netchan" }
+csrs-signon = { path = "../csrs-signon" }

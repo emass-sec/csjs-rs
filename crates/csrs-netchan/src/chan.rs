@@ -159,6 +159,8 @@ pub struct Netchan {
     frag_length: [usize; MAX_STREAMS],
 
     incoming: [Vec<FragBuf>; MAX_STREAMS],
+    /// The bytes held in `incoming`, per stream.
+    incoming_bytes: [usize; MAX_STREAMS],
     incoming_ready: [bool; MAX_STREAMS],
 }
 
@@ -190,6 +192,7 @@ impl Netchan {
             frag_startpos: [0; MAX_STREAMS],
             frag_length: [0; MAX_STREAMS],
             incoming: Default::default(),
+            incoming_bytes: [0; MAX_STREAMS],
             incoming_ready: [false; MAX_STREAMS],
         }
     }
@@ -205,6 +208,33 @@ impl Netchan {
     /// `chan->message`, the reliable data buffer.
     pub fn message(&mut self) -> &mut BitWriter {
         &mut self.message
+    }
+
+    /// `Netchan_Clear` (`net_chan.c:385-436`), which the server runs on every connected client at a level change
+    /// (`SV_ActivateServer`, `sv_init.c:630-640`): the reliable message in flight is forgotten, every fragment queue
+    /// (waiting, outgoing and incoming) emptied and each stream's fragment state reset. The sequence numbers and the
+    /// unsent reliable buffer ([`Netchan::message`]) are kept, as in C. `cleartime` and the flow statistics live with
+    /// the caller here.
+    pub fn clear(&mut self) {
+        for i in 0..MAX_STREAMS {
+            self.waitlist[i].clear();
+            self.fragbufs[i].clear();
+            self.incoming[i].clear();
+            self.incoming_bytes[i] = 0;
+            self.reliable_fragid[i] = 0;
+            self.reliable_fragment[i] = false;
+            self.fragbufcount[i] = 0;
+            self.frag_startpos[i] = 0;
+            self.frag_length[i] = 0;
+            self.incoming_ready[i] = false;
+        }
+        self.reliable_length = 0;
+    }
+
+    /// Whether anything reliable is queued or in flight (unsent bits, a reliable message awaiting its ack, or
+    /// fragments).
+    pub fn reliable_pending(&self) -> bool {
+        self.message.pos() > 0 || self.reliable_length > 0 || (0..MAX_STREAMS).any(|i| !self.waitlist[i].is_empty() || !self.fragbufs[i].is_empty())
     }
 
     fn layout_in(&self) -> Layout {
@@ -270,6 +300,16 @@ impl Netchan {
                 if f.fragid != 0 {
                     if let Some(idx) = self.find_or_allocate(i, f.fragid) {
                         let data = split.fragments[i].clone().unwrap_or_default();
+                        let held = self.incoming_bytes[i] - self.incoming[i][idx].data.len() + data.len();
+                        // Departure from C (docs/s4r-remediation.md, D2): a server holds at most one engine message
+                        // per stream from a client; fragments that never complete would otherwise grow without end.
+                        if self.config.sock == Sock::Server && held > NET_MAX_MESSAGE {
+                            self.incoming[i].clear();
+                            self.incoming_bytes[i] = 0;
+                            self.incoming_ready[i] = false;
+                            continue;
+                        }
+                        self.incoming_bytes[i] = held;
                         self.incoming[i][idx].data = data;
                         self.incoming[i][idx].bits = f.length as usize;
                     }
@@ -315,6 +355,11 @@ impl Netchan {
         gap
     }
 
+    /// The fragment bytes held for `stream` until it completes.
+    pub fn incoming_bytes(&self, stream: usize) -> usize {
+        self.incoming_bytes[stream]
+    }
+
     pub fn incoming_ready(&self, stream: usize) -> bool {
         self.incoming_ready[stream]
     }
@@ -346,6 +391,7 @@ impl Netchan {
         }
         self.incoming_ready[stream] = false;
         let list = std::mem::take(&mut self.incoming[stream]);
+        self.incoming_bytes[stream] = 0;
         if list.is_empty() {
             return None;
         }

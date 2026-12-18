@@ -331,6 +331,27 @@ fn frag_packet(seq: u32, index: u32, count: u32, data: &[u8]) -> Vec<u8> {
     p
 }
 
+/// S4-R A1 (review M7, departure D2): fragments that never complete cannot make a server hold more than one engine
+/// message per stream; a message of exactly that size still assembles.
+#[test]
+fn a_server_holds_at_most_one_message_of_fragments_per_stream() {
+    let (mut s, _) = pair(None);
+    let chunk = vec![7u8; 1300];
+    for k in 1..=1000u32 {
+        s.process(&frag_packet(k, k, 32767, &chunk)).unwrap();
+        assert!(s.incoming_bytes(0) <= NET_MAX_MESSAGE, "fragment {k}: {} held", s.incoming_bytes(0));
+    }
+    assert!(!s.incoming_ready(0));
+    let (mut s, _) = pair(None);
+    let n = NET_MAX_MESSAGE.div_ceil(1300) as u32;
+    for k in 1..=n {
+        let len = if k == n { NET_MAX_MESSAGE - 1300 * (n as usize - 1) } else { 1300 };
+        s.process(&frag_packet(k, k, n, &chunk[..len])).unwrap();
+    }
+    assert_eq!(s.take_stream(0).map(|v| v.len()), Some(NET_MAX_MESSAGE));
+    assert_eq!(s.incoming_bytes(0), 0);
+}
+
 #[test]
 fn fragment_reassembly_in_order_retransmitted_and_out_of_order() {
     // In order.
@@ -468,4 +489,26 @@ fn split_datagrams_reassemble_in_any_order_and_restart_on_a_new_sequence() {
     let mut bad = pieces[0].clone();
     bad[8..10].copy_from_slice(&[3, 3]);
     assert_eq!(r.push(&bad, 1400), Err(SplitError::Malformed { number: 3, count: 3 }));
+}
+
+/// `Netchan_Clear` at a level change: the reliable message in flight and the fragment queues are dropped, the
+/// sequences kept, and the channel goes on carrying new reliable data (S4 6e, map changes with clients).
+#[test]
+fn clear_drops_what_is_in_flight_and_keeps_the_sequences() {
+    let (mut s, mut c) = pair(Some(COOKIE));
+    s.message().write_string(b"lost at the change");
+    let _ = s.transmit(&[], 0, SIZES).unwrap(); // in flight, never acknowledged
+    let mut big = BitWriter::new(2000);
+    big.write_bytes(&[7u8; 1000]);
+    s.create_fragments(&big, 200);
+    assert!(s.reliable_pending());
+    let seq = s.outgoing_sequence;
+    s.clear();
+    assert!(!s.reliable_pending(), "nothing reliable left");
+    assert_eq!(s.outgoing_sequence, seq, "sequences kept");
+    s.message().write_string(b"after");
+    let d = s.transmit(&[], 0, SIZES).unwrap();
+    let h = packet::parse_header(&d, Layout { cookie: true, qport: false });
+    assert!(h.reliable() && !h.has_fragments());
+    assert_eq!(message_bytes(&c.process(&d).unwrap()), b"after\0");
 }

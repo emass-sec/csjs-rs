@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-game"
+version = "0.1.0"
+description = "Stage S4: the native game interface (handles, entity store and record traits, engine services, game events)"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# Trace, contents, studio and movement-world types (decision G6): pure Rust, no C ABI.
+csrs-world = { path = "../csrs-world" }
