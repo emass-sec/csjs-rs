@@ -726,7 +726,7 @@ so the game's private state is constant and a key fixes the bones. `.mdl` files 
   (clients too) from the input, runs movement traces and position tests, and feeds the input to `StudioModel::parse`.
   A 600 s run: 3,008,781 inputs, no crash, no timeout; then, after the last code change (`c_int`, 4e item 12), a
   120 s run on the final code that first replays the whole corpus: 615,022 inputs, clean. **Full 600 s on the final
-  code** (`77f87dd`, session 18): 2,824,274 inputs, no crash, no timeout, no new artifact. Logs in `private/s4/world/`.
+  code** (`628dfb1`, session 18): 2,824,274 inputs, no crash, no timeout, no new artifact. Logs in `private/s4/world/`.
 - **wasm32:** `experiments/world-wasm` places eight studio entities with a synthetic three-hitbox model and bones made
   from the request (half clients, half with `STUDIO_TRACE_HITBOX`, half without a shield) and asks movement queries with
   every `usehull`. **Native and wasm32 answers are equal on all 150 maps** (150 distinct digests); 21,453 answers carry a
@@ -1535,7 +1535,7 @@ a missing or broken model stops the load).
 
 ### 6b-0. The synthetic game's spawn points, from S4-CF [verified, ran]
 
-Taken from `exp/s4-cf` (`e1d8f28`) unchanged: `csrs-game-synth` places clients at the map's spawn points in turn
+Taken from `exp/s4-cf` (`519aaa3`) unchanged: `csrs-game-synth` places clients at the map's spawn points in turn
 (`info_player_start`, then `info_player_deathmatch`, each in map order), passing over a point where a standing
 player's hull would start in solid (the world, another player, or the props `activate` drops near the first point).
 Before, every client got the first `info_player_start`, so a second client spawned inside the first and neither
@@ -1669,7 +1669,7 @@ Allowed differences, each named in the test:
   holds 225 names; C's loop (`sv_init.c:422`) starts at index 0, which is always empty because names are kept from
   index 1 (`host.c:555-568`), so it adds no decal. The code was right; the comment is corrected.
 - **The `synth-run` README was stale**: 170 entities and 17,820 touches now, against 17,900 recorded after 5c. Not
-  from this task: the committed `85d4738`, built in a scratch worktree, gives identical tick hashes. Nor from the D23
+  from this task: the committed `9331637`, built in a scratch worktree, gives identical tick hashes. Nor from the D23
   spawn fix, whose commit measured identical hashes before and after. So from 6a, most likely through the engine's
   own draws added there (the qport at start, the salts at map load), which shift the numbers the synthetic game
   draws [inferred, not traced]. The README is updated.
@@ -1684,7 +1684,7 @@ Allowed differences, each named in the test:
 - Clippy clean: host workspace, i686 (`csrs-gamedll` added to `scripts/clippy.sh`), fuzz targets.
 - `wasm32-unknown-unknown` builds: 15 crates (text, bsp, world, math, pmove-world, game, game-synth, engine, bitio,
   delta, msg, netchan, signon, probe, ws).
-- `experiments/synth-run`: three targets equal on 3,001 tick hashes; identical to `85d4738`.
+- `experiments/synth-run`: three targets equal on 3,001 tick hashes; identical to `9331637`.
 - `cmd_replay`: equal on `cap1` and `cap2`.
 - Hygiene: clean.
 - **Not run: the browser join** (`e2e/s4/browser.sh`). Its guard needs 8,000 MB of host free commit: 7.8 GB were free when
@@ -1715,7 +1715,7 @@ M1 writes `target/gamedll-m1/` (both sequences, the per-function field table, th
 *2026-12-13. You accepted the independent review of 6b ("approve with required corrections", committed unchanged as
 `docs/s4-task6b-independent-review.md`), accepted D24 with the review's five modifications (D26), approved UA (D25),
 and asked for C1, C2, C3, H1, H2 and H3 to be implemented and verified before 6c. The design was committed before any
-code (`docs/game-interface.md` section 20, `da147ff`); 20.7 records what differs as built. Tags as elsewhere:
+code (`docs/game-interface.md` section 20, `879edb4`); 20.7 records what differs as built. Tags as elsewhere:
 **[verified (ran)]**, **[verified (read)]**, **[inferred]**, **[assumption]**.*
 
 ### 6b-R-1. Remediation matrix
@@ -1819,8 +1819,8 @@ Miri's clock under isolation advances per executed step, so equal times mean equ
 
 ### 6b-R-6. Commits and integration
 
-On branch `s4/task-6b-r` (local, not pushed), on top of `stage/s4` (`3574a75`): `2323c10` (UA), `b5c90d4` (the
-review, unchanged), `b456deb` (D24-D26, task 6b-R), `da147ff` (design, section 20), then the remediation commit
+On branch `s4/task-6b-r` (local, not pushed), on top of `stage/s4` (`1acfb30`): `3f0c5ec` (UA), `7226ff2` (the
+review, unchanged), `0229f18` (D24-D26, task 6b-R), `879edb4` (design, section 20), then the remediation commit
 (code, tests, scripts, these documents). **`stage/s4` is not yet moved**: it is checked out in the main checkout,
 which this session could not touch. Every commit above descends from it, so the integration is a fast-forward.
 Before running it, move aside the untracked copy of the review in the main checkout; it is identical to the
@@ -1831,12 +1831,12 @@ git -C ~/code/csjs-rs merge --ff-only s4/task-6b-r     # on stage/s4
 
 *Done 2026-12-13 (D27):* the untracked copy was checked byte-identical to the committed file (same git blob
 `4e69b51`, same SHA-256), moved to a gitignored backup under `private/`, and `stage/s4` was fast-forwarded from
-`3574a75` to `4be0b05`.
+`1acfb30` to `c361b25`.
 
 ## Task 6c: M2 and snapshots against the reference
 
 Approved 2026-12-13 (D27), with the acceptance criteria listed under S4 task 6 in `BUILD-PLAN.md`. Work is on
-branch `s4/task-6c`, started from `stage/s4` at `4be0b05`.
+branch `s4/task-6c`, started from `stage/s4` at `c361b25`.
 
 ### 6c-0. Before 6c: host memory, and the browser join after 6b and 6b-R [verified, ran]
 
@@ -1850,8 +1850,8 @@ branch `s4/task-6c`, started from `stage/s4` at `4be0b05`.
 The browser test's guard was kept as it is: it refuses to start below 8,000 MB of host free commit
 (`HOST_START_MB`), and its watchdogs stop the browser below 2,000 MB `MemAvailable` or 3,000 MB host free commit.
 
-**Run `s6c-pre-join`** (`e2e/s4/browser.sh`, synthetic game on `de_dust2`, `csrs-server` rebuilt at `4be0b05`),
-compared with `s6b-join` (6b-0b, at `d352516`, the last run before 6b):
+**Run `s6c-pre-join`** (`e2e/s4/browser.sh`, synthetic game on `de_dust2`, `csrs-server` rebuilt at `c361b25`),
+compared with `s6b-join` (6b-0b, at `7c727b0`, the last run before 6b):
 
 | | `s6b-join` (before 6b) | `s6c-pre-join` (after 6b-R) |
 |---|---|---|
@@ -2035,7 +2035,7 @@ tests: 431 passed. Whether this clears the rest of the cascade is checked by the
   probe and dual-store tests, M1 (6271 calls, 16,075/16,075 facts over 78 pairs, all 18 reference-only pairs
   justified), `two_maps` and `level_changes` (6c-2). Workspace tests: 431 passed, 1 ignored. Clippy clean,
   `scripts/wasm-check.sh` ok, hygiene clean. `experiments/synth-run`: the three targets equal, and identical to
-  `e1786bf` (checked in a scratch worktree, since removed).
+  `9264dc8` (checked in a scratch worktree, since removed).
 - **Miri** (`experiments/miri/run.sh`, plus `csrs-gamedll` on i686), on the tree before the handshake edits of 6c-6,
   which touch only the engine's network layer: no undefined behaviour reported, under strict provenance with Stacked
   Borrows and with Tree Borrows, on x86-64 and i686. The kept 5a aliasing case is still reported, as it must be.
@@ -2161,7 +2161,7 @@ after `ClientPutInServer`, so the client callbacks came first.
 - Workspace tests: 97 binaries, 431 passed, 1 ignored. The new tokenizer test replaces the removed `csrs-netchan`
   helper's. Two stub tests that used `GetPlayerWONId`, now implemented, use `GetEntityIllum`. Clippy is clean,
   including the fuzz targets, whose `Peer` literals gained the port. `scripts/wasm-check.sh` ok.
-- `experiments/synth-run`: the three targets equal, and all 3,001 tick hashes identical to `d27e4fa` (run in a
+- `experiments/synth-run`: the three targets equal, and all 3,001 tick hashes identical to `ac34c7b` (run in a
   scratch worktree, since removed). The `current_client` and info-string changes do not touch the synthetic game.
 - **Valgrind** (`experiments/valgrind/run.sh client_move`, with the SSE2 build): passes in 329 s under memcheck.
   - Uninitialised values: 5 contexts, all in `cs_server.so`'s `CHalfLifeMultiplay::Think` (the game-rules members of
@@ -2319,7 +2319,7 @@ server's; whole-frame re-encoding (16 and 23 residual frames, the same kind); an
   full rerun. This part does not touch that crate. **Inferred:** a race in the test, which parses the capture file
   while the proxy's writer may be mid-batch. Not traced; recorded.
 - Clippy clean (fuzz targets included); `scripts/wasm-check.sh` ok.
-- `experiments/synth-run`: the three targets equal, and all 3,001 tick hashes identical to `2f63129`. The encoder
+- `experiments/synth-run`: the three targets equal, and all 3,001 tick hashes identical to `df27fa7`. The encoder
   unlink, the cvar counter and the server-info string do not change the synthetic game.
 - **Valgrind** (`experiments/valgrind/run.sh client_net`, SSE2 build): passes.
   - Uninitialised values: the same 5 contexts as at 6c-9, all in `cs_server.so`'s `CHalfLifeMultiplay::Think` from
@@ -2386,7 +2386,7 @@ recorded.
   - The harness had sent `jointeam`/`joinclass` as console commands, but the console does not open while ReGameDLL's
     team menu is up: `drive.mjs` reported `visible: false`, and the capture holds only the 9 sign-on string commands.
   - A harness error, not the server: a player picks with the menu's number keys.
-- **Second run, `s6c-lib-browser2` (at `d0af5aa` plus this part's working tree): passes.**
+- **Second run, `s6c-lib-browser2` (at `4d6c8f3` plus this part's working tree): passes.**
   - The browser presses `2` (counter-terrorists) on the team menu and `1` on the class menu.
   - The player spawns at a counter-terrorist start (448, 2368, -92), then walks: velocity, `fwd 250` (the knife's
     speed), the origin moving across the map.
@@ -2589,7 +2589,7 @@ command's wire value.
 - `scripts/gamedll-m1.sh`: all passed. `client_net`'s new cvar check gives 8 syncs for 147,170 calls under both fills.
 - Workspace tests: 98 binaries, 436 passed, 0 failed. Clippy clean (fuzz targets included); `scripts/wasm-check.sh`
   ok.
-- `experiments/synth-run`: the three targets equal, and every tick hash identical to `2f63129`. The frame records and
+- `experiments/synth-run`: the three targets equal, and every tick hash identical to `df27fa7`. The frame records and
   `nudge_entity` change nothing while off.
 - Miri on x86-64 and i686, under Stacked and Tree Borrows: no undefined behaviour; the kept 5a case still reported.
 - **Valgrind on `client_net`:** with the SSE2 library, as at 6c-14, exactly 6c-14's result.
@@ -2767,7 +2767,7 @@ saturation. Verbose: `developer 1`, `cl_showerror 1` and the prediction recorder
 **Checks for 6c-17 [verified, ran].**
 - Clippy clean (host, i686 and fuzz targets). Workspace tests: 98 binaries, 439 passed, 0 failed (3 new).
 - `scripts/gamedll-m1.sh`: all passed. `scripts/wasm-check.sh`: ok.
-- `experiments/synth-run`: the three targets' tick hashes identical to `2f63129`.
+- `experiments/synth-run`: the three targets' tick hashes identical to `df27fa7`.
 - Miri on x86-64 (Stacked, Tree Borrows) and i686 (Stacked, Tree Borrows): no undefined behaviour; the kept 5a case
   still reported under Stacked Borrows and accepted under Tree Borrows, as designed.
 - **Valgrind on `client_net`** (SSE2 library): passes; no invalid reads or writes; the same 5 uninitialised-value
@@ -2778,11 +2778,11 @@ saturation. Verbose: `developer 1`, `cl_showerror 1` and the prediction recorder
 
 ## Task 6d: M3, combat
 
-You accepted M2 at `5a50f66` and asked for M3 (D30): `pfnTraceTexture`, weapon firing, combat, damage, hit
+You accepted M2 at `b16c299` and asked for M3 (D30): `pfnTraceTexture`, weapon firing, combat, damage, hit
 registration, weapon prediction and multiplayer play, with strict C-reference parity, the FFI safety invariants and
 fail-stop on unsupported engine functions, then preparation for interactive playtesting with live diagnostics. M3 in
 `BUILD-PLAN.md`: "two browsers buy, shoot, damage and kill each other, and the round ends". Work on branch
-`s4/task-6d` from `stage/s4` (`5a50f66`, with D30 as `4495d9f`). C sources read at csjs `f648675`; ReGameDLL in that
+`s4/task-6d` from `stage/s4` (`b16c299`, with D30 as `74364a7`). C sources read at csjs `f648675`; ReGameDLL in that
 tree (`game/cs16-client/3rdparty/ReGameDLL_CS`). Citations in `docs/sources.md`.
 
 ### 6d-1. `pfnTraceTexture` [verified, code and tests]
@@ -2955,7 +2955,7 @@ nothing (the recorder never found a line: `slotsFound` false); `s6d-duel-browser
 
 - Clippy clean (host, i686 and fuzz targets). Workspace tests: 100 binaries, 443 passed, 0 failed (three new: the
   bone setup's FFI path, 6d-2). Game-data tests run in `scripts/gamedll-m1.sh`: all passed, the combat test included.
-- `experiments/synth-run`: the three targets' tick hashes identical to `2f63129`. `scripts/wasm-check.sh`: ok.
+- `experiments/synth-run`: the three targets' tick hashes identical to `df27fa7`. `scripts/wasm-check.sh`: ok.
 - Miri on x86-64 (Stacked, Tree Borrows) and i686 (Stacked, Tree Borrows): no undefined behaviour; the three new
   `blend` tests pass under all four; the kept 5a case still reported under Stacked Borrows, as designed.
 - **Valgrind on `client_net`** (SSE2 library): passes; no invalid reads or writes; the same 5 uninitialised-value
@@ -2976,11 +2976,11 @@ nothing (the recorder never found a line: `slotsFound` false); `s6d-duel-browser
   are the game's. A manual playtest (6d-10) would show the same with aiming by hand.
 - **Open, nonblocking:** the head hitbox miss explanation is inferred (bone 7's matrix was not printed); Valgrind's
   reclassification cause is inferred; the earlier nonblocking items stay (the spawn command encoding case, D29/D30).
-- **Commits on `s4/task-6d`:** `777c7f5` (part 1: `pfnTraceTexture`, bone setup, in-process kill), `94ff406` (part 2:
-  two rounds, headshot), `5c326b5` (part 3: network combat against C), `b30fa81` (part 4: `--duel`), `820fd6e`
-  (part 5: two browsers, M3), `a36c1b7` (part 6: playtesting and monitor), `7b6c54a` (part 7: weapon data and shot
-  counts), `0181cdd` (part 8: prediction in the duel), and this documentation with the `blend` tests. Nothing pushed;
-  `stage/s4` unchanged at `5a50f66` until you decide.
+- **Commits on `s4/task-6d`:** `accab34` (part 1: `pfnTraceTexture`, bone setup, in-process kill), `04f04f6` (part 2:
+  two rounds, headshot), `10943ca` (part 3: network combat against C), `f9f4180` (part 4: `--duel`), `12a98b5`
+  (part 5: two browsers, M3), `76cbbe2` (part 6: playtesting and monitor), `24cc1e2` (part 7: weapon data and shot
+  counts), `4cb916d` (part 8: prediction in the duel), and this documentation with the `blend` tests. Nothing pushed;
+  `stage/s4` unchanged at `b16c299` until you decide.
 
 ### 6d-13. The first manual playtest: the server stopped at `pfnClientCommand` [verified, ran unless marked]
 
@@ -3170,7 +3170,7 @@ the default cvars; the playtest notes below say what to avoid.
 - Clippy clean (host, i686 and fuzz targets; first run flagged the new test's doc list and two casts, fixed).
   Workspace tests: 102 binaries, 444 passed, 0 failed (new: the `client_command` engine test). `scripts/gamedll-m1.sh`:
   all passed, with `playtest` and `objectives` under both fills (`MALLOC_PERTURB_` 255 and 1).
-- `experiments/synth-run`: the three targets' tick hashes identical to `2f63129`. `scripts/wasm-check.sh`: ok.
+- `experiments/synth-run`: the three targets' tick hashes identical to `df27fa7`. `scripts/wasm-check.sh`: ok.
 - Miri on x86-64 (Stacked, Tree Borrows) and i686 (Stacked, Tree Borrows): no undefined behaviour; the kept 5a case
   still reported under Stacked Borrows, as designed.
 - Valgrind on `client_net` (SSE2 library): passes; no invalid reads or writes; the same 5 uninitialised-value
@@ -3179,7 +3179,7 @@ the default cvars; the playtest notes below say what to avoid.
   blocks), the large retained block classified the other way this run, as 6d-11 described.
 - The i686 release `csrs-server` that `play-local.sh` mounts was rebuilt from this tree; `stufftext.sh rust kill`
   re-run on it: the same two `slot10`, the server running.
-- **Commit on `s4/task-6d`:** part 10 (this round). Nothing pushed; `stage/s4` unchanged at `5a50f66`.
+- **Commit on `s4/task-6d`:** part 10 (this round). Nothing pushed; `stage/s4` unchanged at `b16c299`.
 
 ### 6d-21. The second manual playtest: the server stopped at `pfnTraceHull` [verified, from the saved logs]
 
@@ -3327,7 +3327,7 @@ reachable on de_dust2. The next playtest's notes (6d-26) keep the limits, bots a
 
 - Clippy clean (host, i686, fuzz targets). Workspace tests: 103 binaries, 445 passed, 0 failed (new: the base lists'
   pattern test in `csrs-assets`; `melee` is i686-only). `scripts/gamedll-m1.sh`: all passed, `melee` under both fills.
-- `experiments/synth-run`: the three targets' tick hashes identical to `2f63129`. `scripts/wasm-check.sh`: ok.
+- `experiments/synth-run`: the three targets' tick hashes identical to `df27fa7`. `scripts/wasm-check.sh`: ok.
 - Miri on x86-64 (Stacked, Tree Borrows) and i686 (Stacked, Tree Borrows): no undefined behaviour; the kept 5a case
   reported under x86-64 Stacked Borrows, as designed. The adapter's unit tests now drive slot 35 (TraceModel) as the
   stub example, and assert slot 34 implemented.
@@ -3340,22 +3340,22 @@ reachable on de_dust2. The next playtest's notes (6d-26) keep the limits, bots a
 - The i686 release `csrs-server` was rebuilt with `pfnTraceHull` (18:25); `stufftext.sh rust knife` ran on it
   (running, as C), and `play-local.sh` mounts it (its `run.txt` records the build time).
 - `scripts/hygiene.sh` clean. **Commit on `s4/task-6d`:** part 11 (this round). Nothing pushed; `stage/s4` unchanged
-  at `5a50f66`; R2 unchanged.
+  at `b16c299`; R2 unchanged.
 
 ## Task 6e: the remaining S4 requirements (after M3, D31)
 
-Branch `s4/task-6e` from `stage/s4` at `8e498f8`. The plan's remaining S4 work (BUILD-PLAN S4 task 7, the outstanding
+Branch `s4/task-6e` from `stage/s4` at `e00b2bc`. The plan's remaining S4 work (BUILD-PLAN S4 task 7, the outstanding
 requirements under M3, M4, task 8 and PT phase 2), in parts, each committed; the stop is the S4 completion review.
 
 ### 6e-1. M3 accepted; task 6d integrated [verified]
 
-- The owner's third manual playtest at `8e498f8`: over 20 minutes and five round transitions with no stop, no
+- The owner's third manual playtest at `e00b2bc`: over 20 minutes and five round transitions with no stop, no
   disconnection and no noticeable prediction corrections; the restored buy-menu art and menu sounds, knife swings at
   the air, HE, flashbang and smoke grenades, the bomb's plant and explosion, and positional audio confirmed. Not tested
   by hand: the crates' restoration and defusing (with and without a kit). One new observation: radio voices cut short
   (6e-3). M3 accepted as complete (D31).
-- Integration: `stage/s4` (`5a50f66`) is an ancestor of `s4/task-6d` (12 commits ahead, none behind), and
-  `git fetch . s4/task-6d:stage/s4` fast-forwarded it to `8e498f8` (a fast-forward only; the 12 commits unchanged,
+- Integration: `stage/s4` (`b16c299`) is an ancestor of `s4/task-6d` (12 commits ahead, none behind), and
+  `git fetch . s4/task-6d:stage/s4` fast-forwarded it to `e00b2bc` (a fast-forward only; the 12 commits unchanged,
   first-parent chain of 12). The saved session (`private/play-logs/20261214-214243-rust-local/`): one player
   (terrorists), five `Round_Start`, a plant and `Target_Bombed`, two `Target_Saved`, a round draw; the server stopped by
   the launcher's own Ctrl-C (exit 143), not by a fault.
@@ -3888,7 +3888,7 @@ to each facing in 6 s windows; the shooter fires single shots 24 units above the
 
 ### 6e-11. M4: twelve minutes in the unmodified browser with no prediction error [verified, ran]
 
-`e2e/s4/browser.sh` with `GAME=library PREDICTION=1` (run `s6e-m4-2`, at `52840ec`). The setup:
+`e2e/s4/browser.sh` with `GAME=library PREDICTION=1` (run `s6e-m4-2`, at `e458665`). The setup:
 - one unmodified browser client (4000 MB, the routine guards; host free commit 8,105 MB at the start, 6,915 MB at
   the lowest) on `csrs-server --game library`, de_dust2;
 - `developer 1; cl_showerror 1` set by console before joining, so the client writes its corrections for
@@ -3915,7 +3915,7 @@ the criterion. This is a headless session; the manual playtests (6d, M3) reporte
 
 ### 6e-12. Task 8: the closing replay [verified, ran]
 
-`scripts/s4-replay.sh` (new), at the closing work (`52840ec` plus this part's scripts). It reruns the checks against
+`scripts/s4-replay.sh` (new), at the closing work (`e458665` plus this part's scripts). It reruns the checks against
 the C reference that S4's results rest on, from the recordings kept in `e2e/s05/out/` and `private/` (gitignored).
 Counts only; **all steps passed**:
 

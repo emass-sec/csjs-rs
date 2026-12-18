@@ -924,6 +924,6 @@ local corpus (`fuzz/corpus`, gitignored). The `csrs-fuzz` image may be removed t
 `fuzz/Dockerfile` with the pinned versions (`nightly-2026-12-08`, `cargo-fuzz 0.13.2`, `libfuzzer-sys 0.4.13`, the
 stable base pinned by digest).
 
-Checks before the merge, on `stage/s3` at `c24f23c`: `main` (`70803ff`) is an ancestor, so the merge is a fast-forward;
+Checks before the merge, on `stage/s3` at `623da06`: `main` (`2e0cdb1`) is an ancestor, so the merge is a fast-forward;
 workspace 225 passed and 1 ignored; Clippy clean (host target, i686 crates, fuzz targets); hygiene clean on all 332
 tracked files.

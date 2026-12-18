@@ -34,7 +34,7 @@ Output in `out/{x86_64,i686,wasm32}.tsv` (gitignored): tick hashes and a summary
 - Summary (identical on all three): 170 entities at the end; 211 spawned, 51 removed during `Spawn`; 61 thinks;
   17,820 touches; 34 door moves, 0 blocked; 2 engine frees notified; children 1 of 1 in order, 0 order violations;
   0 movement errors; 0 stale handles resolved; 0 world errors; 59 sounds; `player_bits` `4549d9f6c449f5a2c39dfc00`.
-- Task 6b changes nothing here: the committed `85d4738`, built in a scratch worktree, gives identical tick hashes.
+- Task 6b changes nothing here: the committed `9331637`, built in a scratch worktree, gives identical tick hashes.
   The counts differ from the 5c result below since task 6a (the D23 spawn fix measured identical hashes before and
   after), most likely through the engine's own random draws added in 6a, which shift the numbers the synthetic game
   draws [inferred, not traced].

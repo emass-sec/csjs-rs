@@ -54,8 +54,8 @@ settled before any gameplay is ported.
 
 | Item | Value |
 |---|---|
-| Branch, commit | `s4/task-6e`, `bf56316` |
-| Implementation baseline | `4383c87`; the later difference is `BUILD-PLAN.md` only (+38/-1) [ran] |
+| Branch, commit | `s4/task-6e`, `c0d23e0` |
+| Implementation baseline | `f74fb0d`; the later difference is `BUILD-PLAN.md` only (+38/-1) [ran] |
 | Working tree | clean except the untracked `.claude/` [ran] |
 | Size | 26 crates; about 62,000 lines in `crates/*/src` [ran] |
 | Reference binaries | the local hashes of both libraries and the three engine builds match the recorded ones [ran] |
@@ -568,7 +568,7 @@ files, with or without a sign-in.
 
 | # | Correction | Why before S5 | Accepted when |
 |---|---|---|---|
-| **R1** | Fix H1 and H2 | Any client can stop the server, and S5 tests will use many clients and level changes | Two tests fail on `bf56316` and pass after: (a) 64 clients with the same name containing `..` join, each ends with a distinct, valid name, each frame under 10 ms; (b) a consistency answer for the previous map drops or re-asks that client and the server continues |
+| **R1** | Fix H1 and H2 | Any client can stop the server, and S5 tests will use many clients and level changes | Two tests fail on `c0d23e0` and pass after: (a) 64 clients with the same name containing `..` join, each ends with a distinct, valid name, each frame under 10 ms; (b) a consistency answer for the previous map drops or re-asks that client and the server continues |
 | **R2** | Implement slots 35 and 105 | They abort the server on maps that are in scope; both are engine work | Values equal to C's for both, in a recorded C session. The two probe maps of section 3.2 run 60 s without an abort. One unmodified community map using each entity plays a round |
 | **R3** | Implement the lag-compensation rewind (H3) | Weapon references with moving targets are meaningless without it | With a target running at 250 units/s: at 0 and at 100 ms added latency, the hit, hitgroup and damage of **every** shot (at least 50 per case) equal C's. With `sv_unlag 0` also equal. Rewound players are restored exactly after each command. The "would rewind" message is gone |
 | **R4** | Fix the comparison tool (H5) | It is S5's judge | Compared keys are defined per function. Any fact not compared must be in the justified list, or the test fails. "Not recorded by us" must be 0. One injected-fault test per compared key type. All C sessions pass again |

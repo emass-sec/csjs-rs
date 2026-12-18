@@ -568,7 +568,7 @@ Local, read-only; same fork state as above.
 - **Built and run:**
   - `experiments/game-interface-spike`: tests on x86_64 (`rust:1-bookworm`) and i686 (`csrs-rust-i686`), Clippy on
     both, the wasm32 build (`csrs-rust-wasm`);
-  - the `world_query` fuzz target for 600 s on `77f87dd`.
+  - the `world_query` fuzz target for 600 s on `628dfb1`.
 - No web sources were used.
 
 ## Read and run in session 19 (S4 task 5b), 2026-12-11
@@ -743,7 +743,7 @@ server command line), `target/refs/regamedll-x87/cs_server.so` (built by `script
 
 Run: `csrs-gamedll` tests (native, i686, Miri in four modes), `tests/map_load.rs` (M1, output in
 `target/gamedll-m1/`), the workspace tests, Clippy, `scripts/wasm-check.sh` with 15 crates, `experiments/synth-run`
-(and the same run on `85d4738` in a scratch worktree, since removed), `cmd_replay` on both S3 captures, hygiene.
+(and the same run on `9331637` in a scratch worktree, since removed), `cmd_replay` on both S3 captures, hygiene.
 No web sources were used.
 
 ## S4 task 6c, first part (read 2026-12-13)
@@ -779,7 +779,7 @@ on the SSE2 reference engine and the spy), `seed.txt` beside it and beside `call
 `rng_oracle`), the game data under the fork's `website/public/game-data` (mounted read-only).
 
 Run: `scripts/gamedll-m1.sh` (M1, two maps, level changes; both fills), the workspace tests, Clippy,
-`scripts/wasm-check.sh`, `experiments/synth-run` (and the same run on `e1786bf` in a scratch worktree, since removed),
+`scripts/wasm-check.sh`, `experiments/synth-run` (and the same run on `9264dc8` in a scratch worktree, since removed),
 Miri (x86-64 and i686, Stacked and Tree Borrows), `experiments/valgrind/run.sh`, hygiene. No web sources were used.
 
 ## S4 task 6c, second part (read 2026-12-13)

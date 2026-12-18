@@ -1,6 +1,6 @@
 # S4 task 6b: independent architectural, correctness and memory-safety review
 
-Reviewed: branch `stage/s4`, commit `3574a75`, on 2026-12-13. The reviewer did not write the code under review.
+Reviewed: branch `stage/s4`, commit `1acfb30`, on 2026-12-13. The reviewer did not write the code under review.
 Nothing was changed in the implementation, the decisions or the branches; this file is the only addition, and it is
 not committed.
 
@@ -579,7 +579,7 @@ Stated so the corrections are read in proportion:
 
 ## Appendix A. Probes and commands
 
-All probes were run in a scratch copy of `3574a75` (`git archive HEAD | tar -x`), with a copy of the repository's
+All probes were run in a scratch copy of `1acfb30` (`git archive HEAD | tar -x`), with a copy of the repository's
 offline cargo registry. No file of the repository was changed.
 
 **Miri probes** (a test file `crates/csrs-gamedll/tests/probe.rs` in the scratch copy; `csrs-miri` image, offline,
@@ -620,7 +620,7 @@ preparing the sysroot ("no matching package named `hashbrown`", offline). Not pu
 
 Read on 2026-12-13.
 
-- This repository at `3574a75`: `crates/csrs-gamedll/**`; `crates/csrs-game/src/{record,strings,context,game,id}.rs`;
+- This repository at `1acfb30`: `crates/csrs-gamedll/**`; `crates/csrs-game/src/{record,strings,context,game,id}.rs`;
   `crates/csrs-engine/src/{lib,cx,lump}.rs` (slot, link, load, deactivation, context); `crates/csrs-abi/src/{lib,types}.rs`; `Cargo.toml`; `scripts/cargo.sh`; `experiments/miri/{run.sh,README.md,Dockerfile}`;
   `BUILD-PLAN.md`; `docs/{game-interface,s4-results,STATUS,calllog-format}.md`;
   `e2e/s05/out/calllog-dust2-v3/calllog.jsonl` (local, not committed).

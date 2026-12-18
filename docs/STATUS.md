@@ -5,7 +5,7 @@ Work on branch `stage/s4` (fast-forwarded from `s4/r`). Nothing pushed; nothing 
 **The matrix is `docs/s4r-remediation.md`**: every finding of the review, its correction, tests and evidence (E1-E20).
 
 **D41 (2026-12-17, session 36): S4-R accepted and S4 closed.** The targeted review (`docs/s4r-independent-review.md`,
-reviewed `d143759`) is committed as written. R1-R11 closed; R2's community-map round not performed, carried to S5.5.
+reviewed `06b1582`) is committed as written. R1-R11 closed; R2's community-map round not performed, carried to S5.5.
 C1 (`docs/game-interface.md` 17.5 and 18.2 superseded by D35) and C2 (`BUILD-PLAN.md` S5, "Prerequisites and scheduled
 findings (D41)") are made; N5 and N6 are E16 and E17 in `docs/network-exposure.md`. No further premium review before S5.
 - **Next, before S5:** the disk-usage and retention audit, `docs/disk-usage-and-retention-audit.md`. Analysis only:
@@ -64,13 +64,13 @@ the exact restoration checks replace the shot-for-shot criterion. Its limits go 
 **D40 (2026-12-17, session 35):** R8 is closed on E20.
 - **Transmission:** immediate transmission is permanent. It is departure D7 (matrix section 4), with its latency
   (pong median 1.2 against C's 6.5 ms) and its timing-dependent difference from C.
-- **Removed:** `CSRS_EXPERIMENT_DEFER_SEND` (`9be95df`). Its code stays in `0569f15` and its results in E20.
+- **Removed:** `CSRS_EXPERIMENT_DEFER_SEND` (`2cef655`). Its code stays in `d0156bd` and its results in E20.
 - **Head-aim:** probes use `TCP_NODELAY` by default; repeated runs come from `e2e/s4r/r8-matrix.sh`. The bone and
   timing diagnostics stay.
 - **Sample sizes:** documented, with no equivalence claimed.
 - **Movement anomaly:** stays a separate investigation.
-- **For the targeted review:** `docs/s4r-final-report.md` section 5 has the implementation commit (`9be95df`), the
-  code areas by finding and the outstanding-items inventory. Final suite: `scripts/test-all.sh` exit 0 on `9be95df` (491 executed and passed, 5 skipped for missing inputs, 0 failed; i686 library 90 passed; Docker smoke 7 clients, 0 failures); Clippy clean.
+- **For the targeted review:** `docs/s4r-final-report.md` section 5 has the implementation commit (`2cef655`), the
+  code areas by finding and the outstanding-items inventory. Final suite: `scripts/test-all.sh` exit 0 on `2cef655` (491 executed and passed, 5 skipped for missing inputs, 0 failed; i686 library 90 passed; Docker smoke 7 clients, 0 failures); Clippy clean.
 
 Session 33 (S4-R, D35):
 - **Done:** R1, R4-R7, R10, A1-A5. R9 and R11 are done, pending your check.
@@ -95,7 +95,7 @@ Session 33 (S4-R, D35):
 
 S4 before S4-R (kept for the record):
 **S4 open (D20, D21, D23, D26-D32): waiting for the independent completion review and the final PT phase 2 session.**
-Work on branch `s4/task-6e` (from `stage/s4` at `8e498f8`; **not integrated into `stage/s4`, by D32**).
+Work on branch `s4/task-6e` (from `stage/s4` at `e00b2bc`; **not integrated into `stage/s4`, by D32**).
 
 Session 32, after D33 (`docs/s4-results.md`, task 9; `docs/s4-exit-report.md`):
 - **Resources** (9-1): Condition Zero is not installed in either Steam library. The files come from the pinned upstream
@@ -133,7 +133,7 @@ Session 31, after D32 (`docs/s4-results.md` 6e-13 to 6e-15):
   source of the Condition Zero files and the go-ahead for task 9; later, integrating `s4/task-6e` into `stage/s4`.
 
 Session 31 (your M3 acceptance, D31; `docs/s4-results.md` 6e):
-- **M3 accepted and integrated** (6e-1): `stage/s4` fast-forwarded from `5a50f66` to `8e498f8` (ancestry checked, the 12
+- **M3 accepted and integrated** (6e-1): `stage/s4` fast-forwarded from `b16c299` to `e00b2bc` (ancestry checked, the 12
   commits unchanged).
 - **R2** (6e-2): the bucket already held all 4,887 objects of `m/20261214T015458Z.json` (sizes and ETag MD5s equal to
   the staged objects, whose SHA-256s equal the manifest); manifest uploaded, then the pointer; the base and `de_dust2`
@@ -320,7 +320,7 @@ Session 26 (you accepted part 3 and the encoder clearing, and asked for the item
 Session 25 (you accepted 6b-R, approved its integration and task 6c with carried criteria (D27), and asked for the
 blocked browser join first; details in `docs/s4-results.md` 6c):
 - **Integration:** the untracked copy of the review was byte-identical to the committed one (same blob, same
-  SHA-256); moved to a gitignored backup under `private/`; `stage/s4` fast-forwarded to `4be0b05`.
+  SHA-256); moved to a gitignored backup under `private/`; `stage/s4` fast-forwarded to `c361b25`.
 - **Memory after the host reboot (16 GB WSL2):** VM 15,312 MB available of 16,380 MB; Windows free commit 23,034 MB
   of 32,934 MB. Guard kept at 8,000 MB.
 - **Browser join rerun (`s6c-pre-join`), passing:** playable at 9.5 s, 591 assets, 2,146 units walked, netchan and
@@ -347,7 +347,7 @@ blocked browser join first; details in `docs/s4-results.md` 6c):
     Tested in `csrs-game-synth/tests/net.rs`; the browser capture that shows whether the rest of the cascade clears
     is still to run.
 - **Checks (6c-7):** `scripts/gamedll-m1.sh` (M1, two maps, level changes; both fills), workspace tests (431
-  passed), Clippy, wasm check, three targets equal and identical to `e1786bf`, hygiene, Miri, Valgrind.
+  passed), Clippy, wasm check, three targets equal and identical to `9264dc8`, hygiene, Miri, Valgrind.
 - **Task 6c, second part (`docs/s4-results.md` 6c-8, 6c-9), all verified by runs:**
   - the library's client callbacks (`ClientConnect`, `ClientPutInServer`, `ClientCommand` with its tokens,
     `ClientUserInfoChanged`, `ClientDisconnect`, `InconsistentFile`; per command `CmdStart`, `PlayerPreThink`,
@@ -380,7 +380,7 @@ blocked browser join first; details in `docs/s4-results.md` 6c):
     (wall-clock driven); every frame is checked strictly on both sides instead.
 - **Checks (6c-14):** `gamedll-m1.sh` (now with `client_net`), 436 workspace tests (one race-like failure of
   `csrs-capture`'s proxy test under load, then 3/3 and a clean full rerun; recorded), Clippy, wasm check, three
-  targets equal and identical to `2f63129`, hygiene, Miri (x86-64 and i686, both models), Valgrind (`client_net`:
+  targets equal and identical to `df27fa7`, hygiene, Miri (x86-64 and i686, both models), Valgrind (`client_net`:
   only the library's 5 known contexts; 28 retained blocks, none per frame).
 - **Browser join with ReGameDLL still blocked:** Windows free commit 2,409 MB against the 8,000 MB guard (VM 15,106
   MB available). Not forced. Freeing it (`wsl --shutdown`, or dropping the VM's page cache as root) is your call.
@@ -390,8 +390,8 @@ blocked browser join first; details in `docs/s4-results.md` 6c):
 
 Session 24 (you accepted the 6b review, D24 with modifications, UA/D25, and asked for task 6b-R; details in
 `docs/s4-results.md` 6b-R, the design in `docs/game-interface.md` section 20):
-- **Committed first:** UA in `BUILD-PLAN.md` (`2323c10`), the review unchanged (`b5c90d4`), the decisions D24-D26
-  (`b456deb`), the 6b-R design before code (`da147ff`).
+- **Committed first:** UA in `BUILD-PLAN.md` (`3f0c5ec`), the review unchanged (`7226ff2`), the decisions D24-D26
+  (`0229f18`), the 6b-R design before code (`879edb4`).
 - **Remediation, all confirmed by tests or runs** (matrix in 6b-R-1): jointly owned C memory with process lifetime
   under a real library (C1); records cover `entvars_t` only (C2); one hosting per process (C3); a narrow public API
   with `unsafe trait GameLibrary` (H1); the context lent down to nested `OnFreeEntPrivateData` and `SetAbsBox`
@@ -433,7 +433,7 @@ Session 23 (you accepted 6a and the S4-CF preliminary results (D23), asked for 6
   on i686), wasm32 builds of 15 crates, three targets equal, `cmd_replay` equal, hygiene clean. **The browser join
   was not rerun**: its guard needs 8,000 MB of host free commit; 7.8 GB, then 5.9 GB were free. Committed,
   not pushed.
-- **S4-CF** (`exp/s4-cf`, `94c482f`): pinned versions, local workerd measurements, the texture file and the naming
+- **S4-CF** (`exp/s4-cf`, `e83bdf1`): pinned versions, local workerd measurements, the texture file and the naming
   conventions are done and committed there; nothing touched Cloudflare. Deployment waits for your separate approval.
 - **Next action: the independent review of 6b**, then 6c (`PlayerMove` through ReGameDLL, connection events,
   baselines and delta encoders through the game, M2).
@@ -451,7 +451,7 @@ Session 22 (you accepted task 5c, recorded M0-native, and started task 6; detail
 - **Same-bounds consistency** (6a-3): `studio_bounds` ported; equal bit for bit to the unmodified client's answers
   for 52 models (260 answers in the S3 captures).
 - **Plan additions:** the playtesting and live diagnostics milestone (PT) in `BUILD-PLAN.md`.
-- **S4-CF** (decision D22) lives on branch `exp/s4-cf` (`e1d8f28`), waiting for your approval before anything touches
+- **S4-CF** (decision D22) lives on branch `exp/s4-cf` (`519aaa3`), waiting for your approval before anything touches
   Cloudflare; see that branch's `docs/cloudflare-feasibility.md`. Its synthetic-game spawn fix is not on this branch yet.
 - **Checks:** 390 tests pass; three targets equal; `cmd_replay` equal; Clippy, wasm-check, Miri (new tests), hygiene
   clean. The browser join was not rerun (its memory guard refused: 5.4 GB free of 8 GB needed). Committed, not pushed.
@@ -656,7 +656,7 @@ kept behind an isolated C ABI adapter, and asked for task 3 with oracle-first pa
   - three spots of overflow-prone arithmetic, found in review;
   - a latent bug in the dump reader (an empty file was accepted), found by its own test.
 - **Checks:** workspace 264 passed, 1 ignored; Clippy clean (host, i686, fuzz); hygiene clean. Commits on `stage/s4`:
-  `0a40883` (D21), `de183f5` (task 3). Nothing pushed.
+  `c30aeb0` (D21), `cf732b8` (task 3). Nothing pushed.
 - **Next action: task 4, `csrs-world`**: plain traces against `sse2full-cov-*` and the 2c random queries, bit for bit, on
   top of `csrs-bsp`; then entities, then studio hitboxes.
 - **Machine state:**
@@ -708,7 +708,7 @@ and M2 need, studio hitboxes left to task 4):
   - every resource-list entry at the call log's index or explained (the map, its inline models, the 2 WADs it uses);
   - hull sizes equal to `svc_serverdata`.
 - **Checks:** workspace 232 passed, 1 ignored; Clippy clean (host, i686, fuzz); hygiene clean. Commit on
-  `stage/s4`: `8b95aff`. Nothing pushed.
+  `stage/s4`: `5720510`. Nothing pushed.
 - **Next action: task 3, `csrs-bsp`** (evaluate `goldsrc-rs` against our reader; synthetic BSPs in tests; real
   maps checked privately against 2d's six facts).
 - **Machine state:**
@@ -718,7 +718,7 @@ and M2 need, studio hitboxes left to task 4):
   - no containers running.
 
 Session 14, S4 start (D20: proceed to S4 with the rules in `BUILD-PLAN.md`, stage S4):
-- **`stage/s4`** branches from `main` at `13ef58e`.
+- **`stage/s4`** branches from `main` at `f3866e5`.
 - **`BUILD-PLAN.md`, stage S4, refined:** the D20 rules; four crates (`csrs-bsp`, `csrs-world`, `csrs-engine` with no
   `unsafe`, and `csrs-gamedll`, the only FFI crate); oracles before code (task 2: SSE2 world queries already
   recorded, an engine-call log, random queries through the SSE2 engine, BSP facts); milestones M1-M4 against the
@@ -750,7 +750,7 @@ Session 14, S4 start (D20: proceed to S4 with the rules in `BUILD-PLAN.md`, stag
   - limit: pmove queries see only the physents near the players, so pmove's water answers stay with the
     `sse2full-cov-*` recordings.
 - **Checks:** workspace 228 passed, 1 ignored; Clippy clean (host, i686, fuzz); hygiene clean. Commits on
-  `stage/s4`: `2c3c88f` (plan, task 1), `7cf5665` (2a), `70ceb3f` (2c). Nothing pushed.
+  `stage/s4`: `1cc6de2` (plan, task 1), `50bb5a1` (2a), `9a203d0` (2c). Nothing pushed.
 - **Next action: task 2b (the engine-call log), then 2d (BSP facts).**
   - 2b, proposal: typed logging hooks in `csrs-spy` for the census functions whose arguments and results matter to
     M1 and M2 (precache, model and entity lifecycle, strings, cvars, traces, sounds, light styles, entity
@@ -769,7 +769,7 @@ Session 14, S3 closure (you accepted S3 with its four documented limitations and
 - `docs/s3-results.md`: status closed; the `svc_packetentities` criterion is now described as **partially
   verified** (codec equal to the engine's C on random cases, every captured frame round-trips; the engine's C decoder
   was not run on the captured frames); a "Closure (D20)" section lists the accepted limitations.
-- Checks before the merge, on `stage/s3` at `c24f23c`: `main` (`70803ff`) is its ancestor, so the merge is a
+- Checks before the merge, on `stage/s3` at `623da06`: `main` (`2e0cdb1`) is its ancestor, so the merge is a
   fast-forward; workspace 225 passed and 1 ignored; Clippy clean (host, i686, fuzz); hygiene clean (332 files).
 - Fuzzing kept: `fuzz/`, the regression tests and the local corpus (109 MB). The `csrs-fuzz` image is kept too:
   the disk has room, and it can be rebuilt from `fuzz/Dockerfile` (base pinned by digest, `nightly-2026-12-08`,
@@ -1026,7 +1026,7 @@ Session 12 (2026-12-08), after your decisions (D18, `BUILD-PLAN.md` section 12):
 - **Hygiene.** `.gitignore` now covers `csrs-a0-stage/` (403 MB) and `csrs-a0-stage-removed/` (1.9 MB) in the repo
   root: staged assets, which is game data. `csrs-a0-stage/` is the only staged tree on this machine and the browser
   harnesses' `STAGE`, so it stays. `play-local.sh` defaults to `~/csrs-a0-stage`, which does not exist.
-- **S3 started** on `stage/s3` (from `main` at `70803ff`). Task 1 committed (`5624ee7`): `crates/csrs-capture`
+- **S3 started** on `stage/s3` (from `main` at `2e0cdb1`). Task 1 committed (`e650f41`): `crates/csrs-capture`
   (byte-transparent capture proxy, 12 tests) and `e2e/s3/capture.sh` (two browsers on the original ReGameDLL through
   the proxy, with a memory watchdog). **Next action:** the first reference capture,
   `GAME_DATA=~/code/csjs/website/public/game-data STAGE=~/code/csjs-rs/csrs-a0-stage VALVE_ZIP=~/code/csjs/website/public/valve.zip e2e/s3/capture.sh cap1`.
@@ -1038,8 +1038,8 @@ S3 without extending S1; clippy approved.
 
 Session 11 (2026-12-08), after your decisions (D17, `BUILD-PLAN.md` section 12):
 - **Before S1.**
-  - Sessions 9 and 10 were committed as `df6b123` after tests, hygiene and a diff review. The D17 docs were committed as
-    `af46da1`: `BUILD-PLAN.md` (S2 status, S1 tasks amended, git rule 7), `docs/world-query.md` (as built),
+  - Sessions 9 and 10 were committed as `134aa39` after tests, hygiene and a diff review. The D17 docs were committed as
+    `b75d621`: `BUILD-PLAN.md` (S2 status, S1 tasks amended, git rule 7), `docs/world-query.md` (as built),
     `docs/pmove-format.md` (hidden-counter audit), `docs/licensing.md` section 4 and `NOTICE`.
 - **S1** (`docs/s1-results.md`):
   - **`crates/csrs-abi`** (D1): ABI types and tables, 711 generated layout assertions (i386 = wasm32), 51 constant checks.
@@ -1099,7 +1099,7 @@ Open (not blockers for S2, D16): the client's prediction-only paths and cumulati
 (when needed); S2 criterion 3 (met in S1, session 11).
 
 Session 9 (2026-12-07):
-- **Commit** of the 31 session 8 files (your decision 1): `2ca37fd`, hygiene clean.
+- **Commit** of the 31 session 8 files (your decision 1): `137a368`, hygiene clean.
 - **Primary strict reference (your decision 4).** C1-C4 recorded with the SSE2 library **and** the SSE2 engine
   (`e2e/s05/out/sse2full-cov-*`, label `sse2-lib+sse2-engine`). Streams valid, v1 = v2 in all 21,342 `PM_Move` calls, and the
   SSE2 library replays them bit for bit (21,346 of 21,346 calls). The x87 library on them: 4 path differences, all with the
@@ -1127,7 +1127,7 @@ Session 9 (2026-12-07):
 Open then: your approval of `csrs-math` (given 2026-12-08, D16); free-run drift, the client's `server == 0` paths and
 the live prediction check (S4); `atan2f`, `acosf`, `powf` (deferred, D16).
 
-Session 8 (2026-12-07): S2 references built (D14), committed in `2ca37fd`: x87 and SSE2 reference builds, instruction
+Session 8 (2026-12-07): S2 references built (D14), committed in `137a368`: x87 and SSE2 reference builds, instruction
 census, pm-replay, re-ask of world queries, `experiments/libm-parity/`, `docs/float-determinism.md` rewritten.
 
 Session 7 (2026-12-07): **A0 signed off by you (2026-12-07). Stage S0.5 (spy shim) closed**, including D12 (every
@@ -1139,7 +1139,7 @@ Decisions in session 6: D8 (local first), D9 (R2 with the `cf` CLI), D10 (keep g
 
 Session 5 (2026-11-29, superseded by D8 and D9): **A0.5 prepared; plan amended 2026-11-29 (section 4b: CORS through the shared cache, 7e checks use GET and test it), and scripted:
 `scripts/a0-hosting.sh` (plan section 0; tested offline against a mock API only). Owner actions not yet run.**
-The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your `bc68c7f` (BUILD-PLAN.md).
+The study (sessions 1-2) is complete on `main`: `30f9bb3`, `77bbf7a`, plus your `3e91b82` (BUILD-PLAN.md).
 
 ## Stage S0.5 progress (`BUILD-PLAN.md`, stage S0.5)
 | Task | State |
@@ -1165,17 +1165,17 @@ The study (sessions 1-2) is complete on `main`: `1655192`, `0fe2aa7`, plus your 
 ## Stage A0 progress (`BUILD-PLAN.md` section 7, results in `docs/a0-results.md`)
 | Task | State | Commit |
 |---|---|---|
-| A0.0 sign-on timeout probe | done: the server's `sv_connect_timeout` (60 s) drops a held sign-on 61 s after the WebSocket opens; with 180 s, a 120 s hold works | `3c65737` |
-| A0.1 `csrs-assets scan` | done: 12 tests on synthetic data; real data gives 5,095 files and 761,972,562 B, identical to `valve.zip` | `a85c247` |
-| A0.2 `deps <map>` | done: identical to the experiment on `de_dust2`/`cs_office`; all 150 maps parse with every texture resolved; `goldsrc-rs` evaluated (agrees on 150/150 maps, not adopted) | `4ed6528` |
-| `sv_connect_timeout 180` (your decision) | patch in `patches/csjs/`, verified by mounting it in the probe (120 s hold playable). **Applied by you** in the fork: `0a99082` on `main` (only `server.cfg`, same change as the patch file); `csjs-public-server:latest` rebuilt (`5c40287b958b`), its `/csjs/cstrike/server.cfg` checked identical to the committed file | patch file `4ed6528`; fork `0a99082` |
-| A0.3 `trace`, `sets`, `plan-upload` | done: 25 CS maps traced; `global` 499 files / 47.2 MB and the `de_dust2`/`cs_office` sets identical to the study; upload plan 4,887 objects, 54.2 % stored size with gzip; 35 tests | `629bc36` |
-| CDN compression check | done: Cloudflare compresses none of our types by default; your default applies (gzip compressible types, MP3 as is); keys without extension may need a Cache Rule (A0.5) | `792e8e0` |
-| A0.4 manifest format 1 | done: `schema/manifest-v1.schema.json`, `build` field, `stored`/`stored_size` optional; 42 tests; checked with Python `jsonschema` | `792e8e0` |
-| A0.5 hosting, R2 (D9) | **done**: bucket, custom domain, CORS, cache and header rules; 4,889 objects uploaded and checked; browser visits from R2 pass (see Cloudflare section and `a0-results.md`). The session 5 curl script stays parked | `b560e32`, this session |
-| A0.5 local hosting (D8) | `csrs-assets serve`: serves the staged `a/` and `m/` keys with the R2 plan's headers plus CORS, logs each request with bytes sent; 52 tests (45 + 7: serve over loopback, `apply_base`) | `95af123` |
+| A0.0 sign-on timeout probe | done: the server's `sv_connect_timeout` (60 s) drops a held sign-on 61 s after the WebSocket opens; with 180 s, a 120 s hold works | `6005b76` |
+| A0.1 `csrs-assets scan` | done: 12 tests on synthetic data; real data gives 5,095 files and 761,972,562 B, identical to `valve.zip` | `d6513d1` |
+| A0.2 `deps <map>` | done: identical to the experiment on `de_dust2`/`cs_office`; all 150 maps parse with every texture resolved; `goldsrc-rs` evaluated (agrees on 150/150 maps, not adopted) | `ae49a46` |
+| `sv_connect_timeout 180` (your decision) | patch in `patches/csjs/`, verified by mounting it in the probe (120 s hold playable). **Applied by you** in the fork: `0a99082` on `main` (only `server.cfg`, same change as the patch file); `csjs-public-server:latest` rebuilt (`5c40287b958b`), its `/csjs/cstrike/server.cfg` checked identical to the committed file | patch file `ae49a46`; fork `0a99082` |
+| A0.3 `trace`, `sets`, `plan-upload` | done: 25 CS maps traced; `global` 499 files / 47.2 MB and the `de_dust2`/`cs_office` sets identical to the study; upload plan 4,887 objects, 54.2 % stored size with gzip; 35 tests | `d4e7061` |
+| CDN compression check | done: Cloudflare compresses none of our types by default; your default applies (gzip compressible types, MP3 as is); keys without extension may need a Cache Rule (A0.5) | `9dce007` |
+| A0.4 manifest format 1 | done: `schema/manifest-v1.schema.json`, `build` field, `stored`/`stored_size` optional; 42 tests; checked with Python `jsonschema` | `9dce007` |
+| A0.5 hosting, R2 (D9) | **done**: bucket, custom domain, CORS, cache and header rules; 4,889 objects uploaded and checked; browser visits from R2 pass (see Cloudflare section and `a0-results.md`). The session 5 curl script stays parked | `a92108e`, this session |
+| A0.5 local hosting (D8) | `csrs-assets serve`: serves the staged `a/` and `m/` keys with the R2 plan's headers plus CORS, logs each request with bytes sent; 52 tests (45 + 7: serve over loopback, `apply_base`) | `16b52fd` |
 | A0.6 loader | fork clone `private/csjs-fork`, branch `a0-loader`: `asset-store.ts` (IndexedDB by SHA-256, LRU that never evicts base/global), `manifest-assets.ts`, `server-info.ts` (`info` query to prefetch the server's map), wiring in `client.ts`/`persistence.ts`, website asset URL setting. Mixed-case font name bug found in the browser run and fixed; client tests 63/63; `persist()` asserted, timing flake fixed. **`run.sh visits` passes**: first visit 59.3 MB / 14.0 s vs `valve.zip` 421.9 MB / 28.1 s; second visit 0 B; `changelevel cs_office` 40 files / 8.9 MB, exactly as predicted; corrupted entry re-fetched | fork clone `f6672d2`, `bffad43`, `ca57f7b`, `e313ee7` |
-| A0.7 base set | `csrs-assets` `base` step (`sets.rs`: folds a recorded client-only list into `sets.base`); harness `e2e/a0/` written. First `run.sh trace` crashed the session (see below); **re-run with a 5 GiB browser cap passed**: playable at 28.1 s on `de_dust2`, 639 files / 117,207,295 B read. **Base set: 124 files, 6.5 MB, then 130 / 6.6 MB with the six shell-casing sounds** (map WADs the engine only indexes excluded; `a0-results.md`) | `95af123`, `e2ebc5c` |
+| A0.7 base set | `csrs-assets` `base` step (`sets.rs`: folds a recorded client-only list into `sets.base`); harness `e2e/a0/` written. First `run.sh trace` crashed the session (see below); **re-run with a 5 GiB browser cap passed**: playable at 28.1 s on `de_dust2`, 639 files / 117,207,295 B read. **Base set: 124 files, 6.5 MB, then 130 / 6.6 MB with the six shell-casing sounds** (map WADs the engine only indexes excluded; `a0-results.md`) | `16b52fd`, `f652e70` |
 | A0.8 fallbacks | **done**: map-set removal recovered by the server-precache fallback; whole-manifest removal recovered by the engine's `dlfile` over WebSocket (first test of that path); asset server down falls back to `valve.zip` | this session |
 
 ## Session 6, Cloudflare (D9; your approval 2026-12-07; all with `cf` 1.0.0-rc.7)
@@ -1213,7 +1213,7 @@ Done, in order:
 
 ## Session 6 (2026-12-07)
 - Progress review, then **D8** (see Decisions). `BUILD-PLAN.md`: D8 added to section 12, S6b struck, A0.5 rewritten as local.
-- Committed session 5 as `d699182`. Everything after that is uncommitted: `BUILD-PLAN.md`, `crates/csrs-assets` (`serve.rs`,
+- Committed session 5 as `7b53ee8`. Everything after that is uncommitted: `BUILD-PLAN.md`, `crates/csrs-assets` (`serve.rs`,
   `sets.rs` base step, `main.rs`, tests), `e2e/a0/` (harness), and the fork clone's `a0-loader` working tree.
 - `e2e/a0/`: `prepare.sh` copies the built client into gitignored `work/` and adds a test-only hook to the copy;
   `run.sh <trace|visits|fallback-zip>` runs the unmodified `csjs-public-server`, `csrs-assets serve` and headless Chromium
@@ -1262,8 +1262,8 @@ Earlier (session 5 and before):
 - **History rewritten (2026-11-28, your decision):** the production hostname was in `BUILD-PLAN.md` in five local commits.
   - `git filter-branch --index-filter` on `main` and `stage/a0` only. It rewrote that one blob, using sed rules from a gitignored
     file, so the hostname never appeared on a command line. Commit messages and author fields had no hits, so there was no message filter.
-  - Old -> new: `362868d`->`bc68c7f`, `c4cfb5b`->`a85c247`, `5c048eb`->`3c65737`, `876b741`->`4ed6528`, `20e12b1`->`629bc36`,
-    `806f2a5`->`792e8e0`. `1655192` and `0fe2aa7` are unchanged.
+  - Old -> new: `362868d`->`3e91b82`, `c4cfb5b`->`d6513d1`, `5c048eb`->`6005b76`, `876b741`->`ae49a46`, `20e12b1`->`d4e7061`,
+    `806f2a5`->`9dce007`. `30f9bb3` and `77bbf7a` are unchanged.
   - Each new commit differs from the old one only in `BUILD-PLAN.md`; messages, authors and dates are unchanged, and the final
     tree is identical. Then: `refs/original/` deleted, reflog expired, `gc --prune=now`.
   - Verified clean: `git log --all -S` (with and without `-i`), every blob of every commit, every object in the store, and
