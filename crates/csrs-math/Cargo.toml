@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0 WITH LLVM-exception
+[package]
+name = "csrs-math"
+version = "0.1.0"
+description = "Deterministic single-precision sine and cosine: a Rust port of Arm optimized-routines, bit for bit equal to glibc 2.36 on i686, x86_64 and wasm32"
+edition.workspace = true
+rust-version.workspace = true
+# This crate holds only the translated Arm code and its tests, and keeps Arm's licence
+# (LICENSE, copied unchanged from upstream). The rest of the repository is GPL-3.0-or-later.
+license = "MIT OR Apache-2.0 WITH LLVM-exception"
+publish = false
+
+[dependencies]

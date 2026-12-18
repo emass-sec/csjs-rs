@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-pmove"
+version = "0.1.0"
+description = "Counter-Strike player movement in Rust: a bit-for-bit port of ReGameDLL's pm_shared (S2)"
+edition.workspace = true
+license.workspace = true
+# expose_provenance (callbacks that write the player-move struct, see world.rs)
+rust-version = "1.84"
+publish = false
+
+[dependencies]
+csrs-math = { path = "../csrs-math" }

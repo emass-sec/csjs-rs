@@ -12,10 +12,13 @@
 //! `pmove.bin`, `pmove-v2.bin`, `spy.log`. The FFI layer is built for i686 Linux only; the recording logic is
 //! target-independent and unit-tested on the host.
 pub mod names;
+pub mod compare;
 pub mod coverage;
 pub mod director;
+pub mod fpenv;
 pub mod pmq;
 pub mod record;
+pub mod stream;
 
 #[cfg(all(target_arch = "x86", target_os = "linux"))]
 mod ffi;
@@ -23,3 +26,5 @@ mod ffi;
 mod ffi_pm;
 #[cfg(all(target_arch = "x86", target_os = "linux"))]
 mod ffi_director;
+#[cfg(all(target_arch = "x86", target_os = "linux"))]
+mod ffi_reask;

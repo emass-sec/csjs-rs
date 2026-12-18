@@ -38,6 +38,21 @@ static mut CUR: *mut u8 = core::ptr::null_mut();
 /// The game's filter for the `*Ex` query in progress.
 static mut CUR_FILTER: usize = 0;
 static mut STUCK_LAST: *const u8 = core::ptr::null();
+/// The floating-point environment last written to the stream (x87 control word, MXCSR).
+static mut FPENV: Option<(u16, u32)> = None;
+
+/// Writes the floating-point environment to the stream when it differs from the last one written
+/// (always for the first call). `when`: "before" or "after" the call.
+unsafe fn note_fpenv(seq: u32, when: &str) {
+    // MXCSR bits 0-5 are sticky exception flags that any inexact result sets: not part of the mode.
+    let (cw, mx) = crate::fpenv::read();
+    let now = (cw, mx & !0x3f);
+    if FPENV != Some(now) {
+        FPENV = Some(now);
+        let default = if crate::fpenv::is_default(now.0, now.1) { "default" } else { "NOT default" };
+        info(&format!("fpenv seq={seq} {when} call: {} ({default})\n", crate::fpenv::describe(now.0, now.1)));
+    }
+}
 
 /// Per-call state. Locked only for short moments, never across a call into the engine or the game.
 struct Call {
@@ -68,6 +83,15 @@ pub fn open(dir: &Path) -> Result<(), String> {
         pm::SIZE, pm::HEAD, pm::CMD_SIZE, pm::MOVEVARS_SIZE, pm::PHYSINFO_SIZE, pm::HULLS_SIZE, L::PHYSENT_SIZE, L::PMTRACE_SIZE, L::TRACE_T_SIZE
     );
     pmq::chunk(&mut head, kind::STREAM_INFO, info.as_bytes());
+    // Which reference build produced this stream (set by the runner: e2e/s05/scenario.sh).
+    let label = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty() && !v.contains('\n'));
+    let reference = format!(
+        "reference={}\ngame_library_sha256={}\nengine_sha256={}\n",
+        label("CSRS_SPY_REFERENCE").unwrap_or_else(|| "unlabelled".into()),
+        label("CSRS_SPY_GAMELIB_SHA256").unwrap_or_else(|| "unknown".into()),
+        label("CSRS_SPY_ENGINE_SHA256").unwrap_or_else(|| "unknown".into())
+    );
+    pmq::chunk(&mut head, kind::STREAM_INFO, reference.as_bytes());
     w.write_all(&head).map_err(|e| e.to_string())?;
     unsafe { csrs_spy_con_hook = con_record as *const () as usize };
     *STREAM.lock().unwrap() = Some(Stream { w, seq: 0 });
@@ -685,6 +709,7 @@ pub unsafe fn record_call(p: *mut u8, entry: u8, server: i32, time: f32, call: i
         }
     }
     csrs_spy_con_orig = [ORIG[3], ORIG[4], ORIG[5]];
+    note_fpenv(seq, "before");
     CUR = p;
     *CALL.lock().unwrap() = Some(Call { buf, seq, next_ordinal: 0, queries: 0, depth: 0, hulls: Vec::new() });
 
@@ -692,10 +717,14 @@ pub unsafe fn record_call(p: *mut u8, entry: u8, server: i32, time: f32, call: i
 
     let c = CALL.lock().unwrap().take();
     CUR = core::ptr::null_mut();
+    note_fpenv(seq, "after");
     for i in 0..CALLBACKS {
         if ORIG[i] != 0 {
             core::ptr::write_unaligned(p.add(pmq::FNS[i].3) as *mut usize, ORIG[i]);
         }
+    }
+    if entry == 1 {
+        crate::ffi_reask::note_live_call(p);
     }
     let Some(mut c) = c else { return };
     let mut a = Enc::default();

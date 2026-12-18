@@ -1,0 +1,16 @@
+target: 32 bits, range |x| <= 6.2831855
+inputs tested: 2173837240 (zeros counted twice)
+glibc sincosf differs from glibc sinf/cosf: 0
+glibc sinf vs libm::sinf: 2021476 differ, max 1 ulp
+glibc cosf vs libm::cosf: 848060 differ, max 1 ulp
+differ from the rounded double: glibc sinf 2041926, libm sinf 21654, glibc cosf 892972, libm cosf 45760
+  x=4.4363303e-4 (0x39e8976b): glibc sin 0x39e8976b cos 0x3f7ffffe, libm sin 0x39e8976a cos 0x3f7ffffe
+  x=-4.4363303e-4 (0xb9e8976b): glibc sin 0xb9e8976b cos 0x3f7ffffe, libm sin 0xb9e8976a cos 0x3f7ffffe
+  x=5.589426e-4 (0x3a128601): glibc sin 0x3a128601 cos 0x3f7ffffd, libm sin 0x3a128600 cos 0x3f7ffffd
+  x=-5.589426e-4 (0xba128601): glibc sin 0xba128601 cos 0x3f7ffffd, libm sin 0xba128600 cos 0x3f7ffffd
+  x=9.557784e-4 (0x3a7a8d34): glibc sin 0x3a7a8d32 cos 0x3f7ffff8, libm sin 0x3a7a8d31 cos 0x3f7ffff8
+  x=-9.557784e-4 (0xba7a8d34): glibc sin 0xba7a8d32 cos 0x3f7ffff8, libm sin 0xba7a8d31 cos 0x3f7ffff8
+  x=8.061347e-4 (0x3a5352c9): glibc sin 0x3a5352c8 cos 0x3f7ffffb, libm sin 0x3a5352c7 cos 0x3f7ffffb
+  x=-8.061347e-4 (0xba5352c9): glibc sin 0xba5352c8 cos 0x3f7ffffb, libm sin 0xba5352c7 cos 0x3f7ffffb
+  x=1.3471311e-3 (0x3ab09238): glibc sin 0x3ab09235 cos 0x3f7ffff1, libm sin 0x3ab09234 cos 0x3f7ffff1
+  x=-1.3471311e-3 (0xbab09238): glibc sin 0xbab09235 cos 0x3f7ffff1, libm sin 0xbab09234 cos 0x3f7ffff1
