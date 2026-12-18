@@ -25,6 +25,7 @@
 //! of a damaged BSP). They never *produce* a defective message: every message they name is one the
 //! engine sends in normal operation, and the formats in [`oob`] are the senders' own.
 
+#![forbid(unsafe_code)]
 pub mod client;
 pub mod cmd;
 pub mod map_crc;

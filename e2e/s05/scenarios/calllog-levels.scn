@@ -1,0 +1,15 @@
+# S4 task 6c: the engine-call log (CALLLOG=1) across level changes between distinct maps, on the C reference.
+# No players: each map loads, spawns its entities, activates and runs for six seconds, then the engine's own
+# `changelevel` moves on. The maps were chosen because each reaches one engine slot the Rust adapter lacked after
+# 6b-R: de_inferno pfnTraceLine, de_aztec pfnModelFrames, de_cbble pfnFindEntityByString, cs_office pfnGetModelPtr.
+# The session returns to a map loaded in the middle (de_inferno) and to the first map (de_dust2).
+# Record with: ENGINE=target/refs/engine-sse2/xash REFERENCE=x87-lib+sse2-engine CALLLOG=1 \
+#   SERVER_ARGS="+sv_hibernate_when_empty 0" e2e/s05/scenario.sh e2e/s05/scenarios/calllog-levels.scn de_dust2 <name>
+0 mark levels
+6 changelevel de_inferno
+12 changelevel de_aztec
+18 changelevel de_cbble
+24 changelevel cs_office
+30 changelevel de_inferno
+36 changelevel de_dust2
+42 end

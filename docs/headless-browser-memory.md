@@ -1,6 +1,7 @@
 # Headless browser: slowdown and memory growth after firing (open issue)
 
-Status: **observed** (measured in the S0.5 runs on 2026-12-07); **cause unknown** (no hypothesis tested yet).
+Status: **observed** (measured in the S0.5 runs on 2026-12-07); **cause narrowed, not found** (S4 6c part 5, 2026-12-13:
+the addendum at the end and `docs/s4-results.md` 6c-17).
 Affects: the e2e harness (`e2e/a0/drive.mjs`, `e2e/s05/run.sh`): headless Chromium in the
 `mcr.microsoft.com/playwright:v1.65.1-noble` image, the fork's browser client, two clients on one machine (4 cores, 11 GiB).
 It does not affect the server: game state, messages and movement records stay correct (`docs/s05-results.md`).
@@ -141,3 +142,24 @@ too.
   run from taking the VM down.
 - `cap1` is still useful. `csrs-capture summary --prefix` reads its 7,520 records up to the lost page: about
   140 s of two clients through join, menus, buying, chat and firing.
+
+## Addendum (S4 6c part 5, 2026-12-13): measured per process, against C, with the causes removed one at a time
+
+Details and tables: `docs/s4-results.md` 6c-17; runs `private/s4/net/{bm4,bm8,ab4-ab7}-*`; harness
+`e2e/s4/browser-memory.sh` and `.py`, `e2e/lib/session-watch.sh` [verified, ran].
+- **It is the browser's main process**, not the page. Sampled per process from the host every 5 s: from the spawn the
+  browser process grows at 14-29 MB/s; the page's wasm memory (256 MB) and JavaScript heap (12 MB), node, the GPU
+  process and the utility processes stay flat. The renderer grows in some sessions, later or alongside. The earlier
+  "page's heap" reading above was inferred from the killed process's size.
+- **Both servers:** the C reference (Xash hosting ReGameDLL) grows the same way as the Rust server.
+- **Not the cause (removed, growth stayed):** input (idle after the spawn), firing (none in these runs), console
+  output, the page metrics polling, the capture proxy, Playwright's `--disable-ipc-flooding-protection`, the
+  viewport's size (400x300), game sound, the verbose diagnostics. All DevTools traffic is about 0.05 MB/s.
+- **8000 MB only delays it:** the same rates, not levelling off; exhaustion at 200-328 s instead of 92-257 s.
+- **Observed with it:** the browser process's main and IO threads busy in game (about 1 core, against 0.04 in the
+  lobby), input calls stretching because input passes through that process, and in one run memory falling again
+  (a backlog that drains, inferred).
+- **Next step, if pursued** (not done): Chromium's tracing or a heap profile of the browser process, to see what it
+  queues; or a headed browser with a real GPU, to see whether software rendering is part of it.
+- **Harness:** sessions are now stopped from outside the container (deadline, memory stall, no progress) with the
+  evidence kept, and the host sampler can no longer go stale silently (`e2e/lib/guard.sh`).

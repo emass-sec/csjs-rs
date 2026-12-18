@@ -66,7 +66,7 @@ fn answer(config: &Config, method: &str, path: &str) -> (String, Vec<u8>, serve:
 fn headers_match_the_hosting_plan() {
     let f = Fixture::new("serve-headers");
     tree(&f);
-    let config = Config { root: f.path().to_path_buf(), allow_origin: "http://127.0.0.1:3000".into() };
+    let config = Config { root: f.path().to_path_buf(), allow_origin: "http://127.0.0.1:3000".into(), objects: None };
     let (head, body, o) = answer(&config, "GET", &format!("/a/ab/{HASH}"));
     assert!(head.starts_with("HTTP/1.1 200 OK\r\n"));
     assert!(head.contains("Content-Type: application/octet-stream\r\n"));
@@ -122,7 +122,7 @@ fn serves_keep_alive_requests_over_a_socket_and_logs_bytes() {
     let listen = format!("127.0.0.1:{port}");
     let log = SharedLog::default();
     let (root, l, sink) = (f.path().to_path_buf(), listen.clone(), log.clone());
-    std::thread::spawn(move || serve::serve(Config { root, allow_origin: "*".into() }, &l, Box::new(sink)));
+    std::thread::spawn(move || serve::serve(Config { root, allow_origin: "*".into(), objects: None }, &l, Box::new(sink)));
     let mut stream = (0..100)
         .find_map(|_| TcpStream::connect(&listen).ok().or_else(|| { std::thread::sleep(std::time::Duration::from_millis(20)); None }))
         .expect("server came up");
@@ -141,6 +141,6 @@ fn serves_keep_alive_requests_over_a_socket_and_logs_bytes() {
 #[test]
 fn refuses_a_folder_without_a_pointer() {
     let f = Fixture::new("serve-empty");
-    let err = serve::serve(Config { root: f.path().to_path_buf(), allow_origin: "*".into() }, "127.0.0.1:0", Box::new(std::io::sink()));
+    let err = serve::serve(Config { root: f.path().to_path_buf(), allow_origin: "*".into(), objects: None }, "127.0.0.1:0", Box::new(std::io::sink()));
     assert!(err.unwrap_err().contains("no m/latest.json"));
 }

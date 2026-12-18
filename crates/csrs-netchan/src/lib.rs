@@ -11,6 +11,7 @@
 //! GoldSrc protocol 48 (munge, bzip2, its split header and fragment offsets in bytes) is out of
 //! scope and not implemented.
 
+#![forbid(unsafe_code)]
 pub mod chan;
 pub mod cookie;
 pub mod info;

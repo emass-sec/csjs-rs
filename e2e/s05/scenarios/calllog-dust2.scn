@@ -1,0 +1,22 @@
+# S4 task 2b: the engine-call log (CALLLOG=1) for milestones M1 and M2 on de_dust2. The log covers the map load
+# and entity spawns (M1); then two fake players join, spawn and walk (M2's player path, without the network),
+# and one drops a weapon (a TOSS entity that falls, lands and is touched). One team, so no game-commencing restart.
+player A 1
+player B 1
+
+0 mark walk
+0 A move 250 0 0
+0 B move 0 250 0
+1.5 A move 0 0 0
+1.5 B move 0 0 0
+1.5 mark jump and duck
+1.5 A buttons jump
+1.6 A buttons none
+2.5 A buttons duck
+3 A buttons none
+3 mark drop weapon
+3 A cmd drop
+4 mark walk over the weapon
+4 A move 250 0 0
+5 A move 0 0 0
+6 end

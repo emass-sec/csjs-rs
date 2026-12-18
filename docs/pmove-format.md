@@ -49,7 +49,7 @@ at replay time.
 | Kind | Name | Payload |
 |---|---|---|
 | 0x01 | STREAM_INFO | text `key=value` lines: format version, layout sizes, recording notes, game-state availability. May repeat |
-| 0x10 | CALL_BEGIN | `u32` seq (consecutive from 0 over the stream), `u8` entry (0 `PM_Init`, 1 `PM_Move`), `i32` server argument (-1 for `PM_Init`), `f32` server time, `i32` `player_index` |
+| 0x10 | CALL_BEGIN | `u32` seq (consecutive from 0 over the stream), `u8` entry (0 `PM_Init`, 1 `PM_Move`, 2 synthetic: a batch of the spy's own queries in wq-random mode, only in `pmove-random.bin`, S4 task 2c), `i32` server argument (-1 for `PM_Init` and synthetic calls), `f32` server time, `i32` `player_index` |
 | 0x11 | STATE_BEFORE | head[592], `usercmd_t`[52], `i32` nummoveent, `i32` numvisent, physinfo[256], movevars[160], player_mins/maxs[96], `i32` runfuncs |
 | 0x12 | ENTITIES | `u8` list, `u32` count, then per entity: `physent_t`[224], str model name, `i32` model type. One chunk per list (physents, moveents, visents) |
 | 0x13 | GAME_STATE | str name, `u32` length, bytes. Today: `rgStuckLast` (256 B, game library global, read through its exported symbol) |

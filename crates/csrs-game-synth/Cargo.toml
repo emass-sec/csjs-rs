@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-game-synth"
+version = "0.1.0"
+description = "Stage S4: a small synthetic native game on csrs-game (map entities, a walking player, doors, tossed items)"
+edition.workspace = true
+license.workspace = true
+# csrs-pmove-world's minimum (ptr::without_provenance_mut)
+rust-version = "1.84"
+publish = false
+
+[dependencies]
+csrs-game = { path = "../csrs-game" }
+csrs-math = { path = "../csrs-math" }
+csrs-pmove = { path = "../csrs-pmove" }
+csrs-pmove-world = { path = "../csrs-pmove-world" }
+
+[dev-dependencies]
+# tests/net.rs (S4 task 5c): a scripted client on S3's client-side crates.
+csrs-bitio = { path = "../csrs-bitio" }
+csrs-delta = { path = "../csrs-delta" }
+csrs-msg = { path = "../csrs-msg" }
+csrs-netchan = { path = "../csrs-netchan" }
+csrs-signon = { path = "../csrs-signon" }
+csrs-engine = { path = "../csrs-engine" }
+csrs-probe = { path = "../csrs-probe" }
+csrs-bsp = { path = "../csrs-bsp", features = ["testkit"] }

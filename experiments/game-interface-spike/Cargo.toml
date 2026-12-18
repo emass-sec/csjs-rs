@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "game-interface-spike"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Throwaway spike for S4 task 5a: one engine core over two entity stores (native typed, C layout), re-entrant callbacks, stale handles"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]

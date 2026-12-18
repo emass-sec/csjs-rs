@@ -27,6 +27,8 @@ use crate::upload::{gzip, object_key};
 pub struct Staged {
     pub written: usize,
     pub kept: usize,
+    /// Objects found in the shared stage (`--shared`) and not written here.
+    pub shared: usize,
     pub bytes: u64,
     /// Object key of the manifest (`m/<build-id>.json`).
     pub manifest_key: String,
@@ -67,7 +69,16 @@ fn write(path: &Path, data: &[u8]) -> Result<(), String> {
 }
 
 pub fn stage(manifest: &Manifest, index: &Index, out: &Path) -> Result<Staged, String> {
+    stage_with(manifest, index, None, None, out)
+}
+
+/// [`stage`] with a profile overlay (`stage --overlay`, S4 task 9): a name is looked up in the overlay first, then in
+/// the game data. With `shared` (`stage --shared`, another staged tree, the reference's), an object that tree already
+/// holds with the expected size is not written: `serve --objects` serves it from there. A manifest naming a
+/// server-only file is refused ([`crate::profile::check_browser`]).
+pub fn stage_with(manifest: &Manifest, index: &Index, overlay: Option<&Index>, shared: Option<&Path>, out: &Path) -> Result<Staged, String> {
     manifest.validate()?;
+    crate::profile::check_browser(manifest)?;
     let out = outside_git(out)?;
     let mut result = Staged::default();
     let mut seen = BTreeSet::new();
@@ -82,7 +93,14 @@ pub fn stage(manifest: &Manifest, index: &Index, out: &Path) -> Result<Staged, S
             result.bytes += expected;
             continue;
         }
-        let (_, source, _) = index.get(name).filter(|(n, _, _)| *n == name.as_str()).ok_or_else(|| format!("{name}: not in the game data"))?;
+        if shared.is_some_and(|s| std::fs::metadata(s.join(object_key(&entry.sha256))).map(|m| m.len() == expected).unwrap_or(false)) {
+            result.shared += 1;
+            continue;
+        }
+        let in_overlay = overlay.and_then(|o| o.get(name)).filter(|(n, _, _)| n.eq_ignore_ascii_case(name));
+        let (_, source, _) = in_overlay
+            .or_else(|| index.get(name).filter(|(n, _, _)| *n == name.as_str()))
+            .ok_or_else(|| format!("{name}: not in the game data"))?;
         let data = std::fs::read(source).map_err(|e| format!("{}: {e}", source.display()))?;
         let sha: String = Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
         if data.len() as u64 != entry.size || sha != entry.sha256 {

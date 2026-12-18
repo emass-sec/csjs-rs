@@ -1,0 +1,5 @@
+# S4 task 3a: the brush-model dump (BSPDUMP=1). The spy writes models.bin at the first server frame, after the
+# map has loaded and its entities have spawned. One player, because the director needs one to run a scenario.
+player A 1
+
+1 end

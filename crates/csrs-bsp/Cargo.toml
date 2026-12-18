@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-bsp"
+version = "0.1.0"
+description = "Stage S4: BSP version 30 bytes to the brush-model data the Xash3D server derives at load time, bit for bit"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# A builder for synthetic BSP files, for tests here and in crates that use csrs-bsp.
+testkit = []
+
+[dependencies]
+csrs-text = { path = "../csrs-text" }

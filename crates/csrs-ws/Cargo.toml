@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-ws"
+version = "0.1.0"
+description = "Stage S4: RFC 6455 WebSocket framing and handshake, std only (one binary message per engine datagram)"
+edition.workspace = true
+license.workspace = true
+rust-version = "1.80"
+publish = false
+
+[dependencies]

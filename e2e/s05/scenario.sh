@@ -41,8 +41,36 @@ fi
 if [ -n "${REASK:-}" ]; then
   refmounts+=(--mount "type=bind,src=$(realpath "$REASK"),dst=/reask.bin,readonly" -e CSRS_SPY_REASK=/reask.bin)
 fi
-printf 'reference=%s\ngame_library_sha256=%s\nengine_sha256=%s\nmap=%s\nscenario=%s\n' \
-  "$reference" "$gamelib_sha" "$engine_sha" "$map" "$(basename "$scn")" > "$out/reference.txt"
+# Random world queries (S4 task 2c, crates/csrs-spy/src/ffi_wqrandom.rs): WQRANDOM=<n>[,<seed>] asks generated
+# questions at the end of the scenario; the answers go to sv-random.bin and pmove-random.bin.
+if [ -n "${WQRANDOM:-}" ]; then
+  refmounts+=(-e CSRS_SPY_WQRANDOM="$WQRANDOM")
+fi
+# Random visibility queries (S4 task 5c, crates/csrs-spy/src/ffi_visrandom.rs): VISRANDOM=<n>[,<seed>] records fat
+# PVS/PAS sets, CheckVisibility answers and probe links at the end of the scenario, in vis-random.bin.
+if [ -n "${VISRANDOM:-}" ]; then
+  refmounts+=(-e CSRS_SPY_VISRANDOM="$VISRANDOM")
+fi
+# Engine-call log (S4 task 2b, crates/csrs-spy/src/ffi_calllog.rs): CALLLOG=1 writes calllog.jsonl and
+# calllog-summary.tsv (docs/calllog-format.md).
+if [ -n "${CALLLOG:-}" ]; then
+  refmounts+=(-e CSRS_SPY_CALLLOG="$CALLLOG")
+fi
+# Generator trace (S4 task 6a): RNGTRACE=1 with an engine built from refs/patches/engine-rngtrace.patch writes
+# rng-trace.tsv, every call into the engine's random generator with its caller and state (refs/README.md).
+# Brush-model dump (S4 task 3a, crates/csrs-spy/src/ffi_mdump.rs): BSPDUMP=1 writes models.bin (format CSRSMD01,
+# crates/csrs-spy/src/mdump.rs), the engine's loaded brush models, at the first server frame.
+if [ -n "${RNGTRACE:-}" ]; then
+  refmounts+=(-e CSRS_RNGTRACE=/out/rng-trace.tsv)
+fi
+if [ -n "${BSPDUMP:-}" ]; then
+  refmounts+=(-e CSRS_SPY_BSPDUMP="$BSPDUMP")
+fi
+# Extra server arguments, e.g. SERVER_ARGS="+sv_hibernate_when_empty 0": the dedicated server otherwise sleeps 50 ms
+# per frame while no real player is connected (fake players are not counted, Xash host.c:196-198 and :458-468).
+read -r -a server_args <<< "${SERVER_ARGS:-}"
+printf 'reference=%s\ngame_library_sha256=%s\nengine_sha256=%s\nmap=%s\nscenario=%s\nserver_args=%s\n' \
+  "$reference" "$gamelib_sha" "$engine_sha" "$map" "$(basename "$scn")" "${SERVER_ARGS:-}" > "$out/reference.txt"
 cname=csrs-s05-scn-$$
 trap 'docker rm -f "$cname" >/dev/null 2>&1 || true' EXIT
 trap 'exit 130' INT TERM
@@ -60,7 +88,7 @@ docker run --rm --name "$cname" --network none \
   --entrypoint timeout csjs-public-server -s INT "$limit" \
   /csjs/xash -game cstrike -rodir /data -dll /spy/libcsrs_spy.so -console \
   +maxplayers 4 +mp_freezetime 0 +mp_roundtime 9 +mp_timelimit 0 +mp_limitteams 0 +mp_autoteambalance 0 \
-  +sys_ticrate 100 +sv_cheats 0 +map "$map" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$out/server.log" || true
+  +sys_ticrate 100 +sv_cheats 0 "${server_args[@]}" +map "$map" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$out/server.log" || true
 grep -a 'csrs-spy\|rror' "$out/server.log" | tail -40
 ls -la "$out"
 exit 0

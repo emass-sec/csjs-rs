@@ -1,0 +1,232 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# csjs-rs S4 task 6a: trace every call into the Xash3D engine's random generator (CSRS_RNGTRACE=<file>).
+# Instrumentation only; applied by scripts/build-ref.sh (PATCH=refs/patches/engine-rngtrace.patch) to the
+# container's copy of the engine source, never to the read-only reference tree. Patch level -p1 from the
+# engine root (~/code/csjs/game/engine).
+--- a/engine/common/common.c
++++ b/engine/common/common.c
+@@ -1,3 +1,7 @@
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE 1 // csrs rngtrace: dladdr
++#endif
++#include <dlfcn.h>
+ /*
+ common.c - misc functions used by dlls'
+ Copyright (C) 2008 Uncle Mike
+@@ -22,6 +26,9 @@
+ #include "const.h"
+ #include "client.h"
+ #include "library.h"
++#undef COM_SetRandomSeed // csrs rngtrace: this file defines them
++#undef COM_RandomLong
++#undef COM_RandomFloat
+ 
+ static const char *const file_exts[] =
+ {
+@@ -54,6 +61,9 @@
+ #endif	// DEBUG
+ 
+ static int idum = 0;
++static int iy = 0;          // csrs rngtrace: moved from lran1 (unchanged otherwise)
++static int iv[32];          // NTAB entries
++static unsigned int rngtrace_steps, rngtrace_refills;
+ 
+ #define MAX_RANDOM_RANGE	0x7FFFFFFFUL
+ #define IA		16807
+@@ -68,11 +78,9 @@
+ 
+ static int lran1( void )
+ {
+-	static int iy = 0;
+-	static int iv[NTAB];
+-
+ 	if( idum <= 0 || !iy )
+ 	{
++		rngtrace_refills++;
+ 		if( -(idum) < 1 ) idum = 1;
+ 		else idum = -(idum);
+ 
+@@ -87,6 +95,7 @@
+ 		iy = iv[0];
+ 	}
+ 
++	rngtrace_steps++;
+ 	int k = (idum) / IQ;
+ 	idum = IA * (idum - k * IQ) - IR * k;
+ 	if( idum < 0 ) idum += IM;
+@@ -106,7 +115,7 @@
+ 	return temp;
+ }
+ 
+-void GAME_EXPORT COM_SetRandomSeed( int lSeed )
++static void RandomSeed_Impl( int lSeed )
+ {
+ 	if( lSeed ) idum = lSeed;
+ 	else idum = -time( NULL );
+@@ -117,19 +126,19 @@
+ 		idum -= 22261048;
+ }
+ 
+-float GAME_EXPORT COM_RandomFloat( float flLow, float flHigh )
++static float RandomFloat_Impl( float flLow, float flHigh )
+ {
+-	if( idum == 0 ) COM_SetRandomSeed( 0 );
++	if( idum == 0 ) RandomSeed_Impl( 0 );
+ 
+ 	float fl = fran1(); // float in [0,1]
+ 	return (fl * (flHigh - flLow)) + flLow; // float in [low, high)
+ }
+ 
+-int GAME_EXPORT COM_RandomLong( int lLow, int lHigh )
++static int RandomLong_Impl( int lLow, int lHigh )
+ {
+ 	dword x = lHigh - lLow + 1;
+ 
+-	if( idum == 0 ) COM_SetRandomSeed( 0 );
++	if( idum == 0 ) RandomSeed_Impl( 0 );
+ 
+ 	if( x <= 0 || MAX_RANDOM_RANGE < x - 1 )
+ 		return lLow;
+@@ -153,6 +162,126 @@
+ 
+ /*
+ ============
++csrs rngtrace (csjs-rs, S4 task 6a; instrumentation only)
++
++CSRS_RNGTRACE=<file> writes one line per call into the generator: who called (a source site for the engine's
++own calls, or the shared object and offset for calls through a function pointer: the game's enginefuncs table,
++the movement code's playermove_t), the arguments, the result, how many generator steps the call took (the
++rejection loop may take more than one), whether the shuffle table was refilled, and the generator state before
++and after. Floats are written as their bits. The generator's arithmetic and call order are unchanged.
++============
++*/
++static FILE *rngtrace_file;
++static int rngtrace_opened;
++static unsigned long long rngtrace_seq;
++
++typedef struct { int idum, iy; } rngtrace_state_t;
++
++static FILE *RngTrace_File( void )
++{
++	if( !rngtrace_opened )
++	{
++		const char *path = getenv( "CSRS_RNGTRACE" );
++		rngtrace_opened = 1;
++		if( path && *path && ( rngtrace_file = fopen( path, "w" )) != NULL )
++			fprintf( rngtrace_file, "#csrs-rngtrace-v1\tseq\tfn\targ1\targ2\tresult\tsteps\trefills\tidum0\tiy0\tidum1\tiy1\ttable\trealtime\tframe\tcaller\n" );
++	}
++	return rngtrace_file;
++}
++
++static unsigned int RngTrace_TableHash( void )
++{
++	const unsigned char *b = (const unsigned char *)iv;
++	unsigned int h = 2166136261u;
++	for( size_t i = 0; i < sizeof( iv ); i++ )
++		h = ( h ^ b[i] ) * 16777619u;
++	return h;
++}
++
++static rngtrace_state_t RngTrace_Begin( void )
++{
++	rngtrace_state_t s = { idum, iy };
++	rngtrace_steps = rngtrace_refills = 0;
++	return s;
++}
++
++static unsigned int RngTrace_Bits( float f )
++{
++	unsigned int u;
++	memcpy( &u, &f, sizeof( u ));
++	return u;
++}
++
++static void RngTrace_End( rngtrace_state_t s, const char *fn, const char *a1, const char *a2, const char *result,
++	const char *file, int line, const char *func, void *ret )
++{
++	FILE *f = RngTrace_File();
++	char caller[512];
++
++	if( !f ) return;
++	if( file )
++		Q_snprintf( caller, sizeof( caller ), "site:%s:%d:%s", file, line, func );
++	else
++	{
++		Dl_info info;
++		if( ret && dladdr( ret, &info ) && info.dli_fname )
++		{
++			const char *base = strrchr( info.dli_fname, '/' );
++			Q_snprintf( caller, sizeof( caller ), "ptr:%s+0x%lx:%s", base ? base + 1 : info.dli_fname,
++				(unsigned long)((const char *)ret - (const char *)info.dli_fbase ), info.dli_sname ? info.dli_sname : "?" );
++		}
++		else Q_snprintf( caller, sizeof( caller ), "ptr:?" );
++	}
++	fprintf( f, "%llu\t%s\t%s\t%s\t%s\t%u\t%u\t%d\t%d\t%d\t%d\t%08x\t%.6f\t%u\t%s\n", rngtrace_seq++, fn, a1, a2, result,
++		rngtrace_steps, rngtrace_refills, s.idum, s.iy, idum, iy, RngTrace_TableHash(), host.realtime, host.framecount, caller );
++	fflush( f );
++}
++
++static void RngTrace_Seed( int lSeed, const char *file, int line, const char *func, void *ret )
++{
++	char a1[16];
++	rngtrace_state_t s = RngTrace_Begin();
++	RandomSeed_Impl( lSeed );
++	Q_snprintf( a1, sizeof( a1 ), "%d", lSeed );
++	RngTrace_End( s, "seed", a1, "-", "-", file, line, func, ret );
++}
++
++static float RngTrace_Float( float lo, float hi, const char *file, int line, const char *func, void *ret )
++{
++	char a1[16], a2[16], r[16];
++	rngtrace_state_t s = RngTrace_Begin();
++	float fl = RandomFloat_Impl( lo, hi );
++	Q_snprintf( a1, sizeof( a1 ), "%08x", RngTrace_Bits( lo ));
++	Q_snprintf( a2, sizeof( a2 ), "%08x", RngTrace_Bits( hi ));
++	Q_snprintf( r, sizeof( r ), "%08x", RngTrace_Bits( fl ));
++	RngTrace_End( s, "float", a1, a2, r, file, line, func, ret );
++	return fl;
++}
++
++static int RngTrace_Long( int lo, int hi, const char *file, int line, const char *func, void *ret )
++{
++	char a1[16], a2[16], r[16];
++	rngtrace_state_t s = RngTrace_Begin();
++	int n = RandomLong_Impl( lo, hi );
++	Q_snprintf( a1, sizeof( a1 ), "%d", lo );
++	Q_snprintf( a2, sizeof( a2 ), "%d", hi );
++	Q_snprintf( r, sizeof( r ), "%d", n );
++	RngTrace_End( s, "long", a1, a2, r, file, line, func, ret );
++	return n;
++}
++
++// Calls through a function pointer (the game, the movement code): the caller is the return address.
++void GAME_EXPORT COM_SetRandomSeed( int lSeed ) { RngTrace_Seed( lSeed, NULL, 0, NULL, __builtin_return_address( 0 )); }
++float GAME_EXPORT COM_RandomFloat( float flLow, float flHigh ) { return RngTrace_Float( flLow, flHigh, NULL, 0, NULL, __builtin_return_address( 0 )); }
++int GAME_EXPORT COM_RandomLong( int lLow, int lHigh ) { return RngTrace_Long( lLow, lHigh, NULL, 0, NULL, __builtin_return_address( 0 )); }
++
++// The engine's own calls, routed here by the macros in common.h: the caller is the source site.
++void COM_SetRandomSeed_Site( int lSeed, const char *file, int line, const char *func ) { RngTrace_Seed( lSeed, file, line, func, NULL ); }
++float COM_RandomFloat_Site( float lo, float hi, const char *file, int line, const char *func ) { return RngTrace_Float( lo, hi, file, line, func, NULL ); }
++int COM_RandomLong_Site( int lo, int hi, const char *file, int line, const char *func ) { return RngTrace_Long( lo, hi, file, line, func, NULL ); }
++
++/*
++============
+ va
+ 
+ does a varargs printf into a temp buffer,
+--- a/engine/common/common.h
++++ b/engine/common/common.h
+@@ -819,6 +819,13 @@
+ void COM_SetRandomSeed( int lSeed );
+ int COM_RandomLong( int lMin, int lMax );
+ float COM_RandomFloat( float fMin, float fMax );
++// csrs rngtrace (S4 task 6a): the engine's own calls carry their source site into the trace.
++void COM_SetRandomSeed_Site( int lSeed, const char *file, int line, const char *func );
++int COM_RandomLong_Site( int lMin, int lMax, const char *file, int line, const char *func );
++float COM_RandomFloat_Site( float fMin, float fMax, const char *file, int line, const char *func );
++#define COM_SetRandomSeed( seed ) COM_SetRandomSeed_Site( seed, __FILE__, __LINE__, __func__ )
++#define COM_RandomLong( lo, hi ) COM_RandomLong_Site( lo, hi, __FILE__, __LINE__, __func__ )
++#define COM_RandomFloat( lo, hi ) COM_RandomFloat_Site( lo, hi, __FILE__, __LINE__, __func__ )
+ qboolean LZSS_IsCompressed( const byte *source, size_t input_len );
+ uint LZSS_GetActualSize( const byte *source, size_t input_len );
+ byte *LZSS_Compress( byte *pInput, int inputLength, uint *pOutputSize );

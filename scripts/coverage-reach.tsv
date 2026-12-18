@@ -1,0 +1,52 @@
+# What reaches each engine slot the adapter does not implement (ReGameDLL call sites; S4 6d-23 and 6e-6, read again
+# for task 8 by a scan of every macro of dlls/enginecallback.h and every g_engfuncs use in dlls/, game_shared/,
+# pm_shared/). slot<TAB>note. Read by scripts/coverage.py.
+7	No call site.
+8	No call site.
+11	`UTIL_MoveToOrigin` only (`dlls/util.cpp:176-181`), which is `NOXREF` with no caller.
+12	No call site (its macro is `oldCHANGE_YAW`, unused).
+13	No call site.
+15	`CBaseEntity::Illumination` (`dlls/cbase.h:126`), reached only from `CBasePlayer::Illumination` (`dlls/player.cpp:8061-8064`), which nothing calls.
+18	`trigger_changelevel`'s list (`dlls/triggers.cpp:1523`): does nothing in deathmatch (`:1319-1322`); on no stock map.
+24	No call site.
+25	No call site.
+27	No call site.
+32	No call site.
+37	No call site.
+38	`UTIL_GetAimVector` only (`dlls/util.cpp:988-991`), `NOXREF` with no caller.
+42	`UTIL_ParticleEffect` only (`dlls/util.cpp:910`), with no caller.
+62	No call site.
+76	No call site.
+77	`CBaseAnimating::GetBonePosition` (`dlls/animating.cpp:143`), with no caller.
+78	No call site (save and restore).
+79	Save and restore (`dlls/saverestore.cpp:429`): not on a multiplayer server.
+80	The `fov` command, inside `#if 0` (`dlls/client.cpp:3547-3554`).
+85	`CBaseAnimating::GetAttachment` (`dlls/animating.cpp:148`), with no caller.
+86	No call site.
+87	No call site.
+88	No call site.
+89	No call site.
+94	Auto-aim (`dlls/player.cpp:8189`, `:8211`), whose deflection is always zero in Counter-Strike (`:8135-8213`).
+97	`trigger_endsection` (`dlls/triggers.cpp:2113`, `:2146`), removed in deathmatch (`:2121-2125`); on no stock map.
+98	No call site.
+100	No call site.
+101	No call site.
+114	`EMIT_SOUND_MSG`/`STOP_SOUND_MSG` (`dlls/util.h:182-187`), with no caller.
+127	No call site.
+128	No call site.
+132	The game's delta encoders (`dlls/client.cpp:4953-5100`), which the engine does not call: it runs native ports of them (6c).
+133	As 132.
+134	As 132.
+135	Group traces (`dlls/util.cpp:108-135`, from `dlls/client.cpp:4774`, `:5340`) only for an entity with `groupinfo`, which Counter-Strike never sets.
+136	No call site.
+139	No call site.
+144	No call site.
+145	No call site.
+149	The tutor (`dlls/tutor_cs_tutor.cpp:995`): off on a dedicated server (`tutor_enable` is not a server variable, `dlls/tutor.cpp:55-66`).
+150	The tutor (`dlls/tutor_base_tutor.cpp:209`), as 149.
+151	The tutor (`dlls/tutor_cs_tutor.cpp:437`), as 149.
+152	No call site.
+153	No call site.
+154	No call site.
+155	No call site.
+156	No call site.

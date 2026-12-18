@@ -27,6 +27,20 @@ file or recording is committed: they live in the gitignored `target/refs/` and `
 - ReGameDLL stamps its build time with `date` (`regamedll/version/appversion.sh:121-124`); a `date` wrapper in the
   container returns the server image's build time, so builds are reproducible.
 
+## Instrumented variants (S4 task 6a)
+
+`PATCH=<file under refs/patches> TAG=<name> scripts/build-ref.sh <component> <variant>` applies one patch to the
+container's copy of the source before the build (never to `~/code/csjs`) and writes `target/refs/<component>-<variant>-<tag>/`,
+with `patch.txt` naming the patch. A patched build never takes a plain reference name, so it cannot be mistaken for
+one. Patches are diffs written in this repo, with only the context lines `patch` needs.
+
+| Patch | Build | What it adds |
+|---|---|---|
+| `engine-rngtrace.patch` | `PATCH=refs/patches/engine-rngtrace.patch TAG=rngtrace scripts/build-ref.sh engine sse2` | One trace line per call into the generator (`COM_RandomLong`, `COM_RandomFloat`, the seeding), with the caller's source site (or, for a call through a function pointer, the shared object and offset), arguments, result, rejection-loop steps, table refills, the state before and after and a table hash. Written to the file `CSRS_RNGTRACE` names; nothing changes without it. Format and reader: `crates/csrs-spy/src/rngtrace.rs` |
+
+`e2e/s05/scenario.sh` runs the traced engine with `RNGTRACE=1`; `e2e/s4/rng-real-client.sh` runs it with two real
+WebSocket clients (headless probes).
+
 ## What was verified (2026-12-07)
 
 | Check | ReGameDLL | Engine |
@@ -81,6 +95,17 @@ denormals-are-zero), unchanged for the whole session. Neither the engine nor ReG
 | `x87-fpenv-basics` | `x87-original` | C1 again with the current spy, for the labels and the `fpenv` lines |
 | `reask-x87engine-*`, `reask-sse2engine-*` | `x87-original`, `x87-lib+sse2-engine` | re-ask sessions: the x87 recordings' world queries asked again through the image engine (0 of 148,512 differ) and the SSE2 engine (2,174 differ); `docs/float-determinism.md`, "Engine" |
 | `attempt1-reask-*` | as above | first attempt, superseded: models that appear only in the visible-entity list were not collected, so many calls were skipped |
+| **`calllog-dust2-v3`, `-v3-repeat`, `calllog-oilrig-v3`** | `x87-lib+sse2-engine` | **the engine-call oracle (S4 task 2b, 2026-12-11)**: `calllog.jsonl` with the original ReGameDLL, hibernation off; `calllog-report.md` and `map-facts.md` (task 2d) beside it. The `-v2` and earlier `calllog-*` folders are superseded development runs, kept |
+| `wq-dust2-s1`, `wq-nuke-s1`, `wq-oilrig-s1`, `wq-aztec-s1`, `wq-dust2-s1-repeat` | `x87-lib+sse2-engine` | random world queries through the SSE2 engine (S4 task 2c) |
+| **`mdump-dust2`, `mdump-nuke`, `mdump-oilrig`, `mdump-aztec`** | `x87-lib+sse2-engine` | **the brush-model oracle (S4 task 3a, 2026-12-11)**: `models.bin` (format `CSRSMD01`), every brush model the SSE2 engine loaded with the original ReGameDLL, 0 anomalies each; `bsp-parity.md` (task 3d) beside it. `mdump-dust2-try1` is a superseded run (scenario without players), kept |
+
+**Pinned (S4-R R10, review M6).** The recordings the comparisons read are pinned in `refs/recordings.tsv`
+(`scripts/pin-recordings.sh`): every file with its size, SHA-256, and the C engine and game library that made it (from
+its `reference.txt`). The real-library tests read a recording only if its hash is pinned and load only the library
+that made it (`crates/csrs-gamedll/tests/calllog/mod.rs`, `read_pinned`, `assert_recorded_with`);
+`scripts/gamedll-m1.sh`, `s3-replay.sh` and `s4-replay.sh` check the folders before they start. Pins are only
+added, never rewritten: a recording made again is a new recording, under a new name. The zBot sessions
+(`private/s9/zbot-ref/`, `e2e/s4/zbot-ref.sh`) name their library in `reference.txt` (`game_library=`) from S4-R on.
 
 ## Tools
 
@@ -88,6 +113,30 @@ denormals-are-zero), unchanged for the whole session. Neither the engine nor ReG
   recorded world answers (`crates/csrs-spy/src/bin/pm-replay.rs`). Strict result plus ULP and absolute-error diagnostics.
 - `REASK=<pmove-v2.bin> e2e/s05/scenario.sh ...`: asks a recording's world queries again through the running engine
   (`crates/csrs-spy/src/ffi_reask.rs`); with `ENGINE=` another engine build.
+- `WQRANDOM=<n>[,<seed>] e2e/s05/scenario.sh e2e/s05/scenarios/wq-random.scn <map> <name>` (S4 task 2c): asks the
+  running engine generated world queries and records the answers (`sv-random.bin`, `pmove-random.bin`;
+  `crates/csrs-spy/src/ffi_wqrandom.rs`). With `ENGINE=target/refs/engine-sse2/xash`, the collision oracle for
+  `csrs-world`. `cargo run -p csrs-spy --example wq_inventory` summarizes and compares the files.
+- `CALLLOG=1 SERVER_ARGS="+sv_hibernate_when_empty 0" e2e/s05/scenario.sh <scn> <map> <name>` (S4 task 2b): the
+  engine-call log, format in `docs/calllog-format.md`. `SERVER_ARGS` (any script) adds console arguments before
+  `+map`. Hibernation must be off for fake-player-only sessions, or the server runs at about 20 Hz.
+  `cargo run -p csrs-spy --example calllog_report -- <dir> [--census <census.tsv>]...` reports on a log, and `--same
+  <A> <B>` compares two.
+- `cargo run -p csrs-spy --example map_facts -- <dir> --bsp <map.bsp> [--resources <tsv>] [--engine-crc <n>]
+  [--game-data <dir>]` (S4 task 2d): checks a map file against the call log, a capture's resource lists and the
+  engine's map CRC. The resource lists come from `cargo run -p csrs-msg --example verify_capture -- <capture>
+  --delta-lst <delta.lst> --resources <out.tsv>` (keep the output in `private/`).
+- `BSPDUMP=1 e2e/s05/scenario.sh e2e/s05/scenarios/bspdump.scn <map> <name>` (S4 task 3a): the model dump,
+  `models.bin`. The spy exports `Server_GetPhysicsInterface` to reach the engine's models, and returns 0 when the real
+  game library has no such export (the original ReGameDLL has none), which the engine treats as a missing export.
+- `cargo run -p csrs-spy --example bsp_parity -- <models.bin> --bsp <map.bsp> [--out <report.md>]` (S4 task 3d):
+  `csrs-bsp` against a model dump, every field, floats by their bits.
+- `cargo run -p csrs-bsp --example bsp_sweep -- <maps dir>...` (S4 task 3d): every map read by `csrs-bsp`, with no panic
+  and with the id promise checked (`Bsp::check_ids`).
+- `scripts/wasm-check.sh [crate...]`: builds the browser-bound crates (default `csrs-text`, `csrs-bsp`) for
+  `wasm32-unknown-unknown`. `experiments/bsp-wasm/` also runs `csrs-bsp` in wasm under Node against the native build.
+- `experiments/text-parity/`, `experiments/bsp-goldsrc-xcheck/`, `experiments/model-layout/`: `csrs-text` against the
+  engine's `crtlib.c`, `csrs-bsp` against `goldsrc-rs`, and the engine's brush-model layouts.
 - `python3 -I refs/fp-census.py [--focus=...] target/refs/<build>/asm ...`: the instruction census.
 - `experiments/libm-parity/`: glibc's `sinf`/`cosf` against the Rust `libm` crate, exhaustively and on the recordings.
 - `experiments/math-parity/`: glibc, Arm optimized-routines, the Rust `libm` crate, Emscripten's musl and the deployed engine's

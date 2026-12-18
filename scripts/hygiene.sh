@@ -1,8 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Public-repo hygiene check for staged changes (BUILD-PLAN.md section 2, rule 4).
-# Flags: personal paths, e-mail addresses, IPv4 addresses other than loopback or
-# 0.0.0.0, private keys, cloud key prefixes, .env/.tfvars files, game-file
+# Flags: personal paths, e-mail addresses, IPv4 addresses other than loopback,
+# 0.0.0.0, the RFC 5737 documentation ranges and two checked ReGameDLL versions (5.30.0.0, the reference's own;
+# 5.30.0.814, the pinned release tag; docs/zbot-audit.md), private keys, cloud key prefixes, .env/.tfvars files, game-file
 # extensions, and large or binary files. Extra private patterns (hostnames,
 # project ids) are read from private/hygiene-patterns.txt, which is gitignored,
 # so the patterns themselves are never committed.
@@ -16,7 +17,7 @@ fail=0
 flag() { echo "HYGIENE: $1"; fail=1; }
 printf '%s\n' "$ADDED" | grep -nE '/home/[a-z]|/Users/[A-Za-z]|C:\\Users' && flag "personal path"
 printf '%s\n' "$ADDED" | grep -noE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' | grep -vE 'noreply@anthropic\.com|@zip\.js|@csjs/|sourceengine@valvesoftware\.com' && flag "e-mail address"
-printf '%s\n' "$ADDED" | grep -oE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' | grep -vE '^(127\.0\.0\.1|0\.0\.0\.0)$' | sort -u | sed 's/^/  ip-like: /' | grep . && flag "IPv4-like string (check it is a version number)"
+printf '%s\n' "$ADDED" | grep -oE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' | grep -vE '^(127\.0\.0\.1|0\.0\.0\.0|192\.0\.2\.[0-9]+|198\.51\.100\.[0-9]+|203\.0\.113\.[0-9]+|5\.30\.0\.0|5\.30\.0\.814)$' | sort -u | sed 's/^/  ip-like: /' | grep . && flag "IPv4-like string (check it is a version number)"
 printf '%s\n' "$ADDED" | grep -nE 'BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|xox[bp]-|sk-[A-Za-z0-9]{20,}' && flag "secret-like token"
 if [ -f private/hygiene-patterns.txt ]; then
   printf '%s\n' "$ADDED" | grep -niF -f private/hygiene-patterns.txt && flag "private pattern"

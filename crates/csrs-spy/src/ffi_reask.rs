@@ -49,7 +49,7 @@ unsafe fn wr_ptr(p: *mut u8, off: usize, v: usize) {
 /// in its three entity lists (physents, moveents, visents: a brush model can appear only in visents). Cheap: a few dozen entities per call.
 #[allow(static_mut_refs)]
 pub unsafe fn note_live_call(p: *mut u8) {
-    if std::env::var_os("CSRS_SPY_REASK").is_none() {
+    if std::env::var_os("CSRS_SPY_REASK").is_none() && std::env::var_os("CSRS_SPY_WQRANDOM").is_none() {
         return;
     }
     LAST_PM = p;
@@ -266,6 +266,12 @@ unsafe fn ask(p: *mut u8, q: &pmq::Query, hulls: &mut HashMap<i32, usize>) -> Op
         _ => return None,
     }
     Some(o.0)
+}
+
+/// The engine's `playermove_t` as the last live `PM_Move` left it (null before the first call). Noted only
+/// when re-ask or wq-random mode is on.
+pub unsafe fn last_pm() -> *mut u8 {
+    LAST_PM
 }
 
 /// Runs re-ask mode if `CSRS_SPY_REASK` is set; writes `reask.md` and `reask.tsv` to `out`.

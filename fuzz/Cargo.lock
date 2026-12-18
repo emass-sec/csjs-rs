@@ -27,8 +27,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "csrs-abi"
+version = "0.1.0"
+
+[[package]]
 name = "csrs-bitio"
 version = "0.1.0"
+
+[[package]]
+name = "csrs-bsp"
+version = "0.1.0"
+dependencies = [
+ "csrs-text",
+]
 
 [[package]]
 name = "csrs-delta"
@@ -38,16 +49,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "csrs-engine"
+version = "0.1.0"
+dependencies = [
+ "csrs-bitio",
+ "csrs-bsp",
+ "csrs-delta",
+ "csrs-game",
+ "csrs-msg",
+ "csrs-netchan",
+ "csrs-signon",
+ "csrs-text",
+ "csrs-world",
+]
+
+[[package]]
 name = "csrs-fuzz"
 version = "0.0.0"
 dependencies = [
  "csrs-bitio",
+ "csrs-bsp",
  "csrs-delta",
+ "csrs-engine",
  "csrs-fuzz-common",
+ "csrs-game",
+ "csrs-game-synth",
  "csrs-lzss",
  "csrs-msg",
  "csrs-netchan",
+ "csrs-probe",
  "csrs-signon",
+ "csrs-world",
  "libfuzzer-sys",
 ]
 
@@ -56,6 +88,7 @@ name = "csrs-fuzz-common"
 version = "0.0.0"
 dependencies = [
  "csrs-bitio",
+ "csrs-bsp",
  "csrs-delta",
  "csrs-lzss",
  "csrs-msg",
@@ -64,7 +97,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "csrs-game"
+version = "0.1.0"
+dependencies = [
+ "csrs-world",
+]
+
+[[package]]
+name = "csrs-game-synth"
+version = "0.1.0"
+dependencies = [
+ "csrs-game",
+ "csrs-math",
+ "csrs-pmove",
+ "csrs-pmove-world",
+]
+
+[[package]]
 name = "csrs-lzss"
+version = "0.1.0"
+
+[[package]]
+name = "csrs-math"
 version = "0.1.0"
 
 [[package]]
@@ -84,11 +138,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "csrs-pmove"
+version = "0.1.0"
+dependencies = [
+ "csrs-abi",
+ "csrs-math",
+]
+
+[[package]]
+name = "csrs-pmove-world"
+version = "0.1.0"
+dependencies = [
+ "csrs-game",
+ "csrs-pmove",
+ "csrs-world",
+]
+
+[[package]]
+name = "csrs-probe"
+version = "0.1.0"
+dependencies = [
+ "csrs-bitio",
+ "csrs-delta",
+ "csrs-msg",
+ "csrs-netchan",
+ "csrs-signon",
+]
+
+[[package]]
 name = "csrs-signon"
 version = "0.1.0"
 dependencies = [
  "csrs-msg",
  "csrs-netchan",
+ "csrs-text",
+]
+
+[[package]]
+name = "csrs-text"
+version = "0.1.0"
+
+[[package]]
+name = "csrs-world"
+version = "0.1.0"
+dependencies = [
+ "csrs-bsp",
+ "csrs-math",
 ]
 
 [[package]]

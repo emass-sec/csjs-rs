@@ -2,7 +2,13 @@
 
 Status: findings **verified** 2026-12-07 (built, run and measured in session 9, unless marked). The proposal at the end
 was **approved by you on 2026-12-08 (D16)** and is implemented: `crates/csrs-math`, used by `csrs-pmove`
-(`docs/s2-results.md`). `atan2f`, `acosf` and `powf` stay deferred until a stage needs them.
+(`docs/s2-results.md`). `acosf` and `powf` stay deferred until a stage needs them; `atan2f` is in the crate since S4-R R7 (section 6).
+*S4 task 9 (`docs/s4-results.md` 9-3):* the engine's `VecToAngles`, `VecToYaw` and `Matrix4x4_ConvertToEntity` call
+`atan2f` (Xash's `xash3d_mathlib.h:21` includes `<tgmath.h>`). ~~The engine uses `f32::atan2`, which is glibc's `atan2f`
+in the i686 build (glibc 2.36-9+deb12u14 in the reference image and the Rust image, the same package). That makes it
+equal to C there, but not portable: a wasm build would need `atan2f` in `csrs-math`, as the movement code's `sinf`/`cosf`
+are. It is a candidate for S5.~~ *Corrected (S4-R R7, review M4):* not only wasm: the native x86-64 build differed too
+(the review measured about 16% of random inputs). The engine now calls `csrs_math::atan2f` (section 6).
 
 Experiments: `experiments/math-parity/` (the math functions, exhaustively) and `experiments/client-parity/` (the client's
 movement code in the replay harness). Reference recordings: C1-C4 made with the SSE2 library **and** the SSE2 engine
@@ -155,3 +161,32 @@ approved.
 **Decision for you.** Approve `csrs-math` as above (Arm `sinf`/`cosf`/`sincosf`, exhaustively verified against glibc on
 i686, x86_64 and wasm32), or
 choose otherwise. On approval, the crate is the first S2 code; `csrs-pmove` follows.
+
+## 6. `atan2f` (S4-R R7, 2026-12-16)
+
+**What.** `csrs_math::atan2f` (`crates/csrs-math/src/atan2f.rs`): fdlibm's double-precision `atan2` (FreeBSD msun
+`e_atan2.c`, `s_atan.c`, translated after the Rust `libm` crate's port; notices in the file and in `NOTICE`), with only
+IEEE basic operations, then rounded once to `float`. That is what glibc 2.36 i386 computes: its `atan2f` is x87
+`fpatan` rounded once (`sysdeps/i386/fpu/e_atan2f.S`), measured above to equal the double result rounded once. The
+engine's three users (`VecToAngles`, `VecToYaw` in `csrs-gamedll/src/engfuncs.rs`; `matrix_to_entity`, which is
+`Matrix4x4_ConvertToEntity`, in `csrs-world/src/math.rs`) call it. Two test tools still use `f32::atan2` to aim
+(`csrs-server`'s place-and-face command, `csrs-probe`): neither is on the game's path.
+
+**Checks [ran].**
+- On i686, where `f32::atan2` is glibc's `atan2f`: element by element on every pair of 38 edge values (signed zeros,
+  subnormals, limits, infinities, NaN, game values) and 10,485,760 generated pairs, half raw bit patterns and half game
+  coordinates (-8192 to 8192): **0 differences** (`crates/csrs-math/tests/atan2f.rs`, `--release -- --include-ignored`).
+- On x86_64, i686 and wasm32 (Emscripten, under Node): the digest of `csrs_math::atan2f` over the same inputs equals
+  glibc i386's digest, recorded from the i686 run, for the fast set (2^17 pairs, every `cargo test`) and the full set
+  (`ALL=1 scripts/test-math.sh`, or `--include-ignored`).
+- **A rotating entity in the three-target check:** the synthetic game glues a `MOVETYPE_COMPOUND` hinge to de_nuke's
+  rotating door, so `SV_Physics_Compound` runs `matrix_to_entity` as the door turns (20 thinks with the hinge turned).
+  `experiments/synth-run`: x86_64, i686 and wasm32 equal on all 3,001 tick hashes. Negative control: with
+  `matrix_to_entity` put back on `f32::atan2`, i686 differs from x86_64 on 2,879 ticks (from tick 101) and wasm32 on
+  2,343.
+- On i686 the change is invisible to the C comparisons: M1, the level changes and the four zBot sessions compare
+  `VecToAngles` and `VecToYaw` answers with C's and stay equal (`scripts/gamedll-m1.sh`).
+
+**Limit.** The 10 M pairs are a sample, not all 2^64; a pair whose true value lies within about 2^-52 (relative) of a
+halfway point between two floats could round differently from x87's 64-bit intermediate. None was found.
+

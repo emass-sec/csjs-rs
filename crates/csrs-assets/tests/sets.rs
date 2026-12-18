@@ -172,3 +172,23 @@ fn base_moves_names_out_of_map_sets_and_keeps_global() {
     let unknown: BTreeSet<String> = ["cstrike/nope.txt".to_string()].into();
     assert!(sets::apply_base(&mut m, &unknown).unwrap_err().contains("not in the manifest"));
 }
+
+#[test]
+fn base_lists_expand_patterns_within_one_directory_and_refuse_stale_ones() {
+    use csrs_assets::manifest::FileEntry;
+    use std::collections::BTreeMap;
+    let mut files = BTreeMap::new();
+    for n in ["cstrike/gfx/vgui/ak47.tga", "cstrike/gfx/vgui/m4a1.tga", "cstrike/gfx/vgui/sub/x.tga", "cstrike/gfx/vgui/readme.txt", "valve/sound/common/launch_glow1.wav", "valve/sound/common/launch_deny1.wav", "valve/sound/common/wpn_select.wav"] {
+        files.insert(n.to_string(), FileEntry::new(1, "0".repeat(64)));
+    }
+    let m = Manifest::new(files);
+    let list = |t: &str| vec![("rules".to_string(), t.to_string())];
+    let names = sets::base_names(&m, &list("# comment\ncstrike/gfx/vgui/*.tga\nvalve/sound/common/launch_*.wav  # menu\n\nliblist.gam\n")).unwrap();
+    let want = ["cstrike/gfx/vgui/ak47.tga", "cstrike/gfx/vgui/m4a1.tga", "liblist.gam", "valve/sound/common/launch_deny1.wav", "valve/sound/common/launch_glow1.wav"];
+    assert_eq!(names.iter().map(String::as_str).collect::<Vec<_>>(), want, "`*` stays inside one directory");
+    let e = sets::base_names(&m, &list("cstrike/gfx/vgui/a.txt\ncstrike/gfx/shell/*.lst\n")).unwrap_err();
+    assert_eq!(e, "rules:2: cstrike/gfx/shell/*.lst matches no manifest file");
+    // Two lists: the union.
+    let two = [("a".to_string(), "cstrike/gfx/vgui/ak47.tga".to_string()), ("b".to_string(), "cstrike/*/vgui/m*.tga".to_string())];
+    assert_eq!(sets::base_names(&m, &two).unwrap().len(), 2);
+}

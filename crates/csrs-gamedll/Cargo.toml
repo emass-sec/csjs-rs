@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-gamedll"
+version = "0.1.0"
+description = "Stage S4 task 6: hosts the C ABI game library (ReGameDLL's cs_server.so) behind the native game interface"
+edition.workspace = true
+license.workspace = true
+# 1.81: an unwind that reaches an `extern "C"` function aborts instead of being undefined behaviour, the backstop
+# behind the guards of rule 5 (task 6b-R, review M2).
+rust-version = "1.81"
+publish = false
+
+[features]
+# Test-only fault injection (`report::testkit`): never enabled by a build of the server, only by this crate's own
+# tests through the dev-dependency on itself below.
+testkit = []
+
+[dependencies]
+# The i386 mirrors of edict_t, entvars_t, globalvars_t, cvar_t, playermove_t and the three function tables.
+csrs-abi = { path = "../csrs-abi" }
+# The native interface the adapter implements towards the engine (EntityStore, Record, Game) and calls (Context).
+csrs-game = { path = "../csrs-game" }
+# PM_Move through the library (task 6c): its callbacks are answered by the native movement world, the one
+# csrs-pmove's World trait describes and csrs-pmove-world implements (no C engine, no unsafe there).
+csrs-pmove = { path = "../csrs-pmove" }
+csrs-pmove-world = { path = "../csrs-pmove-world" }
+# Cmd_TokenizeString for ClientCommand's Cmd_Argc/Argv/Args (task 6c).
+csrs-signon = { path = "../csrs-signon" }
+# The bone source the engine calls for hitbox traces (`crate::blend`, S4 M3).
+csrs-world = { path = "../csrs-world" }
+# glibc 2.36's sinf/cosf, bit for bit: the engine's AngleVectors takes them through <tgmath.h> (S4 task 9).
+csrs-math = { path = "../csrs-math" }
+# SHA-256 of navigation meshes against their pins before the library reads them (S4-R R6); already used by csrs-assets.
+sha2 = "0.10"
+
+[dev-dependencies]
+# The crate itself with `testkit`, for its integration tests (panic injection into a nested trampoline).
+csrs-gamedll = { path = ".", features = ["testkit"] }
+# tests/dual_store.rs (review M5): the synthetic game on both store representations.
+csrs-game-synth = { path = "../csrs-game-synth" }
+# tests/boundary.rs (a C-shaped stand-in library, checked under Miri) and tests/map_load.rs (the real library on a
+# real map): the real engine, the host's game-data reader, and the testkit map.
+csrs-engine = { path = "../csrs-engine" }
+csrs-host = { path = "../csrs-host" }
+csrs-bsp = { path = "../csrs-bsp", features = ["testkit"] }
+# tests/map_load.rs reads the C reference call log (JSON lines written by csrs-spy).
+serde_json = "1"
+# tests/client_net.rs (task 6c): S3's headless client joins the hosted library over the engine's in-memory
+# transport, with the real delta.lst and the native port of ReGameDLL's delta encoders.
+csrs-probe = { path = "../csrs-probe" }
+csrs-delta = { path = "../csrs-delta" }
+csrs-msg = { path = "../csrs-msg" }
