@@ -5,7 +5,7 @@
 #   c     the C reference, the game library behind the spy (SPY=1: call log with the view, animation and bones);
 #   rust  the Rust server (ANIMTRACE=1: the same records).
 # (E20 also ran rust-defer, the Rust server holding its writes until the next frame as C does: a temporary switch,
-# removed after D40; it is in commit 0569f15.)
+# removed after D40; it is in commit d0156bd.)
 # Binaries are built once and copied, so code edited meanwhile does not change later runs; the spy is built first.
 # Usage: GAME_DATA=<root> [REPEAT=3] [TAG=a] [SETUPS="c rust"] [PROBES="nodelay nagle"] e2e/s4r/r8-matrix.sh
 # Runs: private/s6d/r8-<TAG>-<setup>-<probe>-<n>/. Analysis: GAME_DATA=… e2e/s4r/r8-timing.py private/s6d/r8-<TAG>-*

@@ -1,7 +1,7 @@
 # S4-R independent completion review
 
 Reviewed 2026-12-17. Reviewer: an independent review session (Claude), not the development agent. Branch `s4/r`,
-review target `d143759`, implementation `9be95df`, baseline `bf56316`.
+review target `06b1582`, implementation `2cef655`, baseline `c0d23e0`.
 
 No implementation code, test, branch, remote, server or cloud resource was changed. Probes ran in scratch clones
 outside the repository. This file is the only file written here, and it is not committed.
@@ -44,8 +44,8 @@ What this review adds:
 
 | Check | Result |
 |---|---|
-| `9be95df..d143759` | Documentation only: `BUILD-PLAN.md`, `STATUS.md`, `s4r-final-report.md`, `s4r-remediation.md` [ran] |
-| `bf56316..9be95df` | 27 commits, 134 files [ran] |
+| `2cef655..06b1582` | Documentation only: `BUILD-PLAN.md`, `STATUS.md`, `s4r-final-report.md`, `s4r-remediation.md` [ran] |
+| `c0d23e0..2cef655` | 27 commits, 134 files [ran] |
 | `test-all.sh` step 1, fresh clone | 491 executed and passed, 5 skipped for missing inputs, 0 failed, 2 ignored [ran]. Same as the report |
 | Step 2a, inputs required | 9 passed [ran]. Same |
 | Step 2b, real library, i686, both fills | 90 passed [ran]. Same |
@@ -56,7 +56,7 @@ What this review adds:
 
 | Probe | Result |
 |---|---|
-| R1 tests on the `bf56316` engine | Panic, "the len is 55 but the index is 355"; the name test still running after 60 s [ran] |
+| R1 tests on the `c0d23e0` engine | Panic, "the len is 55 but the index is 355"; the name test still running after 60 s [ran] |
 | R1 tests on the head | Both pass, 1.5 s in a debug build [ran] |
 | R5 test under Miri on the old code | Fails: uninitialised memory at byte 3 [ran] |
 | R5 test under Miri on the head | Passes on x86-64 and i686, under Stacked and Tree Borrows [ran] |

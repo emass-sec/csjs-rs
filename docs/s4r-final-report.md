@@ -1,7 +1,7 @@
 # S4-R: the final remediation report
 
 Branch `s4/r`, 2026-12-16 and 17 (sessions 33 to 35). This report answers the independent S4 completion review
-(`docs/s4-independent-completion-review.md`, reviewed commit `bf56316`) and the owner's decisions D35 to D40
+(`docs/s4-independent-completion-review.md`, reviewed commit `c0d23e0`) and the owner's decisions D35 to D40
 (`BUILD-PLAN.md`). The detail for every finding is in the matrix, `docs/s4r-remediation.md`: the correction, the
 tests and the evidence (E1 to E20). This report summarises it and lists what is still open.
 
@@ -44,14 +44,14 @@ does: lower latency, and a different command-to-update phase for the same client
 
 ## 2. Verification on the final head
 
-On the implementation commit `9be95df`, 2026-12-17 [verified]:
+On the implementation commit `2cef655`, 2026-12-17 [verified]:
 - `GAME_DATA=… scripts/test-all.sh`: exit 0.
   - Step 1 (the workspace without private inputs): 491 executed and passed, 5 skipped for missing inputs (listed by
     name), 0 failed, 2 ignored. One fewer than before: the experimental deferred-send test was removed with its mode.
   - Step 2a (the synthetic game on real maps, and the delta oracle, with inputs required): 9 passed.
   - Step 2b (`gamedll-m1.sh`, the real library on i686, both fills): 90 passed.
   - Step 3 (the Docker-network smoke): 7 clients in the game, 0 failures.
-- `scripts/clippy.sh` clean on `9be95df` (host, i686 crates, fuzz targets).
+- `scripts/clippy.sh` clean on `2cef655` (host, i686 crates, fuzz targets).
 - The head-aim default after the switch: one Rust run with no `PROBE_ARGS` (`r8-d40-rust-1`) recorded `--nodelay`.
   Its commands arrived a median 10.0 ms after a server packet (10% within 2 ms), and it gave the `TCP_NODELAY`
   pattern of E20 (`fixangle` 1, PostThink 255/137 then 180/244, head hits at 38 and 44 s).
@@ -115,7 +115,7 @@ with `TCP_NODELAY` probes, and against the unmodified browser.
   - Immediate transmission stays: departure D7, with the latency figures above.
   - The head-aim comparison runs with `TCP_NODELAY` probes (`e2e/s4/head-aim.sh`'s default now), compared over
     repeated runs (`e2e/s4r/r8-matrix.sh`). The bone diagnostics and the timing tools stay.
-  - The experimental deferred mode was removed (`9be95df`); its code and results stay in `0569f15` and E20.
+  - The experimental deferred mode was removed (`2cef655`); its code and results stay in `d0156bd` and E20.
 - **Limits:** 3 to 8 runs per setup and 15 browser restarts show that both outcomes occur on both servers. They do
   not establish that the rates are equal: no equivalence test was made, and a small rate difference would not show.
   Carried into S6 (`BUILD-PLAN.md`): phase-dependent outcomes are compared as distributions over repeated runs.
@@ -162,8 +162,8 @@ attributed without comparative evidence.
 ## 5. For the targeted review
 
 **Commits.**
-- Final implementation commit: `9be95df` (branch `s4/r`). Later commits change documents only.
-- Reviewed commit: `bf56316`. The range `bf56316..9be95df` holds 27 commits.
+- Final implementation commit: `2cef655` (branch `s4/r`). Later commits change documents only.
+- Reviewed commit: `c0d23e0`. The range `c0d23e0..2cef655` holds 27 commits.
 - Not merged into `stage/s4`; not pushed.
 
 **Where the code changed** (the range, by finding):
@@ -173,7 +173,7 @@ attributed without comparative evidence.
 | Client-triggered hang and panic; name storage | `csrs-engine/src/signon.rs`, `csrs-game-synth/tests/client_safety.rs` | R1, D1 |
 | Lag-compensation rewind and exact restore | `csrs-engine/src/unlag.rs`, `pmove.rs`, `snapshot.rs`; `tests/unlag_oracle.rs`; `csrs-game-synth/tests/unlag.rs` | R3, D6 |
 | Network bounds | `csrs-host/src/ws.rs`, `csrs-netchan/src/chan.rs`, `csrs-ws/src/parse.rs` | A1, D2-D5 |
-| Transmission timing (unchanged since the review; the experimental switch added in `0569f15` and removed in `9be95df`) | `csrs-host/src/ws.rs` `send`, `flush`, `csrs-host/src/server.rs` | R8, D7 |
+| Transmission timing (unchanged since the review; the experimental switch added in `d0156bd` and removed in `2cef655`) | `csrs-host/src/ws.rs` `send`, `flush`, `csrs-host/src/server.rs` | R8, D7 |
 | FFI usercmd buffer, engine functions, nav pins, private library folder | `csrs-gamedll/src/game.rs`, `engfuncs.rs`, `navpin.rs`, `fs.rs` | R5, R2, R6, A5 |
 | Deterministic `atan2f` | `csrs-math/src/atan2f.rs`, `tests/atan2f.rs` | R7 |
 | Strict call-log comparison | `csrs-gamedll/tests/calllog/mod.rs`, `calllog_faults.rs` | R4 |

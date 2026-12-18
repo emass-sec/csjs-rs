@@ -1,6 +1,6 @@
 # S4 exit criteria: the updated report for independent review (D33)
 
-Branch `s4/task-6e` (local; `stage/s4` is still at `8e498f8` and is not integrated, as D32 and D33 instruct). S4 is not
+Branch `s4/task-6e` (local; `stage/s4` is still at `e00b2bc` and is not integrated, as D32 and D33 instruct). S4 is not
 closed and S5 is not begun: this report is the input to the independent completion review. Every line names its
 evidence. **[verified]** means read in code, ran or measured; **[inferred]** means reasoned and not run. Detail is in
 `docs/s4-results.md` (tasks 6c to 6e, and task 9 in its own section), the coverage in `docs/s4-coverage.md`, and the

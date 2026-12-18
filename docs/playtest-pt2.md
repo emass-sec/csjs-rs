@@ -30,7 +30,7 @@ the same moment.
 
 ## Before you start
 
-1. **Branch and build** (the server was last built at `6c12787`; rebuild only if the code changed):
+1. **Branch and build** (the server was last built at `d9c6efb`; rebuild only if the code changed):
    ```sh
    cd ~/code/csjs-rs && git switch s4/r
    docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/src/target/.cargo-home \
