@@ -1,0 +1,572 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Checks csrs-msg against a capture of the unmodified client and server (S3 task 5).
+//!
+//!   cargo run --release -p csrs-msg --example verify_capture -- <capture.cap> --delta-lst <delta.lst>
+//!       [--spy <pmove-v2.bin>] [--prefix]
+//!
+//! The capture is walked with csrs-netchan as in its own verifier. Then every netchan message is
+//! read **in order**, command by command, with the context the earlier messages built (no
+//! searching): server messages with [`ClientState`] (the packet's message, then each reassembled
+//! fragment buffer, as `CL_ReadNetMessage` does), client messages with [`ServerState`].
+//!
+//! Strict (exit 1 on any failure):
+//! - every message of both directions is read to the end of its netchan message (only padding
+//!   left, or the engine's own stop: `svc_disconnect`, a second `clc_move`);
+//! - each message, written back with csrs-msg, gives exactly its bits;
+//! - the client tables built from `svc_deltatable` equal the server's `delta.lst` tables.
+//!
+//! Measured (reported, not required): the `clc_move` checksum recomputed the server's way; the
+//! server's movevars (spy) encoded from zeros against the first `svc_deltamovevars`; per new
+//! entity, the server's baseline choice recomputed on the reconstructed (quantized) frame; per
+//! entity in both frames, the fields we would send against the fields sent; a value re-encode of
+//! each frame; and the spy's `PM_Move` commands against the decoded ones.
+//!
+//! Prints counts only. Captures stay in `private/`; `delta.lst` is read where the game keeps it.
+
+use std::collections::{BTreeMap, HashMap};
+
+use csrs_bitio::{BitReader, BitWriter};
+use csrs_capture::format::{read_all, read_prefix, Dir, Kind};
+use csrs_delta::codec::{self, EntityUpdate};
+use csrs_delta::snapshot::{self, ServerCtx};
+use csrs_delta::table::{TableId, Tables};
+use csrs_delta::{layout, NoEncoder, ReGame, StructId};
+use csrs_msg::clc::{self, Clc};
+use csrs_msg::client::ClientState;
+use csrs_msg::server::ServerState;
+use csrs_msg::svc::{self, Svc};
+use csrs_msg::{Located, Step};
+use csrs_netchan::chan::{Config, Netchan, Sock};
+use csrs_netchan::cookie::{self, ClientEcho, Negotiated};
+use csrs_netchan::packet::{self, Class, RELIABLE};
+use csrs_netchan::random::Scripted;
+use csrs_netchan::split::Reassembler;
+
+#[derive(Default)]
+struct Counts(BTreeMap<String, u64>);
+
+impl Counts {
+    fn add(&mut self, k: impl Into<String>) {
+        self.addn(k, 1);
+    }
+    fn addn(&mut self, k: impl Into<String>, n: u64) {
+        *self.0.entry(k.into()).or_default() += n;
+    }
+}
+
+/// The bits `a..b` of `data`, re-packed from bit 0, with the pad bits cleared.
+fn bits_of(data: &[u8], a: usize, b: usize) -> Vec<u8> {
+    let mut r = BitReader::with_bits(data, b);
+    r.seek(a).unwrap();
+    let v = r.read_bits(b - a).unwrap();
+    let mut w = BitWriter::new(v.len() + 8);
+    w.write_bits(&v, b - a);
+    masked(&w.finish(), b - a)
+}
+
+fn masked(b: &[u8], bits: usize) -> Vec<u8> {
+    let mut v = b[..bits.div_ceil(8)].to_vec();
+    if bits % 8 != 0 {
+        *v.last_mut().unwrap() &= (1u8 << (bits % 8)) - 1;
+    }
+    v
+}
+
+/// Whether a writer's bits equal the bits `a..b` of `data`.
+fn same(w: BitWriter, data: &[u8], a: usize, b: usize) -> bool {
+    let n = w.pos();
+    n == b - a && masked(&w.finish(), n) == bits_of(data, a, b)
+}
+
+struct Session {
+    rx: [Netchan; 2],
+    cl: ClientState,
+    sv: ServerState,
+    movevars_seen: bool,
+    last_seq_c2s: Option<u32>,
+}
+
+#[derive(Default)]
+struct Conn {
+    pending: Option<Negotiated>,
+    session: Option<Session>,
+    split: Reassembler,
+}
+
+struct Ctx {
+    tables: Tables,
+    spy_movevars: Option<Vec<u8>>,
+    capture_cmds: HashMap<Vec<u8>, u64>,
+    /// Backup commands (re-sent ones), which the server runs again after a lost packet.
+    backup_cmds: HashMap<Vec<u8>, u64>,
+    c: Counts,
+    m: Counts,
+    bad: Counts,
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let path = args.first().expect("capture path");
+    let opt = |k: &str| args.iter().position(|a| a == k).map(|i| args[i + 1].clone());
+    let lst = std::fs::read(opt("--delta-lst").expect("--delta-lst <path>")).expect("read delta.lst");
+    let tables = Tables::from_delta_lst(&lst).expect("delta.lst");
+
+    let spy = opt("--spy").map(|p| std::fs::read(p).expect("read spy stream"));
+    let spy_calls: Vec<Box<csrs_spy::stream::RecCall>> = spy
+        .as_deref()
+        .map(|s| {
+            csrs_spy::stream::events(s)
+                .filter_map(|e| match e {
+                    csrs_spy::stream::Event::Call(c) if c.entry == 1 => Some(c),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let spy_movevars = spy_calls.first().map(|c| c.before.movevars.clone());
+
+    let bytes = std::fs::read(path).expect("read capture");
+    let records = if args.iter().any(|a| a == "--prefix") {
+        let (r, stop) = read_prefix(&bytes).expect("capture");
+        if let Some(e) = stop {
+            eprintln!("note: stopped early: {e}");
+        }
+        r
+    } else {
+        read_all(&bytes).expect("capture")
+    };
+
+    let mut cx = Ctx { tables, spy_movevars, capture_cmds: HashMap::new(), backup_cmds: HashMap::new(), c: Counts::default(), m: Counts::default(), bad: Counts::default() };
+    let mut conns: BTreeMap<u32, Conn> = BTreeMap::new();
+
+    for r in &records {
+        if r.kind != Kind::Binary {
+            continue;
+        }
+        let conn = conns.entry(r.conn).or_default();
+        let di = (r.dir == Dir::ToClient) as usize;
+        let mut d = r.data.clone();
+        match packet::classify(&d) {
+            Class::OutOfBand => {
+                let text = String::from_utf8_lossy(&d[4..]).into_owned();
+                if r.dir == Dir::ToServer && text.starts_with("connect ") {
+                    conn.pending = cookie::server_negotiate(text.split('"').nth(1).unwrap_or("")).ok();
+                } else if r.dir == Dir::ToClient && text.starts_with("client_connect ") {
+                    let Some(n) = conn.pending.take() else { continue };
+                    let info = &text["client_connect ".len()..];
+                    if let ClientEcho::Accept { use_cookie, cookie: k } = cookie::client_check_reply(n.cookie.unwrap_or(0), info) {
+                        let cfg = |sock| Config {
+                            sock,
+                            qport: n.qport as u16,
+                            use_lzss: true,
+                            use_cookie,
+                            local: false,
+                            sequence_window: csrs_netchan::chan::DEFAULT_SEQUENCE_WINDOW,
+                        };
+                        let mut rx = [Netchan::setup(cfg(Sock::Server), &mut Scripted::new(&[1])), Netchan::setup(cfg(Sock::Client), &mut Scripted::new(&[]))];
+                        for ch in &mut rx {
+                            ch.set_cookie(k);
+                        }
+                        cx.c.add("sessions");
+                        conn.session = Some(Session { rx, cl: ClientState::new(), sv: ServerState::new(cx.tables.clone()), movevars_seen: false, last_seq_c2s: None });
+                    }
+                }
+                continue;
+            }
+            Class::Split => match conn.split.push(&d, 1400) {
+                Ok(Some(whole)) => d = whole,
+                _ => continue,
+            },
+            Class::Compressed => continue,
+            Class::Runt | Class::Netchan => {}
+        }
+        let Some(s) = conn.session.as_mut() else { continue };
+        let Ok(a) = s.rx[di].process(&d) else { continue };
+        let reliable = a.header.w1 & RELIABLE != 0;
+        if di == 0 {
+            if let Some(msg) = &a.message {
+                let seq = s.rx[0].incoming_sequence;
+                client_message(&msg.data, msg.start_bit, msg.end_bit, seq, a.dropped, reliable, s, &mut cx);
+                s.last_seq_c2s = Some(a.header.sequence());
+            }
+            // The server reads the packet's message, then a reassembled fragment buffer
+            // (`SV_ReadPackets`, `sv_main.c:431-456`): the client sends `spawn` this way.
+            while let Some(Ok(asm)) = s.rx[0].copy_normal_fragments() {
+                let seq = s.rx[0].incoming_sequence;
+                let n = asm.data.len() * 8;
+                cx.c.add("c>s fragment buffers");
+                client_message(&asm.data, 0, n, seq, a.dropped, true, s, &mut cx);
+            }
+        } else {
+            let seq = s.rx[1].incoming_sequence;
+            if let Some(msg) = &a.message {
+                server_message(&msg.data, msg.start_bit, msg.end_bit, seq, if reliable { "reliable" } else { "unreliable" }, s, &mut cx);
+            }
+            while let Some(Ok(asm)) = s.rx[1].copy_normal_fragments() {
+                let n = asm.data.len() * 8;
+                server_message(&asm.data, 0, n, seq, "fragments", s, &mut cx);
+            }
+        }
+    }
+
+    spy_report(&spy_calls, &mut cx);
+
+    println!("records: {}", records.len());
+    for (k, v) in &cx.c.0 {
+        println!("  {k}: {v}");
+    }
+    println!("measured (not required to match):");
+    for (k, v) in &cx.m.0 {
+        println!("  {k}: {v}");
+    }
+    if cx.bad.0.is_empty() {
+        println!("mismatches: none");
+    } else {
+        println!("MISMATCHES:");
+        for (k, v) in &cx.bad.0 {
+            println!("  {k}: {v}");
+        }
+        std::process::exit(1);
+    }
+}
+
+/// One server-to-client netchan message (or reassembled fragment buffer), read to the end.
+fn server_message(data: &[u8], start: usize, end: usize, seq: u32, kind: &str, s: &mut Session, cx: &mut Ctx) {
+    s.cl.begin(seq);
+    let mut r = BitReader::with_bits(data, end);
+    r.seek(start).unwrap();
+    let mut n = 0;
+    let mut frame = false;
+    loop {
+        match s.cl.read(&mut r) {
+            Step::Msg(m) => {
+                n += 1;
+                frame |= matches!(m.msg, Svc::Time(_));
+                server_msg(data, &m, s, cx);
+            }
+            Step::End { ignored } => {
+                if ignored > 0 {
+                    cx.c.add("s>c bits left unread after svc_disconnect (the client stops)");
+                }
+                break;
+            }
+            Step::Err(f) => {
+                let name = f.id.map(svc::name).unwrap_or("?");
+                cx.bad.add(format!("s>c read stopped: {name}: {:?}", f.error));
+                return;
+            }
+        }
+    }
+    cx.c.add(format!("s>c {kind} messages read to the end"));
+    if n > 1 {
+        cx.c.add(format!("s>c {kind} messages with more than one command"));
+    }
+    if kind == "reliable" && frame {
+        cx.c.add("s>c reliable messages that also carried a frame (reliable then unreliable data)");
+    }
+    cx.c.addn("s>c commands", n);
+}
+
+fn server_msg(data: &[u8], m: &Located<Svc>, s: &mut Session, cx: &mut Ctx) {
+    let t = &s.cl.tables.tables;
+    let mut w = BitWriter::new(1 << 17);
+    svc::write(&mut w, t, &m.msg);
+    let name = match &m.msg {
+        Svc::User(_) => "user messages".to_string(),
+        msg => msg.name(),
+    };
+    if same(w, data, m.start, m.end) {
+        cx.c.add(format!("s>c {name} re-encoded bit for bit"));
+    } else {
+        cx.bad.add(format!("s>c {name} re-encode differs"));
+    }
+    match &m.msg {
+        Svc::User(u) => {
+            cx.m.add(format!("  user message {}", String::from_utf8_lossy(&u.name)));
+            if u.body.is_none() {
+                cx.c.add("user messages too long to read (engine quirk)");
+            }
+        }
+        Svc::ResourceList(l) => s.sv.learn_resources(l),
+        Svc::DeltaMoveVars(_) if !s.movevars_seen => {
+            s.movevars_seen = true;
+            if TableId::ALL.iter().all(|&id| t[id].fields == cx.tables[id].fields) {
+                cx.c.add("client tables (from svc_deltatable) equal the server's");
+            } else {
+                cx.bad.add("client tables differ from the server's");
+            }
+            if let Some(smv) = &cx.spy_movevars {
+                let zero = vec![0; layout(StructId::MoveVars).size];
+                let mut w = BitWriter::new(1024);
+                let wrote = codec::write_movevars(&mut w, &cx.tables, &mut NoEncoder, &zero, smv).unwrap();
+                cx.m.add(if wrote && same(w, data, m.start, m.end) {
+                    "first svc_deltamovevars equals the server's movevars (spy) encoded from zeros"
+                } else {
+                    "first svc_deltamovevars differs from the server's movevars (spy) encoded"
+                });
+            }
+        }
+        Svc::SpawnBaseline(b) => {
+            cx.c.addn("baseline entities", b.entities.len() as u64);
+            cx.c.addn("instanced baselines", b.instanced.len() as u64);
+        }
+        Svc::ClientData(Some(cd)) => {
+            cx.c.addn("weapon_data updates", cd.weapons.len() as u64);
+        }
+        Svc::PacketEntities(pe) => {
+            if pe.applied {
+                cx.c.addn("entity updates", pe.updates.len() as u64);
+                measure_frame(data, m, pe, s, cx);
+            } else {
+                cx.c.add("packet entities flushed (CL_ValidateDeltaPacket)");
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Measured: the server's baseline choice, the field sets, and a value re-encode, on the
+/// reconstructed frame (as in task 4, now on every frame).
+fn measure_frame(data: &[u8], m: &Located<Svc>, pe: &snapshot::PacketEntitiesMsg, s: &Session, cx: &mut Ctx) {
+    let (Some(sd), Some(cl)) = (&s.cl.serverdata, &s.cl.frames) else { return };
+    let t = &cx.tables;
+    let time = s.cl.time as f64;
+    let to = cl.frame_entities(cl.frame());
+    let old: Vec<Vec<u8>> = pe.delta_from.map(|d| cl.frame_entities(&cl.frames[d as usize & (cl.frames.len() - 1)])).unwrap_or_default();
+    let mut enc = ReGame::new(sd.playernum as i32);
+    let baselines = |n: i32| cl.baselines[n as usize].clone();
+    let removed: Vec<i32> = pe.updates.iter().filter(|u| u.1 == EntityUpdate::Removed(2)).map(|u| u.0).collect();
+    let removed_fn = |n: i32| removed.contains(&n);
+    let cls = |_| Vec::new();
+    let sx = ServerCtx {
+        maxclients: sd.maxclients as i32,
+        max_edicts: sd.max_edicts as i32,
+        timebase: time,
+        baseline: &baselines,
+        instanced: &[],
+        instanced_on: false,
+        last_valid_baseline: 0,
+        classname: &cls,
+        removed_from_server: &removed_fn,
+    };
+    let num = |s: &Vec<u8>| i32::from_le_bytes(s[4..8].try_into().unwrap());
+    for (n, u) in &pe.updates {
+        let EntityUpdate::Delta { baseline, .. } = u else { continue };
+        if old.iter().any(|s| num(s) == *n) {
+            continue;
+        }
+        let Some(idx) = to.iter().position(|s| num(s) == *n) else { continue };
+        let player = *n >= 1 && *n <= sd.maxclients as i32;
+        let (_, off) = snapshot::find_best_baseline(t, &mut enc, idx, baselines(*n), &to, player, time).unwrap();
+        cx.m.add(if off == baseline.unwrap_or(0) { "new entities: recomputed baseline offset agrees" } else { "new entities: recomputed baseline offset differs" });
+    }
+    for o in &old {
+        let n = num(o);
+        let Some(new) = to.iter().find(|s| num(s) == n) else { continue };
+        let captured: Vec<usize> = match pe.updates.iter().find(|u| u.0 == n) {
+            Some((_, EntityUpdate::Delta { baseline: None, sent, .. })) => sent.iter().map(|x| x.index).collect(),
+            Some(_) => continue,
+            None => Vec::new(),
+        };
+        let player = n >= 1 && n <= sd.maxclients as i32;
+        let et = i32::from_le_bytes(new[0..4].try_into().unwrap());
+        let id = codec::entity_table(et, if player { codec::DeltaType::Player } else { codec::DeltaType::Entity });
+        let active = codec::active_fields(t, id, &mut enc, o, new);
+        let ours: Vec<usize> = t[id].fields.iter().enumerate().filter(|(i, f)| active[*i] && !csrs_delta::field::equal(f, o, new)).map(|(i, _)| i).collect();
+        cx.m.add(if ours == captured {
+            "entities in both frames: our changed fields equal the server's"
+        } else if ours.iter().all(|i| captured.contains(i)) {
+            "entities in both frames: our changed fields a strict subset of the server's"
+        } else {
+            "entities in both frames: our changed fields include ones the server did not send"
+        });
+    }
+    let mut w = BitWriter::new(1 << 17);
+    let from = pe.delta_from.map(|d| (d, &old[..]));
+    snapshot::emit_packet_entities(&mut w, t, &mut enc, from, &to, &sx).unwrap();
+    cx.m.add(if same(w, data, m.start, m.end) { "frames re-encoded from reconstructed values: same bits" } else { "frames re-encoded from reconstructed values: different bits" });
+}
+
+/// One client-to-server netchan message, read to the end.
+#[allow(clippy::too_many_arguments)]
+fn client_message(data: &[u8], start: usize, end: usize, seq: u32, dropped: i32, reliable: bool, s: &mut Session, cx: &mut Ctx) {
+    s.sv.begin();
+    let mut r = BitReader::with_bits(data, end);
+    r.seek(start).unwrap();
+    let mut n = 0;
+    let mut kinds = (false, false);
+    loop {
+        match s.sv.read(&mut r) {
+            Step::Msg(m) => {
+                n += 1;
+                let mut w = BitWriter::new(1 << 14);
+                clc::write(&mut w, &s.sv.tables, &m.msg);
+                if same(w, data, m.start, m.end) {
+                    cx.c.add(format!("c>s {} re-encoded bit for bit", m.msg.name()));
+                } else {
+                    cx.bad.add(format!("c>s {} re-encode differs", m.msg.name()));
+                }
+                match &m.msg {
+                    Clc::Move(mv) => {
+                        kinds.1 = true;
+                        cx.c.addn("usercmds", mv.cmds.len() as u64);
+                        cx.c.addn("new usercmds", mv.newcmds as u64);
+                        // Measured: each command re-encoded from its decoded *values* (task 4).
+                        let mut from = vec![0; layout(StructId::UserCmd).size];
+                        for (d, sent) in mv.decoded.iter().zip(&mv.cmds) {
+                            let mut a = BitWriter::new(256);
+                            codec::write_usercmd(&mut a, &s.sv.tables, &mut NoEncoder, &from, d).unwrap();
+                            let mut b = BitWriter::new(256);
+                            codec::write_sent(&mut b, &s.sv.tables[TableId::UserCmd], sent);
+                            let (na, nb) = (a.pos(), b.pos());
+                            cx.m.add(if na == nb && masked(&a.finish(), na) == masked(&b.finish(), nb) {
+                                "usercmds re-encoded from decoded values: same bits"
+                            } else {
+                                "usercmds re-encoded from decoded values: different bits"
+                            });
+                            from = d.clone();
+                        }
+                        for d in &mv.decoded[mv.numbackup as usize..] {
+                            *cx.capture_cmds.entry(d.clone()).or_default() += 1;
+                        }
+                        for d in &mv.decoded[..mv.numbackup as usize] {
+                            *cx.backup_cmds.entry(d.clone()).or_default() += 1;
+                        }
+                        if s.last_seq_c2s.is_some() {
+                            cx.m.add(if mv.newcmds as i32 == dropped + 1 { "clc_move newcmds == sequence gap + 1" } else { "clc_move newcmds != sequence gap + 1" });
+                        }
+                        // SV_ParseClientMove (sv_client.c:3349-3385): CRC32_BlockSequence over the
+                        // packet bytes after the checksum byte, keyed by the incoming sequence.
+                        let key = (m.start + 8) >> 3;
+                        let size = (m.end >> 3) as isize - key as isize - 1;
+                        if size >= 0 && key + 1 + size as usize <= data.len() {
+                            let crc = clc::block_sequence_crc(&data[key + 1..key + 1 + size as usize], seq as i32);
+                            let aligned = (m.start + 8) % 8 == 0;
+                            cx.m.add(match (crc == mv.checksum, aligned) {
+                                (true, true) => "clc_move checksum matches (byte-aligned move)",
+                                (false, true) => "clc_move checksum differs (byte-aligned move)",
+                                (true, false) => "clc_move checksum matches (unaligned move)",
+                                (false, false) => "clc_move checksum differs (unaligned move)",
+                            });
+                        }
+                    }
+                    Clc::StringCmd(_) => kinds.0 = true,
+                    Clc::FileConsistency { unplaced: Some(_), .. } => cx.c.add("clc_fileconsistency stopped at an unplaced index (engine quirk)"),
+                    Clc::ResourceList { stopped: true, .. } => cx.c.add("clc_resourcelist stopped at a bad resource (engine quirk)"),
+                    _ => {}
+                }
+            }
+            Step::End { ignored } => {
+                if ignored > 0 {
+                    cx.c.add("c>s bits left unread after a second clc_move (the server stops)");
+                }
+                break;
+            }
+            Step::Err(f) => {
+                cx.bad.add(format!("c>s read stopped: {}: {:?}", f.id.map(clc::name).unwrap_or("?"), f.error));
+                return;
+            }
+        }
+    }
+    cx.c.add("c>s messages read to the end");
+    if n > 1 {
+        cx.c.add("c>s messages with more than one command");
+    }
+    if reliable && kinds.0 && kinds.1 {
+        cx.c.add("c>s reliable messages with a stringcmd and a clc_move (reliable then unreliable data)");
+    }
+    cx.c.addn("c>s commands", n);
+}
+
+/// The spy's commands (what the server's movement code received) against the capture's decoded
+/// new commands, with the task 4 explanations for the ones not found.
+fn spy_report(spy_calls: &[Box<csrs_spy::stream::RecCall>], cx: &mut Ctx) {
+    if spy_calls.is_empty() {
+        return;
+    }
+    let mut per: BTreeMap<i32, (u64, u64)> = BTreeMap::new();
+    for call in spy_calls {
+        let e = per.entry(call.player_index).or_default();
+        e.0 += 1;
+        if cx.capture_cmds.contains_key(&call.before.cmd) {
+            e.1 += 1;
+        }
+    }
+    let ut = &cx.tables[TableId::UserCmd];
+    let mut keys: Vec<&Vec<u8>> = cx.capture_cmds.keys().collect();
+    keys.sort();
+    let l = layout(StructId::UserCmd);
+    let msec_at = l.member("msec").unwrap().offset;
+    let imp = l.member("impulse").unwrap().offset;
+    for call in spy_calls.iter().filter(|c| !cx.capture_cmds.contains_key(&c.before.cmd)) {
+        // sv_pmove.c:911-920 runs a command over 50 ms as two halves (the second without impulse).
+        let half = call.before.cmd[msec_at] as usize;
+        let split = (half * 2..=half * 2 + 1).any(|full| {
+            let mut k = call.before.cmd.clone();
+            k[msec_at] = full as u8;
+            full > 50
+                && full < 256
+                && (cx.capture_cmds.contains_key(&k)
+                    || keys.iter().any(|c| {
+                        let mut c2 = (*c).clone();
+                        c2[imp] = 0;
+                        c2 == k
+                    }))
+        });
+        if split {
+            cx.m.add("spy commands not found: a half of a decoded command over 50 ms (sv_pmove.c:911-920)");
+            continue;
+        }
+        // SV_RunCmd halves by calling itself, so a command over 101 ms is halved again: its pieces
+        // have msec M/4, M/8... (integer halving while over 50). Same fields otherwise; impulse
+        // may be cleared.
+        let deeper = keys.iter().any(|k| {
+            let mut a = (*k).clone();
+            let mut b = call.before.cmd.clone();
+            a[msec_at] = 0;
+            b[msec_at] = 0;
+            if a != b {
+                a[imp] = 0;
+                b[imp] = 0;
+                if a != b {
+                    return false;
+                }
+            }
+            let mut m = k[msec_at] as usize;
+            let mut level = 0;
+            while m > 50 {
+                m /= 2;
+                level += 1;
+                if level >= 2 && m == half {
+                    return true;
+                }
+            }
+            false
+        });
+        if deeper {
+            cx.m.add("spy commands not found: a quarter or smaller piece of a decoded command over 101 ms (the halving recurses)");
+            continue;
+        }
+        if cx.backup_cmds.contains_key(&call.before.cmd) {
+            cx.m.add("spy commands not found: equal to a decoded backup command (run again after a lost packet)");
+            continue;
+        }
+        if half == 0 {
+            cx.m.add("spy commands not found: msec 0 (paused or frozen player, sv_client.c:3398-3406)");
+            continue;
+        }
+        let diff = |k: &Vec<u8>| -> Vec<&'static str> {
+            ut.fields.iter().filter(|f| k[f.offset..f.offset + f.size.min(4)] != call.before.cmd[f.offset..f.offset + f.size.min(4)]).map(|f| f.name).collect()
+        };
+        let best = keys.iter().map(|k| diff(k)).min_by_key(|d| d.len());
+        match best {
+            Some(d) if !d.is_empty() && d.len() <= 2 => cx.m.add(format!("spy commands not found: nearest decoded command differs in {}", d.join(", "))),
+            Some(d) if d.is_empty() => cx.m.add("spy commands not found: equal in every field, differ outside them"),
+            _ => cx.m.add("spy commands not found: no decoded command within 2 fields"),
+        }
+    }
+    for (p, (n, found)) in per {
+        cx.m.addn(format!("spy PM_Move commands of player {p}"), n);
+        cx.m.addn(format!("spy PM_Move commands of player {p} found byte for byte among the capture's decoded commands"), found);
+    }
+}

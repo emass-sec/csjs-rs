@@ -59,6 +59,7 @@ Anything past 2 is a bonus. Stop whenever the learning stops paying off.
    - `stage/s2` merges to `main` once its live criterion passes in S1, and `stage/s1` after that.
      **Done 2026-12-08 (D18)**: both were fast-forward merges (`main` already contained both branches' history), so no
      merge commit was needed and no commit was rewritten.
+   - `stage/s3` merged into `main` on 2026-12-11 (D20), again a fast-forward. `stage/s4` branches from that `main`.
    - From S3 on, a stage branch starts from `main` (`stage/s3`).
    - Nothing is pushed without your go-ahead.
 8. **Quote nothing long from the references.** Cite file and line, paraphrase.
@@ -373,7 +374,45 @@ D14 answers task 1:
 
 ### S3. Protocol crates checked against real traffic  (`csrs-capture`, `csrs-bitio/-lzss/-netchan/-delta/-msg/-signon`)
 
-**Status: started 2026-12-08 (D18), branch `stage/s3`.** Results go in `docs/s3-results.md`.
+**Status: closed 2026-12-11 (D20), merged into `main` (fast-forward); worked 2026-12-08 to 2026-12-10 on
+`stage/s3` (D18).** Results are in `docs/s3-results.md`; the accepted limitations are in its "Closure (D20)". Done:
+- task 1 (capture proxy);
+- task 2 (`csrs-bitio`, `csrs-lzss`);
+- task 3 (`csrs-netchan` with the cookie, D19). Every netchan packet of `cap2` and `cap1` parses and is
+  accepted, and all 15 LZSS buffers recompress byte for byte;
+- task 4 (`csrs-delta`), 2026-12-09:
+  - `delta.lst` read at run time;
+  - 15,244 random cases match the engine's own C (an SSE2 build of the unmodified `net_encode.c`) exactly;
+  - every delta-encoded payload in the walked messages of `cap2` and `cap1` re-encodes bit for bit: tables,
+    movevars, baselines, about 98,000 usercmds, about 12,700 clientdata messages and packet-entities frames;
+  - quirks and possible defects are classified in `docs/s3-results.md`;
+- task 5 (`csrs-msg`), 2026-12-09:
+  - every `svc_*` and `clc_*` message and registered user messages, read in order with their context, which
+    replaces task 4's searches;
+  - every message of `cap2` and `cap1` in both directions reads to the end and re-encodes bit for bit
+    (42,941 server and 17,365 client commands, corrected in task 6);
+  - the unmatched spy commands come from the server's recursive halving of long commands, all but 17 (one
+    backup command and 16 that differ only in `lightlevel`);
+- task 6 (`csrs-signon`), 2026-12-10:
+  - the sign-on from `getchallenge` to `begin` as typed client and server state machines, with the map CRC from
+    `experiments/bsp-map-crc`, independent of transport and engine;
+  - every sign-on step of `cap2` (3 sign-ons, including the level change and a kick) and `cap1` (2) is the
+    predicted one: cookie negotiation, bandwidth test, resource exchange, map CRC;
+- task 7 (fuzzing and the closing replay), 2026-12-10:
+  - 9 `cargo-fuzz` targets in `fuzz/`, on a pinned nightly used only for fuzzing; synthetic seeds; stateful
+    sign-on and the combined receive path included;
+  - 5 defects found in our code, all fixed with regression tests. Two of the fixes are deliberate safety
+    deviations from the engine, which itself has two possible defects, found by reading its source only;
+  - final pass: every target 600 s clean, 31.5 million executions;
+  - `scripts/s3-replay.sh`: every verifier on `cap2` and `cap1` and the delta oracle pass. **All five exit
+    criteria are met** (`docs/s3-results.md`, task 7). The `svc_packetentities` criterion is **partially verified**:
+    the codec equals the engine's C on random cases and every captured frame round-trips, but the engine's C
+    decoder was not run on the captured frames (accepted, D20);
+- the first complete reference capture, `cap2`. The earlier `cap1` was cut short by a VM restart, caused by host
+  commit exhaustion, not by the server (`docs/headless-browser-memory.md`, session 13).
+
+Cookie: the capture shows the unmodified client negotiating `NET_EXT_NETCHAN_COOKIE`. **Decided (D19):** implement
+it, supporting connections with and without it. GoldSrc protocol 48 stays out of scope.
 
 **Scope (D18).** S3 is about the protocol, not game rules: S1 is **not** extended with weapons or rules. The traffic that
 the protocol crates must parse comes from the **original ReGameDLL server** (the unmodified `csjs-public-server` image).
@@ -386,6 +425,7 @@ fired, damage and kills, round end and restart, chat, a map change. These sessio
 
 Because of the headless browser memory problem (`docs/headless-browser-memory.md`), captures are short, scripted
 sessions (a few minutes each) with a per-browser memory cap and a host-memory watchdog, not one long session.
+On WSL the watchdog must watch the Windows host's free commit, not only the VM's `MemAvailable` (session 13).
 
 **Tasks**
 1. **Capture proxy first:** a Rust WebSocket proxy between the browser and the native server that logs each binary frame with direction and
@@ -572,3 +612,5 @@ Update it at every stop. A session that crashes must be resumable from this file
 | D16 | `csrs-math` and the S2 scope (**decided 2026-12-08, owner**) | `csrs-math` becomes the small shared deterministic math crate: the validated Rust port of Arm's `sinf`, `cosf`, `sincosf`, with the upstream licence notices, attribution and source revision kept. The exhaustive parity tests stay as reproducible validation tools, and a lightweight regression suite runs routinely. Results must be bit-for-bit equal on the supported native and wasm targets, with no compiler optimisation or platform implementation allowed to change them. `csrs-pmove` builds on it. `atan2f`, `acosf` and `powf` are deferred to the stages that need them; the scope is not expanded. The x87, SSE2 and wasm reference recordings are preserved. The client's prediction-only paths and cumulative movement drift are documented and handled in the client and integration test stages; they do not block S2. Proceed with the Rust movement code and the parity harness. Done: `crates/csrs-math`, `crates/csrs-pmove`, `crates/csrs-pmove-dll`, `docs/s2-results.md` |
 | D17 | End of S2, start of S1 (**decided 2026-12-08, owner**) | (1) Canonical movement variant: the reference server's ReGameDLL as compiled; the SSE2 reference is the strict numerical baseline. (2) No FMA compiler flags; the math restrictions and cross-platform regression tests stay. (3) Commit sessions 9 and 10 after diff, test and hygiene checks. (4) Proceed to S1. (5) D1: own `csrs-abi`, built on the layout experiments, consolidating the existing ABI definitions where it fits. Also: S2 marked implementation complete with the live check pending; S1 task 6 amended (integrate `csrs-pmove` directly, C reference for diagnosis only); `docs/world-query.md` rewritten to the implemented interface; git workflow reconciled without rewriting history (section 2, rule 7); the ReGameDLL file-level licence review brought forward; the hidden-counter checks audited (`docs/pmove-format.md`); the original browser client stays the compatibility target, no Rust client rewrite. S1 stays focused: join, spawn, walk, jump, duck, basic HUD |
 | D18 | End of S1, start of S3 (**decided 2026-12-08, owner**) | (1) S1 accepted, with the map-change check of about 10 s and headless testing as documented limits; S2's last criterion accepted; both closed. Measured prediction consistency (0 corrections) stays distinct from visual confirmation of no rubber-banding, which was not done. `TeamInfo` and `ScoreInfo` are documented as contextual differences, not as identical in every occurrence. (2) Merge `stage/s2` then `stage/s1` into `main` after checking ancestry, dependencies, the earlier A0 and S0.5 work and the merged test results; history preserved; no push. (3) Proceed to S3 as planned; S1 is not extended with weapons or rules. S3's reference captures come from the original ReGameDLL server with multiplayer, weapons, damage and round transitions; oracle first, byte-for-byte comparison, synthetic fixtures, private capture storage. (4) Clippy installed in the pinned toolchain image and run on the workspace (`scripts/clippy.sh`). The headless browser memory issue stays open and is investigated only if it blocks development or validation. Priorities: educational value and technical correctness over production readiness and exhaustive coverage |
+| D19 | The netchan cookie and S3 task 3 (**decided 2026-12-09, owner**) | Implement `NET_EXT_NETCHAN_COOKIE` with the engine's negotiation, packet semantics, random first sequences and sequence arithmetic; support connections with and without it; separate the codec from the channel state; injectable randomness for tests; test valid, invalid, missing and previous-session cookies, wraparound, duplicates and fragment reassembly; verify every `cap2` packet and LZSS byte for byte; keep the bit serialization without unsafe uninitialized memory; protocol 49 only, not GoldSrc 48; the headless browser issue stays separate unless it blocks protocol coverage. **Done in session 13** (`docs/s3-results.md`, task 3) |
+| D20 | End of S3, start of S4 (**decided 2026-12-11, owner**) | (1) S3 accepted and closed, with four documented limitations: the trailing pad bits, the indirect validation of captured entity frames (described as **partially verified**, not as direct C decoder parity on every captured frame), the 17 unmatched player commands and the unexplained client sequence gaps. The suspected legacy engine defects are not investigated further. (2) Merge `stage/s3` into `main` after checking ancestry, workspace tests, Clippy and hygiene; no push. (3) Keep the fuzzing infrastructure and regression tests, and the corpus locally if storage permits; the `csrs-fuzz` image may be removed if it can be rebuilt from the pinned versions. (4) Proceed to S4 on `stage/s4`, with these rules: the unmodified browser client and the original ReGameDLL stay the compatibility references; oracle first, above all for BSP parsing, collision and engine callbacks; the **SSE2 engine** is the strict numerical collision reference; reuse the S3 protocol crates, no duplicated networking; incremental, independently testable components; full-precision authoritative game state kept apart from quantized network state; C ABI compatibility and `unsafe` FFI isolated; engine functions implemented in the order of the observed ReGameDLL census; no S5 game-rule work. Priorities restated: learning, measurable correctness and manageable increments over production readiness |

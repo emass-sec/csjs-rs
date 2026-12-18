@@ -1,7 +1,244 @@
 # STATUS (resume point)
 
-Updated: 2026-12-08, session 12. **S1 and S2 closed (D18). `stage/s2` and `stage/s1` merged into `main`
-(fast-forward). S3 started on `stage/s3`.** Nothing pushed.
+Updated: 2026-12-11, session 14. **S3 accepted and closed (D20); `stage/s3` merged into `main` (fast-forward).**
+S1 and S2 were closed and merged earlier (D18). Nothing pushed.
+
+Session 14, S3 closure (you accepted S3 with its four documented limitations and approved the merge, D20):
+- `docs/s3-results.md`: status closed; the `svc_packetentities` criterion is now described as **partially
+  verified** (codec equal to the engine's C on random cases, every captured frame round-trips; the engine's C decoder
+  was not run on the captured frames); a "Closure (D20)" section lists the accepted limitations.
+- Checks before the merge, on `stage/s3` at `c24f23c`: `main` (`70803ff`) is its ancestor, so the merge is a
+  fast-forward; workspace 225 passed and 1 ignored; Clippy clean (host, i686, fuzz); hygiene clean (332 files).
+- Fuzzing kept: `fuzz/`, the regression tests and the local corpus (109 MB). The `csrs-fuzz` image is kept too:
+  the disk has room, and it can be rebuilt from `fuzz/Dockerfile` (base pinned by digest, `nightly-2026-12-08`,
+  `cargo-fuzz 0.13.2`).
+
+Session 13, task 7 (you accepted task 6, approved the pinned nightly and `cargo-fuzz` in the container, then
+approved the three first fixes and asked for `encode` to refuse unsendable datagrams in every build):
+- **`fuzz/`: 9 `cargo-fuzz` targets, in a workspace of their own.**
+  - Pinned: `nightly-2026-12-08` (rustc 1.102.0-nightly 0d885462f), `cargo-fuzz 0.13.2`, `libfuzzer-sys 0.4.13`.
+  - They run in the image `csrs-fuzz` (`fuzz/Dockerfile`, on the stable base pinned by digest), through
+    `scripts/fuzz.sh`. The workspace stays on stable, and nothing is installed on the host.
+  - Seeds are synthetic, from `fuzz/common`. Corpora, artifacts and coverage data are gitignored.
+  - Included: the stateful sign-on (`signon_state`: both machines with faults, and they must sign on again
+    afterwards) and the whole receive path (`combined`).
+- **Final pass, on the committed code:** every target ran 600 s with no panic, hang or excess allocation; 31.5
+  million executions in all. Line coverage of the intended files, measured with `fuzz/coverage.sh`:
+  - `csrs-msg` reading 92-96 %;
+  - `csrs-signon` `client`, `oob`, `cmd` and `map_crc` 81-99 %, `server.rs` 54-73 %;
+  - `csrs-lzss` 95 %, `csrs-netchan` packet and split 67-70 %;
+  - details in `docs/s3-results.md`, task 7.
+- **Defects found in our code**, all fixed, each with a regression test:
+  1. `csrs-netchan`: an overflow panic on a two-stream fragment header;
+  2. `csrs-signon`: a slice panic on a bare `testpacket`;
+  3. `ClientOob::encode` could write a defective `connect` (a `"`, a trailing `\`, or over 256 bytes);
+  4. `ServerOob::encode` could do the same with `client_connect`;
+  5. `csrs-bitio`: a panic writing a signed 1-bit value.
+
+  For 3 and 4, both writers now return `Result` and refuse unsendable datagrams in every build
+  (`Connect::sendable`, `ServerOob::sendable`). The parsers keep what the engines read.
+- **Deliberate safety deviations:**
+  - `packet::validate` also checks each fragment where it is cut;
+  - `write_sbits` writes a 1-bit signed value as its sign alone.
+
+  No honest packet and no real table is affected.
+- **Possible engine defects, from reading the source only:**
+  - the unchecked stream-1 offset in `Netchan_Process` (it could read and write before the buffer);
+  - `MSG_WriteSBitLong` with 1 bit (undefined behaviour).
+
+  Not investigated further, as you asked.
+- **Closing replay** (`scripts/s3-replay.sh`): every capture verifier on `cap2` and `cap1`, and the delta oracle,
+  with no mismatches. **All five S3 exit criteria are met.** The packet-entities criterion is met against the
+  engine's C codec, as stated in task 7.
+- **Checks:** workspace 225 passed and 1 ignored (on stable); Clippy clean, including the fuzz crates; hygiene
+  clean.
+- **Next action:** your review of S3, then the merge of `stage/s3` into `main` and S4 when you decide. Nothing has
+  started on S4.
+- **Machine state:**
+  - image `csrs-fuzz` (about 3 GB with the nightly);
+  - gitignored: `fuzz/corpus` (109 MB), `fuzz/target` and `target/fuzz` (build output),
+    `target/delta-oracle/`;
+  - `private/s3/cap1` and `cap2`;
+  - no containers running.
+
+Session 13, task 6 (you accepted task 5, the 17 remaining command discrepancies and the synthetic-only message
+coverage, and asked for `csrs-signon`):
+- **`crates/csrs-signon`**: the protocol 49 sign-on, from `getchallenge` to `begin`, as typed state machines:
+  - `client::Client` (`cls.state`, `cls.signon`);
+  - `server::admit` (the `connect` checks in the engine's order), `server::on_oob`, and `server::Slot` (`cs_*`)
+    with `Shape` for each reply;
+  - `oob`: the handshake datagrams, read and written as the engines do;
+  - `map_crc`: `CRC32_MapFile`; `cmd`: the engine's tokenizer.
+  - No transport, clock or engine state: typed messages in, typed answers out. It depends only on `csrs-msg`
+    and `csrs-netchan`.
+- **Against both captures, no mismatches:** `crates/csrs-signon/examples/verify_capture.rs` runs both machines on
+  the traffic. Every observed step is the predicted one, and nothing predicted is missing.
+  - 3 sign-ons in `cap2` (including the level change, with the client reconnecting on the same WebSocket, and the
+    CT client's kick) and 2 in `cap1`.
+  - Covered: challenge, bandwidth test (size and CRC), `connect` and `client_connect` byte for byte with the
+    cookie, the netchan set up with the negotiated cookie, `new`, `sendres`, `clc_fileconsistency` + `spawn`,
+    `begin`, reply shapes, and the map CRC against `de_dust2.bsp`.
+- **Correction to task 5:** its verifier did not read the client's fragment buffers. They hold
+  `clc_fileconsistency` + `spawn`: 3 in `cap2`, 2 in `cap1`. Client commands are now 11,465 and 5,900, all bit for
+  bit, and task 5's tables are corrected in place. Its conclusions stand.
+- **Possible defects, kept and listed apart in `docs/s3-results.md`, task 6:**
+  - `sendres` is ignored after a level change for a client that stays connected;
+  - the bandwidth test's fallback is unreachable, hidden by the server's no-test challenge at 508 bytes;
+  - a late duplicate `client_connect` restarts the sign-on;
+  - plus dead code in `SV_New_f`.
+  The machines reproduce these reactions but never produce a defective message.
+- **Tests:** 22 in the crate (8 unit, 14 synthetic). Workspace: 223 passed, 1 ignored. Clippy clean.
+- **Next action: task 7**, fuzzing each decoder with `cargo-fuzz` (needs `cargo-fuzz` and a nightly toolchain in the
+  container: ask before installing), then the replay test. Then the end of S3: stop and ask.
+- **Machine state:** `target/delta-oracle/` (built, gitignored), `private/s3/cap1`, `cap2`. No containers or
+  networks.
+
+Session 13, task 5 (you accepted task 4 and asked for `csrs-msg`):
+- **`crates/csrs-msg`.** It reads protocol 49 messages in order, as the receiving engine does, and writes them
+  back bit for bit.
+  - `client::ClientState` (`CL_ParseServerMessage`) and `server::ServerState` (`SV_ExecuteClientMessage`).
+  - `svc` and `clc`: one type per message, every `svc_*` 0-59 and `clc_*` 0-10.
+  - `user`: messages registered at run time, by name; their bodies stay bytes.
+  - Context comes from earlier messages: delta tables, registrations, `svc_serverdata`, the last `svc_time`,
+    the spectator flag, frame state, and the server's resource flags for consistency replies.
+  - No netchan state inside: the caller passes a message's bits and the incoming sequence.
+  - A command the engine would refuse stops the read with an explicit error (id, bit, reason); nothing is
+    skipped.
+- **Task 4's searches are replaced** by this in-order read: `crates/csrs-delta/examples/verify_capture.rs` is
+  removed, and `crates/csrs-msg/examples/verify_capture.rs` keeps its measured comparisons.
+- **Against the captures, no mismatches:** every message of both directions reads to the end and re-encodes
+  bit for bit.
+  - `cap2`: 28,028 server and 11,459 client commands. `cap1`: 14,913 and 5,896 (client counts corrected in task 6).
+  - Reliable and unreliable data mixed in one message: 282 and 168 server messages.
+  - Every `clc_move` checksum recomputes the server's way.
+- **The ~700 unmatched spy commands, rerun:** full parsing adds no commands, because every client message held
+  only `clc_delta`, `clc_move` and `clc_stringcmd`. The server explains them: `SV_RunCmd` halves long commands
+  *recursively*, and task 4 looked one level deep.
+  - With the halving followed to the end, 484 of 493 (`cap2`) and 200 of 208 (`cap1`) match a decoded command
+    except in `msec` [match verified; piece-by-piece inferred].
+  - Left: 1 backup command, and 8 + 8 that differ in `lightlevel`, not investigated.
+- **Classified in `docs/s3-results.md`, task 5:** protocol behaviour, plus possible defects kept for parity,
+  listed apart. In these, the receiver reads fewer bytes than were sent and desyncs: oversized user messages,
+  `svc_voicedata`, `clc_fileconsistency`, `clc_resourcelist`, `clc_voicedata`. Also a latent alignment
+  dependency in the `clc_move` checksum (never occurred).
+- **Tests:** 13 synthetic in the crate. Workspace: 201 passed, 1 ignored. Clippy clean.
+- **Next action: task 6, `csrs-signon`** (the `getchallenge`-to-`begin` sequence as a state machine, with the
+  map CRC from `experiments/bsp-map-crc`).
+- **Machine state:** `target/delta-oracle/` (built, gitignored), `private/s3/cap1`, `cap2`. No containers or
+  networks.
+
+Session 13, task 4 (you accepted task 3 and asked for `csrs-delta`):
+- **`crates/csrs-delta`.** Layers: `layout` (byte images in the engine's layout), `script` and `table`
+  (`delta.lst`, `svc_deltatable`, client tables), `num` and `field` (one field), `codec` (structures and
+  framing), `encoders` (ReGameDLL's three, ported), `snapshot` (frames, baselines, baseline choice). Bit I/O,
+  compression, the netchan and message dispatch stay in their own crates.
+- **Against the engine's own C** (`experiments/delta-oracle`: a driver of ours linked with the unmodified
+  `net_encode.c`, `net_buffer.c` and `crtlib.c`):
+  - 7,631 random cases with the real `delta.lst` and 7,613 with the synthetic fixture match the SSE2 build
+    exactly, byte and bit for bit;
+  - x87 differences are reported as diagnostics.
+- **Against the captures** (`examples/verify_capture.rs`), `cap2` and `cap1`, **no mismatches**:
+  - delta tables, movevars, baselines, 97,974 usercmds, 12,671 `svc_clientdata` messages and as many
+    packet-entities frames decode and re-encode bit for bit;
+  - the captured movevars equal the server's own (spy) encoded from zeros;
+  - the server's decoded commands (spy) are byte-identical to ours wherever a counterpart exists, apart from
+    commands the server splits after decoding.
+- **Classified in `docs/s3-results.md`, task 4:** protocol behaviour, kept accidents, possible defects
+  (stale weapon slots on the client; signed integers with a multiplier, which applies to `weapon_data_t.iuser1`),
+  and two deliberate deviations (bad bit counts and too many fields are refused).
+- **Sequence gaps:** checked in passing only. `newcmds` = gap + 1 in 5,701 of 5,704 `clc_move` (`cap2`),
+  which fits held-back commands [inferred]. Kept open, not a defect.
+- **Tests:** 29 in the crate (21 synthetic, 4 oracle, 4 unit). Workspace: 188 passed, 1 ignored.
+  Clippy clean.
+- **Next action: task 5, `csrs-msg`** (`svc_*` and `clc_*` parsing, user messages by registered name). The
+  task 4 verifier's frame search becomes a real walk there, and `svc_event` can use `codec::read_event`.
+- **Machine state:** `target/delta-oracle/` (built, gitignored), `private/s3/cap1`, `cap2`. No containers or
+  networks.
+
+Session 13, after your decision D19 (the cookie; `BUILD-PLAN.md` section 12):
+- **`crates/csrs-netchan` (task 3), with `NET_EXT_NETCHAN_COOKIE`**, structured as you asked:
+  - `packet` (stateless header codec), `split`, `cookie` (negotiation, both sides), `chan` (stateful), and
+    `random` (the engine's `ran1` behind an injectable trait);
+  - protocol 49 only;
+  - 21 synthetic tests: valid, invalid, missing, truncated and previous-session cookies, duplicates,
+    wraparound, fragment reassembly (including the engine's list-head quirk), splits.
+- **Captures:** `examples/verify_capture.rs` checks `cap2` and `cap1` with **no mismatches**:
+  - every netchan packet (14,530 and 7,484) parses, re-encodes byte for byte at the header level, and is
+    accepted;
+  - every handshake reply is rebuilt byte for byte;
+  - **all 15 LZSS buffers decompress and recompress byte for byte.**
+- **Findings:**
+  - the client generates the cookie, the server echoes it;
+  - WebSocket peers never get split datagrams;
+  - a 2-in-2^32 classification hazard from the cookie's low dword;
+  - about 28 % of client packets follow a sequence gap. The cause is not found and it is harmless (open).
+  - Details: `docs/s3-results.md`, task 3.
+- **`csrs-bitio`** gained `MSG_WriteBits`, `MSG_ReadBits` and `MSG_ExciseBits`; they pass the engine's own
+  self-test vectors.
+- Clippy clean. Workspace tests: 159 passed, 1 ignored (the exhaustive math test).
+- **Next action: task 4, `csrs-delta`.**
+  - `delta.lst` from the game folder at runtime;
+  - `entity_state_t`, `clientdata_t`, `weapon_data_t`, `usercmd_t`, `event_t`, `movevars_t`.
+  - The messages inside the netchan payloads are the next oracle: `svc_deltatable` comes first in the
+    sign-on buffers that now decompress.
+- **Machine state:** `private/s3/cap1`, `private/s3/cap2` (gitignored). No containers or networks.
+
+Session 13 (2026-12-09), resuming D18 after another crash:
+- **Recovery.** Session 12's attempt crashed during the first reference capture (`cap1`): the WSL VM restarted at
+  22:05. Found afterwards:
+  - `crates/csrs-bitio` written but uncommitted (now reviewed and tested);
+  - the `csrs-s3` Docker network (removed);
+  - a `cap1` capture cut off by a lost page.
+- **Root cause of the VM restarts, found** [verified, Windows event log]: the Windows **host** ran out of commit.
+  - Event 2004 at 22:05:22 and at 21:43:27 matches this crash and the session 12 one.
+  - The host has a fixed 256 MB pagefile. A Windows desktop application unrelated to this project grows to
+    6-20 GB. The VM-side watchdog cannot see host commit.
+  - Details: `docs/headless-browser-memory.md`, session 13 addendum.
+  - **Owner's choice, not changed by me:** a larger or system-managed pagefile, or closing that application before
+    browser runs.
+- **Harness.** `e2e/s3/capture.sh` now has a host free-commit watchdog (floor 3000 MB) and a start check (10000
+  MB). Logs are `sync`ed.
+  - The host side runs `powershell.exe` through WSL interop and reads only `Win32_OperatingSystem` memory
+    counters.
+  - `HOST_WATCH=0` turns it off (your request). The off branch was tested with a stub `powershell.exe`: it is
+    never called.
+- **`csrs-capture --prefix`** salvages truncated captures. The reader rejects zero-filled heads. 13 tests.
+- **`cap1` salvaged:** 7,520 records, about 140 s, both clients, up to firing and reload. No kills, round end or
+  level change.
+- **`crates/csrs-bitio` (S3 task 2a):**
+  - 12 tests;
+  - clippy clean;
+  - its claims about engine spill and pad bits checked against `net_buffer.c`/`.h`
+    (`docs/s3-results.md`).
+- **`cap2`, the first complete reference capture**, with no VM restart:
+  - lowest host free commit 10,008 MB, and the watchdog never fired;
+  - T ran the whole scenario, including the level change;
+  - CT was kicked as idle at 192 s, because T's script was stalled by the browser slowdown after firing.
+    `mp_autokick 0` has been added for future runs;
+  - the spy saw 61 distinct user messages, including a kill (`DeathMsg`, CT kills T), `Damage`, round end and
+    restart, and chat.
+- **First decodes by hand:**
+  - the netchan **cookie is in use** (the browser client advertises it). Recommendation: implement it. This is
+    your decision (question 1 below);
+  - server sequences start at random values;
+  - 9 LZSS streams were found in fragments.
+- **`crates/csrs-lzss` (task 2b):**
+  - our own implementation, because the `lzss` crate uses an incompatible Okumura format;
+  - a byte-exact compressor mirroring the engine's matcher;
+  - 11 tests;
+  - not yet checked against the captured streams (that needs fragment reassembly).
+- **Next action: task 3, `csrs-netchan`.**
+  - Parse the cookie, `w1`/`w2`, qport (client to server only), the fragment headers of both streams, and
+    out-of-band `-1`/split `-2` packets.
+  - Reassemble fragment buffers.
+  - Check against `cap2`: 100 % of netchan packets parse, and every LZSS buffer decompresses and recompresses to
+    the captured bytes.
+  - Reference for sequence and ack: a server run with `net_showpackets` (log only) if needed.
+- **Machine state:** `private/s3/cap1`, `private/s3/cap2` (gitignored). No containers or networks left behind.
+
+Your decisions (session 13): 1. Cookie: answered by D19 (implement it). Still open:
+2. **Host memory** (your machine, not changed by me): a system-managed or larger Windows pagefile, or closing the
+   growing desktop application before browser runs, would remove the cause of the VM restarts.
 
 Session 12 (2026-12-08), after your decisions (D18, `BUILD-PLAN.md` section 12):
 - **Recovery.** The previous attempt at this session crashed: the whole WSL VM restarted at about 21:45 during a live
@@ -24,9 +261,15 @@ Session 12 (2026-12-08), after your decisions (D18, `BUILD-PLAN.md` section 12):
   - `TeamInfo` and `ScoreInfo` differ in one context, the `MSG_ONE` at HUD init (`CT` / team 2 where ReGameDLL sends
     `UNASSIGNED` / team 0). The other 4 of their 6 occurrences, and every occurrence of the other six messages, are
     byte-identical.
-- **Hygiene.** `.gitignore` now covers `csrs-a0-stage/` and `csrs-a0-stage-removed/` in the repo root: 403 MB and
-  1.9 MB of staged assets, which is game data. Created on 2026-12-07 by an A0 staging run with the repo as `$HOME`
-  [inferred]. Not deleted: **your call** (`play-local.sh` defaults to `~/csrs-a0-stage`).
+- **Hygiene.** `.gitignore` now covers `csrs-a0-stage/` (403 MB) and `csrs-a0-stage-removed/` (1.9 MB) in the repo
+  root: staged assets, which is game data. `csrs-a0-stage/` is the only staged tree on this machine and the browser
+  harnesses' `STAGE`, so it stays. `play-local.sh` defaults to `~/csrs-a0-stage`, which does not exist.
+- **S3 started** on `stage/s3` (from `main` at `70803ff`). Task 1 committed (`5624ee7`): `crates/csrs-capture`
+  (byte-transparent capture proxy, 12 tests) and `e2e/s3/capture.sh` (two browsers on the original ReGameDLL through
+  the proxy, with a memory watchdog). **Next action:** the first reference capture,
+  `GAME_DATA=~/code/csjs/website/public/game-data STAGE=~/code/csjs-rs/csrs-a0-stage VALVE_ZIP=~/code/csjs/website/public/valve.zip e2e/s3/capture.sh cap1`.
+  If the session dies during it, check `uptime`, remove the `csrs-s3` network and containers, and read
+  `private/s3/cap1/mem.log`.
 
 Answered by D18 (the session 11 questions): S1 reviewed and accepted with its limits; merge approved, no push; next is
 S3 without extending S1; clippy approved.

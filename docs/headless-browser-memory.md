@@ -103,3 +103,41 @@ too.
 - **Consequence for S3** [proposal]: browser runs get a host-memory watchdog that stops the browser container when the
   VM's `MemAvailable` falls below a floor. STATUS.md is updated and work is committed **before** each live run, so a
   crash costs only the run.
+
+## Addendum (session 13, 2026-12-09): the VM restarts are host commit exhaustion
+
+- **What happened.** The first S3 reference capture (`cap1`, two browsers on ReGameDLL) ended in a third WSL
+  VM restart, about 2.5 minutes in. The new VM-side watchdog did not fire: its last saved sample showed
+  5.0 GB `MemAvailable` in the VM, far above its 2 GB floor. The last ~16 s of that log, and the last
+  2 KB of the capture, were lost as NUL bytes. Their pages never reached the disk.
+- **The cause, from the Windows event log** [verified]: `Microsoft-Windows-Resource-Exhaustion-Detector`,
+  event 2004, "low virtual memory condition":
+  - logged at **22:05:22** on 2026-12-08, the minute of the `cap1` crash;
+  - also at **21:43:27**, matching the session 12 restart ("about 21:45");
+  - 16 such events since 2026-12-03, several during earlier sessions.
+  Each event names the top consumers: the WSL VM (`vmmemWSL`, 1.6-10.3 GB) and a Windows desktop
+  application unrelated to this project, whose memory grows over days (4.6-20.5 GB).
+- **Why the VM-side watchdog could not see it** [verified for the settings, inferred for the mechanism]:
+  - The host's commit limit is about 32.2 GB on 31.9 GB of RAM: a fixed 256 MB pagefile, not system-managed.
+  - The VM's memory is committed on the host as the guest touches it, page cache included. So the
+    guest can report gigabytes "available" while the host has none left to give.
+  - When the host runs out of commit, the VM is what dies.
+- **What this changes.**
+  - The browsers' growth while firing is still real (the sections above). It is what pushes the VM's host
+    footprint up.
+  - The restarts need the other application's footprint as well.
+  - A plain cgroup OOM inside the VM (S0.5 runs 2-5) does not restart the VM.
+- **Harness changes** (`e2e/s3/capture.sh`):
+  - one long-lived `powershell.exe` samples the host's free commit (`Win32_OperatingSystem.FreeVirtualMemory`)
+    each second;
+  - the watchdog stops the browsers below `HOST_FLOOR_MB` (3000);
+  - the run refuses to start below `HOST_START_MB` (10000);
+  - the logs are `sync`ed each second;
+  - `HOST_WATCH=0` turns the host side off: no `powershell.exe` is started and nothing on Windows is
+    queried. Only the VM-side watchdog then remains, and it did not prevent the restarts.
+  Checked: the sampler gives 1 value per second, and killing it from WSL ends the Windows process.
+- **Owner's options** (host settings, not changed by this project): a system-managed or larger pagefile, or
+  closing the growing application before browser runs. Either removes the cause. The watchdog only keeps a
+  run from taking the VM down.
+- `cap1` is still useful. `csrs-capture summary --prefix` reads its 7,520 records up to the lost page: about
+  140 s of two clients through join, menus, buying, chat and firing.

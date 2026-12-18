@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# S3 task 7: fuzz targets for the protocol decoders. A workspace of its own, outside the main one, so only
+# fuzzing needs nightly: run it with scripts/fuzz.sh (fuzz/Dockerfile pins the nightly and cargo-fuzz).
+[package]
+name = "csrs-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+common = { package = "csrs-fuzz-common", path = "common" }
+csrs-bitio = { path = "../crates/csrs-bitio" }
+csrs-delta = { path = "../crates/csrs-delta" }
+csrs-lzss = { path = "../crates/csrs-lzss" }
+csrs-msg = { path = "../crates/csrs-msg" }
+csrs-netchan = { path = "../crates/csrs-netchan" }
+csrs-signon = { path = "../crates/csrs-signon" }
+
+[workspace]
+members = [".", "common"]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "lzss"
+path = "fuzz_targets/lzss.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "netchan"
+path = "fuzz_targets/netchan.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "delta_lst"
+path = "fuzz_targets/delta_lst.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "delta_fields"
+path = "fuzz_targets/delta_fields.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "msg_svc"
+path = "fuzz_targets/msg_svc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "msg_clc"
+path = "fuzz_targets/msg_clc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signon_oob"
+path = "fuzz_targets/signon_oob.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signon_state"
+path = "fuzz_targets/signon_state.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "combined"
+path = "fuzz_targets/combined.rs"
+test = false
+doc = false
+bench = false

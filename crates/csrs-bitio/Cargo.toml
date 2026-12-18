@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "csrs-bitio"
+version = "0.1.0"
+description = "Stage S3: the engine's bit buffer (net_buffer.c) with byte-exact writer semantics"
+edition.workspace = true
+license.workspace = true
+# 1.76: Result::inspect_err.
+rust-version.workspace = true
+publish = false
+
+[dependencies]
